@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#060A1B" />
+    <title>Offline | E-Institute</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+        font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+        background: radial-gradient(circle at 20% 0%, rgba(41, 121, 255, 0.2), transparent 50%), #060a1b;
+        color: #f4f7ff;
+      }
+      .card {
+        max-width: 420px;
+        width: 100%;
+        padding: 2rem;
+        border-radius: 1rem;
+        border: 1px solid rgba(59, 130, 246, 0.26);
+        background: #0b122c;
+        text-align: center;
+        box-shadow: 0 20px 44px rgba(2, 6, 23, 0.65);
+      }
+      .logo {
+        width: 68px;
+        height: 68px;
+        margin: 0 auto 1rem;
+        padding: 4px;
+        border-radius: 1rem;
+        background: #ffffff;
+        border: 1px solid rgba(0, 229, 255, 0.35);
+        display: block;
+        object-fit: contain;
+        box-sizing: border-box;
+        box-shadow: 0 0 22px rgba(41, 121, 255, 0.35);
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.25rem;
+      }
+      p {
+        margin: 0 0 1.25rem;
+        font-size: 0.9rem;
+        line-height: 1.5;
+        color: #b8c7e8;
+      }
+      button {
+        min-height: 44px;
+        padding: 0.65rem 1.35rem;
+        border-radius: 0.6rem;
+        border: 1px solid rgba(0, 229, 255, 0.35);
+        background: linear-gradient(135deg, #2979ff, #1d4ed8);
+        color: #ffffff;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: 0 0 18px rgba(41, 121, 255, 0.35);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img src="/icons/icon-192.png" alt="Atma Malik Institute of Technology and Research logo" class="logo" />
+      <h1>You Are Offline</h1>
+      <p>E-Institute needs an active internet connection to verify your institutional session and sync live attendance records.</p>
+      <button type="button" onclick="window.location.reload()">Retry Connection</button>
+    </main>
+  </body>
+</html>

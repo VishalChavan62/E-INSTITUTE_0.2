@@ -1,0 +1,2 @@
+[functions.student-auth-manager]
+verify_jwt = false

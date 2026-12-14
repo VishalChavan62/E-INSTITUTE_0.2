@@ -1,0 +1,404 @@
+// src/pages/faculty/FacultyDashboard.tsx
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckSquare,
+  FileText,
+  FlaskConical,
+  FolderOpen,
+  Megaphone,
+} from 'lucide-react';
+import { AuthContext } from '../../context/AuthContext';
+import { supabase } from '../../lib/supabaseClient';
+import { AcademicLevel } from '../../lib/adminHelpers';
+import { getCurrentFacultyContext } from '../../lib/facultyHelpers';
+import { sanitizeErrorMessage } from '../../lib/security';
+import PdfPrintButtons from '../../components/common/PdfPrintButtons';
+import PageHeader from '../../components/ui/PageHeader';
+import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
+import { NeonHorizontalBarList, NeonVerticalBarChart } from '../../components/ui/NeonCharts';
+import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
+import { AcademicYearSelect, SemesterMigrationNotice, SemesterSelect } from '../../components/common/SemesterSelect';
+import {
+  fetchSemestersSafe,
+  formatAcademicYearLabel,
+  formatSemesterLabel,
+  matchesSemesterFilter,
+  matchesYearFilter,
+  resolveSemesterAfterYearChange,
+  SemesterRow,
+} from '../../lib/semesterHelpers';
+
+const sections = [
+  { name: 'Theory Attendance', desc: 'Roll number attendance, reports & corrections', path: '/faculty/attendance', icon: CheckSquare },
+  { name: 'Practical Management', desc: 'Schedule practicals, grade & view reports', path: '/faculty/practicals', icon: FlaskConical },
+  { name: 'Assignments', desc: 'Upload assignments and review submissions', path: '/faculty/assignments', icon: FileText },
+  { name: 'Notes', desc: 'Share and manage study notes', path: '/faculty/notes', icon: BookOpen },
+  { name: 'Announcements', desc: 'Publish class announcements', path: '/faculty/announcements', icon: Megaphone },
+  { name: 'Course File Management', desc: 'Lab documents & teaching plans', path: '/faculty/course-files', icon: FolderOpen },
+  { name: 'Defaulter Management', desc: 'Assign activities and export reports', path: '/faculty/defaulters', icon: AlertTriangle },
+];
+
+const FacultyDashboard: React.FC = () => {
+  const { role, user } = React.useContext(AuthContext);
+  const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
+  const [facultyDepartment, setFacultyDepartment] = useState<string | null>(null);
+  const [timetable, setTimetable] = useState<any[]>([]);
+  const [allocations, setAllocations] = useState<any[]>([]);
+  const [semesters, setSemesters] = useState<SemesterRow[]>([]);
+  const [semMigrationPending, setSemMigrationPending] = useState(false);
+  const [yearFilter, setYearFilter] = useState('');
+  const [semesterFilter, setSemesterFilter] = useState('');
+  const [loadingTt, setLoadingTt] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (role !== 'FACULTY') return;
+    const loadTimetable = async () => {
+      setLoadingTt(true);
+      setError(null);
+      const [ctx, semRes] = await Promise.all([
+        getCurrentFacultyContext(user?.email),
+        fetchSemestersSafe(),
+      ]);
+      setSemesters(semRes.data);
+      setSemMigrationPending(semRes.migrationPending);
+      setFacultyLevel(ctx.academicLevel);
+      setFacultyDepartment(ctx.department);
+      if (ctx.error) {
+        setError(sanitizeErrorMessage(ctx.error, 'Failed to load faculty context.'));
+        setLoadingTt(false);
+        return;
+      }
+      if (semRes.error) {
+        setError(semRes.error);
+      }
+      if (ctx.facultyId) {
+        const ttRes = await supabase
+          .from('timetables')
+          .select('id,day_of_week,start_time,end_time,subject_name,year,branch,semester,class_name,adjusted_at')
+          .eq('faculty_id', ctx.facultyId)
+          .order('day_of_week')
+          .order('start_time');
+        if (ttRes.error) setError(sanitizeErrorMessage(ttRes.error, 'Failed to load schedule data.'));
+        setTimetable(ttRes.data ?? []);
+        setAllocations(ctx.allocations);
+      }
+      setLoadingTt(false);
+    };
+    loadTimetable();
+  }, [role, user?.email]);
+
+  const filteredTimetable = React.useMemo(
+    () =>
+      timetable.filter(
+        (t) =>
+          matchesYearFilter(t.year, yearFilter) &&
+          matchesSemesterFilter(t.semester, semesterFilter)
+      ),
+    [timetable, yearFilter, semesterFilter]
+  );
+
+  const existingTtYears = React.useMemo(() => timetable.map((t) => t.year), [timetable]);
+  const existingTtSemesters = React.useMemo(
+    () => timetable.filter((t) => matchesYearFilter(t.year, yearFilter)).map((t) => t.semester),
+    [timetable, yearFilter]
+  );
+
+  const facMetrics = React.useMemo(() => {
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const todayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
+      new Date().getDay()
+    ];
+    const dayCounts = new Map<string, number>();
+    const subjectCounts = new Map<string, number>();
+    let adjustedCount = 0;
+
+    filteredTimetable.forEach((t) => {
+      const d = String(t.day_of_week ?? '').trim();
+      if (d) dayCounts.set(d, (dayCounts.get(d) ?? 0) + 1);
+      const sub = String(t.subject_name ?? '').trim();
+      if (sub) subjectCounts.set(sub, (subjectCounts.get(sub) ?? 0) + 1);
+      if (t.adjusted_at) adjustedCount += 1;
+    });
+
+    const uniqueSubjects = new Set(allocations.map((a) => String(a.subject_name ?? '').trim()).filter(Boolean));
+    const dayBars = days.map((d) => ({
+      label: d,
+      shortLabel: d.slice(0, 3),
+      value: dayCounts.get(d) ?? 0,
+      hint: `${d}: ${dayCounts.get(d) ?? 0} lectures`,
+    }));
+
+    const subjectRows = Array.from(subjectCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([name, cnt], idx) => ({
+        id: name,
+        label: name,
+        value: cnt,
+        maxValue: Math.max(1, filteredTimetable.length),
+        rightText: `${cnt} / wk`,
+        accent: (idx === 0 ? 'cyan' : idx === 1 ? 'blue' : 'purple') as 'cyan' | 'blue' | 'purple',
+      }));
+
+    return {
+      subjectCount: uniqueSubjects.size,
+      allocationCount: allocations.length,
+      weeklyLectures: filteredTimetable.length,
+      todayLectures: dayCounts.get(todayName) ?? 0,
+      todayName,
+      adjustedCount,
+      dayBars,
+      subjectRows,
+    };
+  }, [allocations, filteredTimetable]);
+
+  if (role !== 'FACULTY') {
+    return <p className="alert-error">Access denied. Faculty only.</p>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Faculty Dashboard"
+        subtitle="Manage lectures, practicals, course materials, and student progress."
+      />
+
+      <SemesterMigrationNotice show={semMigrationPending} />
+
+      {error && <p role="alert" className="alert-error">{error}</p>}
+
+      {!loadingTt && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard label="Allocated Subjects" value={facMetrics.subjectCount} accent="blue" hint={`${facMetrics.allocationCount} class batches`} />
+          <StatCard label="Weekly Lectures" value={facMetrics.weeklyLectures} accent="cyan" hint="Filtered timetable slots" />
+          <StatCard label={`Today (${facMetrics.todayName})`} value={facMetrics.todayLectures} accent="purple" hint="Scheduled today" />
+          <StatCard
+            label="Adjusted Slots"
+            value={facMetrics.adjustedCount}
+            accent={facMetrics.adjustedCount > 0 ? 'magenta' : 'emerald'}
+            hint={facMetrics.adjustedCount > 0 ? 'Assigned replacements' : 'Standard schedule'}
+          />
+        </div>
+      )}
+
+      {!loadingTt && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-6 card-fintech space-y-4">
+            <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
+              <h2 className="section-title">Weekly Lecture Schedule Load</h2>
+              <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Mon–Sat lectures from your current timetable filter</p>
+            </div>
+            <NeonVerticalBarChart data={facMetrics.dayBars} primaryLabel="Lectures" emptyMessage="No scheduled lectures in filter." />
+          </div>
+          <div className="lg:col-span-6 card-fintech space-y-4">
+            <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
+              <h2 className="section-title">Weekly Lectures by Subject</h2>
+              <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Active subject frequency in your timetable</p>
+            </div>
+            <NeonHorizontalBarList rows={facMetrics.subjectRows} emptyMessage="No lectures matched to subjects yet." />
+          </div>
+        </div>
+      )}
+
+      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {sections.map((sec, idx) => (
+          <ActionTile
+            key={sec.path}
+            title={sec.name}
+            description={sec.desc}
+            to={sec.path}
+            icon={sec.icon}
+            accent={idx % 3 === 0 ? 'blue' : idx % 3 === 1 ? 'cyan' : 'purple'}
+          />
+        ))}
+      </div>
+
+      <div className="card-fintech space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="section-title">My Lecture Timetable</h2>
+          <div className="no-print flex flex-wrap items-center gap-2">
+            <div className="min-w-[165px]">
+              <AcademicYearSelect
+                id="fac-tt-year"
+                ariaLabel="Filter timetable by academic year"
+                mode="filter"
+                value={yearFilter}
+                onChange={(nextYear) => {
+                  setYearFilter(nextYear);
+                  setSemesterFilter((prev) =>
+                    resolveSemesterAfterYearChange(prev, nextYear, semesters, 'filter', facultyLevel)
+                  );
+                }}
+                semesters={semesters}
+                academicLevel={facultyLevel}
+                existingValues={existingTtYears}
+              />
+            </div>
+            <div className="min-w-[165px]">
+              <SemesterSelect
+                id="fac-tt-sem"
+                ariaLabel="Filter timetable by semester"
+                mode="filter"
+                value={semesterFilter}
+                onChange={setSemesterFilter}
+                semesters={semesters}
+                academicYear={yearFilter}
+                academicLevel={facultyLevel}
+                existingValues={existingTtSemesters}
+              />
+            </div>
+            <PdfPrintButtons
+              title="Faculty Lecture Timetable"
+              academicLevel={facultyLevel}
+              department={facultyDepartment}
+              academicYear={yearFilter || null}
+              semester={semesterFilter || null}
+              subtitle={
+                [
+                  user?.email ?? '',
+                  yearFilter ? formatAcademicYearLabel(yearFilter, 'short') : '',
+                  semesterFilter ? formatSemesterLabel(semesterFilter, semesters) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              }
+              columns={['Day', 'Start Time', 'End Time', 'Subject', 'Year / Branch / Sem / Class']}
+              rows={filteredTimetable.map((t) => [
+                t.day_of_week,
+                t.start_time?.slice(0, 5) ?? '-',
+                t.end_time?.slice(0, 5) ?? '-',
+                `${t.subject_name}${t.adjusted_at ? ' (Adjusted)' : ''}`,
+                `${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`,
+              ])}
+              filename="faculty_timetable"
+            />
+          </div>
+        </div>
+        {loadingTt ? (
+          <LoadingSkeleton rows={3} />
+        ) : filteredTimetable.length === 0 ? (
+          <EmptyState
+            message={
+              semesterFilter
+                ? 'No lectures scheduled for the selected semester.'
+                : 'No lectures assigned to your schedule yet.'
+            }
+            compact
+          />
+        ) : (
+          <>
+            <div className="space-y-2.5 md:hidden">
+              {filteredTimetable.map((t) => (
+                <div key={t.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
+                      {t.day_of_week}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums text-[#475569] dark:text-[#B8C7E8]">
+                      {`${t.start_time?.slice(0, 5) ?? ''} - ${t.end_time?.slice(0, 5) ?? ''}`}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">{t.subject_name}</span>
+                    {t.adjusted_at && <span className="badge-green">Adjusted</span>}
+                  </div>
+                  <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                    {`${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div tabIndex={0} role="region" aria-label="Faculty lecture timetable" className="hidden md:block table-shell">
+              <table className="min-w-[540px]">
+                <caption className="sr-only">Faculty weekly lecture timetable</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Day</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Subject</th>
+                    <th scope="col">Year / Branch / Sem / Class</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTimetable.map((t) => (
+                    <tr key={t.id}>
+                      <td className="font-semibold">{t.day_of_week}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">
+                        {`${t.start_time?.slice(0, 5) ?? ''} - ${t.end_time?.slice(0, 5) ?? ''}`}
+                      </td>
+                      <td>
+                        <span className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{t.subject_name}</span>
+                        {t.adjusted_at && (
+                          <span className="ml-2 badge-green">
+                            Adjusted
+                          </span>
+                        )}
+                      </td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{`${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="no-print card-fintech space-y-4">
+        <div>
+          <h2 className="section-title">My Allocated Classes &amp; Subjects</h2>
+          <p className="mt-0.5 text-xs text-[#475569] dark:text-[#B8C7E8]">Only classes and subjects allocated to you by the HOD appear here.</p>
+        </div>
+        {loadingTt ? (
+          <LoadingSkeleton rows={3} />
+        ) : allocations.length === 0 ? (
+          <EmptyState message="No classes or subjects allocated yet." compact />
+        ) : (
+          <>
+            <div className="space-y-2.5 md:hidden">
+              {allocations.map((a) => (
+                <div key={a.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</span>
+                    <span className="badge-cyan">{a.subject_code ?? '-'}</span>
+                  </div>
+                  <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                    {`${a.year} · ${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div tabIndex={0} role="region" aria-label="Allocated classes and subjects" className="hidden md:block table-shell">
+              <table className="min-w-[540px]">
+                <caption className="sr-only">Allocated classes and subjects</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Subject</th>
+                    <th scope="col">Code</th>
+                    <th scope="col">Academic Year</th>
+                    <th scope="col">Branch / Sem / Class</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allocations.map((a) => (
+                    <tr key={a.id}>
+                      <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{a.subject_code ?? '-'}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{a.year}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{`${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default FacultyDashboard;

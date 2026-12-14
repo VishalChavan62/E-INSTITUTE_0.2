@@ -1,0 +1,495 @@
+// src/pages/admin/HodForm.tsx
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Eye, EyeOff, ShieldCheck, UserCog } from 'lucide-react';
+import { AuthContext } from '../../context/AuthContext';
+import { supabase } from '../../lib/supabaseClient';
+import { provisionAdminHodAccount } from '../../lib/adminProvisioning';
+import {
+  isValidUuid,
+  sanitizeErrorMessage,
+  sanitizeText,
+  validateEmail,
+  validatePersonName,
+  validateStrongPassword,
+} from '../../lib/security';
+import PasswordStrengthMeter from '../../components/common/PasswordStrengthMeter';
+import PageHeader from '../../components/ui/PageHeader';
+import { LoadingSkeleton } from '../../components/ui/FeedbackStates';
+import {
+  AcademicLevel,
+  AccountStatus,
+  AdminHodRow,
+  BranchRow,
+  fetchBranchesSafe,
+  fetchHodsSafe,
+  resolveRecordBranch,
+} from '../../lib/adminHelpers';
+
+const HodForm: React.FC = () => {
+  const { id } = useParams<{ id?: string }>();
+  const navigate = useNavigate();
+  const { role } = React.useContext(AuthContext);
+  const isEditing = Boolean(id);
+
+  const [branches, setBranches] = useState<BranchRow[]>([]);
+  const [existingHods, setExistingHods] = useState<AdminHodRow[]>([]);
+
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('DIPLOMA');
+  const [branchId, setBranchId] = useState('');
+  const [accountStatus, setAccountStatus] = useState<AccountStatus>('ACTIVE');
+
+  // Password Creation Workflow (Create Mode Only)
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(true);
+  const [replaceExistingHod, setReplaceExistingHod] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (role !== 'ADMIN') return;
+    const init = async () => {
+      setLoading(true);
+      setLoadFailed(false);
+      if (id && !isValidUuid(id)) {
+        setError('Invalid HOD identifier.');
+        setLoadFailed(true);
+        setLoading(false);
+        return;
+      }
+
+      const [bRes, hRes] = await Promise.all([fetchBranchesSafe(), fetchHodsSafe()]);
+      setBranches(bRes.data);
+      setExistingHods(hRes.data);
+
+      if (id) {
+        const target = hRes.data.find((h) => h.id === id);
+        if (target) {
+          setFullName(target.name);
+          setEmail(target.email);
+          setEmployeeId(target.employee_id ?? '');
+          setAccountStatus(target.account_status === 'DISABLED' ? 'DISABLED' : 'ACTIVE');
+          const matched = resolveRecordBranch(
+            { branch_id: target.branch_id, academic_level: target.academic_level, branchName: target.department },
+            bRes.data
+          );
+          if (matched) {
+            setAcademicLevel(matched.academic_level);
+            setBranchId(matched.id);
+          } else if (target.academic_level) {
+            setAcademicLevel(target.academic_level);
+          }
+        } else {
+          setError('HOD record not found.');
+          setLoadFailed(true);
+        }
+      }
+      setLoading(false);
+    };
+    init();
+  }, [id, role]);
+
+  const branchesForLevel = useMemo(
+    () => branches.filter((b) => b.academic_level === academicLevel && b.status === 'ACTIVE'),
+    [branches, academicLevel]
+  );
+
+  const conflictingActiveHod = useMemo(() => {
+    if (!branchId || accountStatus !== 'ACTIVE') return null;
+    return (
+      existingHods.find(
+        (h) =>
+          h.id !== id &&
+          (h.account_status ?? 'ACTIVE') === 'ACTIVE' &&
+          h.branch_id === branchId
+      ) ?? null
+    );
+  }, [branchId, accountStatus, existingHods, id]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving || redirecting || loadFailed) return;
+    setError(null);
+    setNotice(null);
+
+    const nameCheck = validatePersonName(fullName, 'HOD full name');
+    if (!nameCheck.valid) {
+      setError(nameCheck.error || 'Full name is required.');
+      return;
+    }
+
+    const emailCheck = validateEmail(email);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || 'Valid institutional email is required.');
+      return;
+    }
+
+    if (!branchId && branchesForLevel.length > 0) {
+      setError('Please select a branch for this HOD.');
+      return;
+    }
+
+    if (conflictingActiveHod && !replaceExistingHod) {
+      setError(
+        `Selected branch already has active HOD "${conflictingActiveHod.name}". Confirm branch replacement below before saving.`
+      );
+      return;
+    }
+
+    if (!isEditing) {
+      const pwCheck = validateStrongPassword(password, emailCheck.value);
+      if (!pwCheck.valid) {
+        setError(pwCheck.error || 'Please choose a stronger initial password.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Confirm Password does not match Initial Password.');
+        return;
+      }
+
+      const duplicateHod = existingHods.some(
+        (h) => h.email.trim().toLowerCase() === emailCheck.value
+      );
+      if (duplicateHod) {
+        setError(`An HOD record with email "${emailCheck.value}" already exists.`);
+        return;
+      }
+
+      const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
+      setSaving(true);
+      try {
+        const res = await provisionAdminHodAccount({
+          name: nameCheck.value,
+          email: emailCheck.value,
+          password,
+          employeeId: sanitizeText(employeeId, 40) || null,
+          branchId: branchId || null,
+          branchName: selectedBranch?.branch_name ?? null,
+          accountStatus,
+          replaceExisting: replaceExistingHod,
+          mustChangePassword,
+        });
+
+        if (!res.ok) {
+          if (res.clearPasswords) {
+            setPassword('');
+            setConfirmPassword('');
+          }
+          setError(res.error || 'Unable to provision HOD account.');
+          return;
+        }
+
+        setPassword('');
+        setConfirmPassword('');
+        setNotice(
+          `Successfully provisioned HOD account for "${nameCheck.value}". Navigating to HOD list…`
+        );
+        setRedirecting(true);
+        redirectTimerRef.current = window.setTimeout(() => navigate('/admin/hods'), 700);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    // EDIT WORKFLOW
+    setSaving(true);
+    const { error: updErr } = await supabase
+      .from('hods')
+      .update({
+        name: nameCheck.value,
+        employee_id: sanitizeText(employeeId, 40) || null,
+      })
+      .eq('id', id!);
+
+    if (updErr) {
+      setError(sanitizeErrorMessage(updErr, 'Unable to update HOD details.'));
+      setSaving(false);
+      return;
+    }
+
+    if (branchId) {
+      const { error: assignErr } = await supabase.rpc('admin_assign_hod_branch', {
+        p_hod_id: id!,
+        p_new_branch_id: branchId,
+        p_replace_existing: replaceExistingHod,
+        p_notes: 'Updated via Edit HOD form',
+      });
+      if (assignErr) {
+        setError(sanitizeErrorMessage(assignErr, 'HOD profile updated, but branch assignment failed.'));
+        setSaving(false);
+        return;
+      }
+    }
+
+    setSaving(false);
+    navigate('/admin/hods');
+  };
+
+  if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={isEditing ? 'Edit HOD Profile' : 'Add & Provision New HOD'}
+        subtitle={
+          isEditing
+            ? 'Update HOD identity, employee ID, and branch assignment safely.'
+            : 'Create verified HOD login credentials and assign Diploma or Degree branch ownership.'
+        }
+        backTo="/admin/hods"
+        backLabel="Back to HOD List"
+      />
+
+      {error && <div role="alert" className="alert-error max-w-2xl">{error}</div>}
+      {notice && <div role="status" className="alert-success max-w-2xl">{notice}</div>}
+
+      {loading ? (
+        <div className="max-w-2xl">
+          <LoadingSkeleton rows={5} />
+        </div>
+      ) : loadFailed ? (
+        <div role="alert" className="alert-error max-w-2xl">
+          {error || 'Unable to load the requested HOD record.'}
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="card-fintech max-w-2xl space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="hod-name" className="form-label">
+                Full Name <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="hod-name"
+                type="text"
+                required
+                maxLength={100}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Dr. Anjali Sharma"
+                className="w-full"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="hod-email" className="form-label">
+                Institutional Email Address <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="hod-email"
+                type="email"
+                required
+                disabled={isEditing}
+                maxLength={254}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="hod.department@institute.edu"
+                className="w-full disabled:opacity-60"
+              />
+              {isEditing && (
+                <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#8294BC]">
+                  Linked to Supabase Auth login and cannot be changed here.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label htmlFor="hod-empid" className="form-label">Employee ID (Optional)</label>
+              <input
+                id="hod-empid"
+                type="text"
+                maxLength={40}
+                value={employeeId}
+                onChange={(e) => setEmployeeId(e.target.value)}
+                placeholder="e.g. HOD-204"
+                className="w-full"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="hod-level" className="form-label">
+                Academic Level <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <select
+                id="hod-level"
+                value={academicLevel}
+                onChange={(e) => {
+                  setAcademicLevel(e.target.value as AcademicLevel);
+                  setBranchId('');
+                  setReplaceExistingHod(false);
+                }}
+                className="w-full"
+              >
+                <option value="DIPLOMA">Diploma</option>
+                <option value="DEGREE">Degree</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="hod-branch" className="form-label">
+                Branch Ownership {branchesForLevel.length > 0 && <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>}
+              </label>
+              <select
+                id="hod-branch"
+                value={branchId}
+                onChange={(e) => {
+                  setBranchId(e.target.value);
+                  setReplaceExistingHod(false);
+                }}
+                className="w-full"
+                required={branchesForLevel.length > 0}
+              >
+                <option value="">
+                  {branchesForLevel.length === 0 ? `No active ${academicLevel} branches` : `Select ${academicLevel} Branch`}
+                </option>
+                {branchesForLevel.map((b) => {
+                  const holder = existingHods.find(
+                    (h) => h.id !== id && (h.account_status ?? 'ACTIVE') === 'ACTIVE' && h.branch_id === b.id
+                  );
+                  return (
+                    <option key={b.id} value={b.id}>
+                      {b.branch_name} ({b.branch_code}){holder ? ` — Active: ${holder.name}` : ' — Open'}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+
+          {conflictingActiveHod && (
+            <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/40 dark:text-amber-200">
+              <div>
+                <strong>Active HOD Conflict:</strong> <strong>{conflictingActiveHod.name}</strong> is currently assigned to this branch.
+              </div>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceExistingHod}
+                  onChange={(e) => setReplaceExistingHod(e.target.checked)}
+                />
+                <span>Reassign branch ownership from {conflictingActiveHod.name} to this HOD</span>
+              </label>
+            </div>
+          )}
+
+          {!isEditing && (
+            <>
+              <div className="border-t border-[#CBD5E1] pt-4 dark:border-[#3B82F6]/20 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="hod-pw" className="form-label">
+                    Initial Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="hod-pw"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      maxLength={128}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="new-password"
+                      placeholder="Strong initial password"
+                      className="w-full !pr-11"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg text-[#64748B] hover:text-[#1D4ED8] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                  <PasswordStrengthMeter password={password} email={email} />
+                </div>
+
+                <div>
+                  <label htmlFor="hod-pw-confirm" className="form-label">
+                    Confirm Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                  </label>
+                  <input
+                    id="hod-pw-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    maxLength={128}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Re-enter initial password"
+                    className="w-full"
+                  />
+
+                  <div className="mt-4">
+                    <label htmlFor="hod-status" className="form-label">Account Status</label>
+                    <select
+                      id="hod-status"
+                      value={accountStatus}
+                      onChange={(e) => setAccountStatus(e.target.value as AccountStatus)}
+                      className="w-full"
+                    >
+                      <option value="ACTIVE">Active (Enabled Immediately)</option>
+                      <option value="DISABLED">Disabled (Created Locked)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] px-3.5 py-3 text-xs font-semibold text-[#0B122C] dark:border-[#3B82F6]/20 dark:bg-[#111B40] dark:text-[#F4F7FF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mustChangePassword}
+                  onChange={(e) => setMustChangePassword(e.target.checked)}
+                />
+                <span>Require HOD to set a personal password on first login (recommended)</span>
+              </label>
+            </>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <span className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-[#8294BC]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
+              <span>Passwords are hashed exclusively inside Supabase Auth</span>
+            </span>
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => navigate('/admin/hods')}
+                className="btn-fintech-secondary text-xs sm:text-sm"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={saving || redirecting} className="btn-fintech text-xs sm:text-sm">
+                <UserCog className="h-4 w-4" aria-hidden="true" />
+                <span>{saving ? 'Provisioning…' : isEditing ? 'Save HOD Changes' : 'Create HOD Account'}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
+export default HodForm;

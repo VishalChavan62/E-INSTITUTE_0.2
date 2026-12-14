@@ -1,0 +1,485 @@
+// src/pages/admin/UserCreate.tsx
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { AuthContext } from '../../context/AuthContext';
+import { Eye, EyeOff, Info, UserPlus } from 'lucide-react';
+import PasswordStrengthMeter from '../../components/common/PasswordStrengthMeter';
+import PageHeader from '../../components/ui/PageHeader';
+import { supabase } from '../../lib/supabaseClient';
+import {
+  sanitizeText,
+  validateEmail,
+  validatePersonName,
+  validateStrongPassword,
+} from '../../lib/security';
+import {
+  AcademicLevel,
+  BranchRow,
+  fetchBranchesSafe,
+  isMissingColumnError,
+} from '../../lib/adminHelpers';
+import { provisionAdminHodAccount, provisionAdminUserAccount } from '../../lib/adminProvisioning';
+
+const VALID_ROLES = [
+  'ADMIN',
+  'HOD',
+  'FACULTY',
+  'LAB_ASSISTANT',
+  'STUDENT',
+  'ACTIVITY_COORDINATOR',
+  'TIME_TABLE_COORDINATOR',
+] as const;
+
+type Role = (typeof VALID_ROLES)[number];
+
+const ROLE_LABELS: Record<Role, string> = {
+  ADMIN: 'Administrator',
+  HOD: 'Head of Department (HOD)',
+  FACULTY: 'Faculty',
+  LAB_ASSISTANT: 'Lab Assistant',
+  STUDENT: 'Student',
+  ACTIVITY_COORDINATOR: 'Activity Coordinator',
+  TIME_TABLE_COORDINATOR: 'Timetable Coordinator',
+};
+
+const UserCreate: React.FC = () => {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [role, setRole] = useState<Role>('STUDENT');
+  const [fullName, setFullName] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [branches, setBranches] = useState<BranchRow[]>([]);
+  const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('DIPLOMA');
+  const [branchId, setBranchId] = useState('');
+  const [replaceExistingHod, setReplaceExistingHod] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
+
+  const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const redirectTimerRef = useRef<number | null>(null);
+  const navigate = useNavigate();
+  const { role: currentRole } = React.useContext(AuthContext);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (currentRole !== 'ADMIN') return;
+    fetchBranchesSafe().then((res) => {
+      setBranches(res.data);
+    });
+  }, [currentRole]);
+
+  const branchesForLevel = useMemo(
+    () => branches.filter((b) => b.academic_level === academicLevel && b.status === 'ACTIVE'),
+    [branches, academicLevel]
+  );
+
+  if (currentRole !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loading || redirecting) return;
+    setError(null);
+    setNotice(null);
+
+    const emailCheck = validateEmail(email);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || 'Valid email is required.');
+      return;
+    }
+
+    const pwCheck = validateStrongPassword(password, emailCheck.value);
+    if (!pwCheck.valid) {
+      setError(pwCheck.error || 'Please choose a stronger password.');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setError('Confirm Password does not match Initial Password.');
+      return;
+    }
+
+    if (!VALID_ROLES.includes(role)) {
+      setError('Invalid role selected.');
+      return;
+    }
+
+    if (role === 'HOD') {
+      const nameCheck = validatePersonName(fullName, 'HOD Full Name');
+      if (!nameCheck.valid) {
+        setError(nameCheck.error || 'HOD Full Name is required.');
+        return;
+      }
+      if (!branchId && branchesForLevel.length > 0) {
+        setError('Please select a branch for this HOD.');
+        return;
+      }
+
+      const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
+      setLoading(true);
+      try {
+        const res = await provisionAdminHodAccount({
+          name: nameCheck.value,
+          email: emailCheck.value,
+          password,
+          employeeId: sanitizeText(employeeId, 40) || null,
+          branchId: branchId || null,
+          branchName: selectedBranch?.branch_name ?? null,
+          accountStatus: 'ACTIVE',
+          replaceExisting: replaceExistingHod,
+          mustChangePassword,
+        });
+
+        if (!res.ok) {
+          if (res.clearPasswords) {
+            setPassword('');
+            setConfirmPassword('');
+          }
+          setError(res.error || 'Unable to create HOD user account.');
+          return;
+        }
+
+        setPassword('');
+        setConfirmPassword('');
+        setNotice(
+          `Successfully created HOD user & department profile for "${nameCheck.value}". Navigating to Users list…`
+        );
+        setRedirecting(true);
+        redirectTimerRef.current = window.setTimeout(() => navigate('/admin/users'), 700);
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    const isStaffRole = role === 'FACULTY' || role === 'LAB_ASSISTANT';
+    let validatedStaffName = '';
+    if (isStaffRole) {
+      const nameCheck = validatePersonName(fullName, `${ROLE_LABELS[role]} Full Name`);
+      if (!nameCheck.valid) {
+        setError(nameCheck.error || `${ROLE_LABELS[role]} Full Name is required.`);
+        return;
+      }
+      if (!branchId && branchesForLevel.length > 0) {
+        setError(`Please select a branch for this ${ROLE_LABELS[role]}.`);
+        return;
+      }
+      validatedStaffName = nameCheck.value;
+    }
+
+    setLoading(true);
+    try {
+      if (isStaffRole) {
+        const { data: existingFac } = await supabase
+          .from('faculty')
+          .select('id')
+          .ilike('email', emailCheck.value)
+          .limit(1)
+          .maybeSingle();
+
+        if (existingFac?.id) {
+          setError(
+            `A faculty directory record with email "${emailCheck.value}" already exists. Edit or remove that directory entry before creating a login account.`
+          );
+          return;
+        }
+      }
+
+      const res = await provisionAdminUserAccount({
+        email: emailCheck.value,
+        password,
+        role,
+        mustChangePassword,
+      });
+
+      if (!res.ok) {
+        if (res.clearPasswords) {
+          setPassword('');
+          setConfirmPassword('');
+        }
+        setError(res.error || 'Unable to create user account.');
+        return;
+      }
+
+      if (isStaffRole && res.userId) {
+        const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
+        const staffFullPayload: Record<string, unknown> = {
+          id: res.userId,
+          name: validatedStaffName,
+          email: emailCheck.value,
+          employee_id: sanitizeText(employeeId, 40) || null,
+          department: selectedBranch?.branch_name ?? null,
+          academic_level: selectedBranch?.academic_level ?? academicLevel,
+          branch_id: selectedBranch?.id ?? null,
+          account_status: 'ACTIVE',
+        };
+        let facRes = await supabase.from('faculty').upsert(staffFullPayload, { onConflict: 'id' });
+        if (facRes.error && isMissingColumnError(facRes.error)) {
+          facRes = await supabase.from('faculty').upsert(
+            {
+              id: res.userId,
+              name: validatedStaffName,
+              email: emailCheck.value,
+              department: selectedBranch?.branch_name ?? null,
+            },
+            { onConflict: 'id' }
+          );
+        }
+        if (facRes.error) {
+          setPassword('');
+          setConfirmPassword('');
+          setError(
+            `Auth login created for "${emailCheck.value}", but faculty directory sync failed: ${facRes.error.message}. Edit the directory profile under Faculty Overview.`
+          );
+          return;
+        }
+      }
+
+      setPassword('');
+      setConfirmPassword('');
+      setNotice(
+        isStaffRole
+          ? `Successfully created ${ROLE_LABELS[role]} account & department profile for "${validatedStaffName}".`
+          : `Successfully created ${ROLE_LABELS[role]} account for "${emailCheck.value}".`
+      );
+      setRedirecting(true);
+      redirectTimerRef.current = window.setTimeout(() => navigate('/admin/users'), 700);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Create User"
+        subtitle="Provision a new institutional login with enforced password policy."
+        backTo="/admin/users"
+        backLabel="Back to Users"
+      />
+
+      {error && <div role="alert" className="alert-error max-w-lg">{error}</div>}
+      {notice && <div role="status" className="alert-success max-w-lg">{notice}</div>}
+
+      <form onSubmit={handleSubmit} className="card-fintech max-w-lg space-y-4" noValidate>
+        <div>
+          <label htmlFor="create-user-email" className="form-label">
+            Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="create-user-email"
+            type="email"
+            required
+            maxLength={254}
+            autoComplete="off"
+            placeholder="user@institute.edu"
+            className="w-full"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor="create-user-pw" className="form-label">
+            Initial Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+          </label>
+          <div className="relative">
+            <input
+              id="create-user-pw"
+              type={showPassword ? 'text' : 'password'}
+              required
+              maxLength={128}
+              autoComplete="new-password"
+              placeholder="Minimum 8 chars (upper, lower, digit, symbol)"
+              className="w-full !pr-11"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-pressed={showPassword}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg text-[#64748B] hover:text-[#2563EB] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+            </button>
+          </div>
+          <PasswordStrengthMeter password={password} email={email} />
+        </div>
+        <div>
+          <label htmlFor="create-user-confirm-pw" className="form-label">
+            Confirm Initial Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="create-user-confirm-pw"
+            type={showPassword ? 'text' : 'password'}
+            required
+            maxLength={128}
+            autoComplete="new-password"
+            placeholder="Re-enter initial password"
+            className="w-full"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+          />
+        </div>
+        <div>
+          <label htmlFor="create-user-role" className="form-label">
+            Institutional Role <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+          </label>
+          <select
+            id="create-user-role"
+            value={role}
+            onChange={(e) => setRole(e.target.value as Role)}
+            className="w-full"
+          >
+            {VALID_ROLES.map((r) => (
+              <option key={r} value={r}>
+                {ROLE_LABELS[r]}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {(role === 'HOD' || role === 'FACULTY' || role === 'LAB_ASSISTANT') && (
+          <div className="space-y-4 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-4 dark:border-[#3B82F6]/20 dark:bg-[#111B40]">
+            <div>
+              <label htmlFor="create-hod-name" className="form-label">
+                {ROLE_LABELS[role]} Full Name <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="create-hod-name"
+                type="text"
+                required
+                maxLength={100}
+                placeholder={role === 'HOD' ? 'e.g. Dr. Anjali Sharma' : 'e.g. Prof. Rohan Kulkarni'}
+                className="w-full"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="create-hod-level" className="form-label">
+                  Academic Level <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                </label>
+                <select
+                  id="create-hod-level"
+                  value={academicLevel}
+                  onChange={(e) => {
+                    setAcademicLevel(e.target.value as AcademicLevel);
+                    setBranchId('');
+                  }}
+                  className="w-full"
+                >
+                  <option value="DIPLOMA">Diploma</option>
+                  <option value="DEGREE">Degree</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="create-hod-branch" className="form-label">
+                  {role === 'HOD' ? 'Branch Ownership' : 'Assigned Department / Branch'} {branchesForLevel.length > 0 && <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>}
+                </label>
+                <select
+                  id="create-hod-branch"
+                  value={branchId}
+                  onChange={(e) => setBranchId(e.target.value)}
+                  className="w-full"
+                  required={branchesForLevel.length > 0}
+                >
+                  <option value="">
+                    {branchesForLevel.length === 0 ? `No active ${academicLevel} branches` : `Select ${academicLevel} Branch`}
+                  </option>
+                  {branchesForLevel.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.branch_name} ({b.branch_code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="create-hod-empid" className="form-label">Employee ID (Optional)</label>
+              <input
+                id="create-hod-empid"
+                type="text"
+                maxLength={40}
+                placeholder={role === 'HOD' ? 'e.g. HOD-204' : 'e.g. FAC-108'}
+                className="w-full"
+                value={employeeId}
+                onChange={(e) => setEmployeeId(e.target.value)}
+              />
+            </div>
+
+            {role === 'HOD' && (
+              <label className="flex items-center gap-2.5 text-xs font-semibold text-[#0B122C] dark:text-[#F4F7FF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceExistingHod}
+                  onChange={(e) => setReplaceExistingHod(e.target.checked)}
+                />
+                <span>Replace active HOD if this branch already has one assigned</span>
+              </label>
+            )}
+          </div>
+        )}
+
+        <label className="flex items-center gap-2.5 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] px-3.5 py-2.5 text-xs font-semibold text-[#0B122C] dark:border-[#3B82F6]/20 dark:bg-[#111B40] dark:text-[#F4F7FF] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={mustChangePassword}
+            onChange={(e) => setMustChangePassword(e.target.checked)}
+          />
+          <span>Require password change on first login</span>
+        </label>
+
+        {(role === 'HOD' || role === 'FACULTY' || role === 'LAB_ASSISTANT' || role === 'STUDENT') && (
+          <div className="flex items-start gap-2 rounded-xl border border-[#93C5FD] bg-[#EFF6FF]/65 p-3 text-xs text-[#1D4ED8] dark:border-[#00E5FF]/35 dark:bg-[#172554] dark:text-[#EAD8FC]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {role === 'STUDENT' ? (
+                <>
+                  Note: Ensure a matching student record is registered under the <strong>HOD Portal</strong> or bulk Excel import so student academic dashboards load properly.
+                </>
+              ) : role === 'HOD' ? (
+                <>
+                  Creating an HOD here provisions confirmed Auth login, profile role <strong>HOD</strong>, and the branch-scoped HOD record simultaneously.
+                </>
+              ) : (
+                <>
+                  Creating a {ROLE_LABELS[role]} here provisions both their confirmed Auth login and their branch-scoped directory record.
+                </>
+              )}
+            </span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2.5 pt-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => navigate('/admin/users')}
+            className="btn-fintech-secondary text-xs sm:text-sm"
+          >
+            Cancel
+          </button>
+          <button type="submit" disabled={loading || redirecting} className="btn-fintech text-xs sm:text-sm">
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
+            <span>{loading ? 'Creating…' : 'Create User'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export default UserCreate;

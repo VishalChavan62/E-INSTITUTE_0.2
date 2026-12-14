@@ -1,0 +1,329 @@
+// src/pages/faculty/FacultyNotesPage.tsx
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BookOpen } from 'lucide-react';
+import { supabase } from '../../lib/supabaseClient';
+import { AuthContext } from '../../context/AuthContext';
+import {
+  FacultyAllocation,
+  getCurrentFacultyContext,
+  openStorageFile,
+  uploadToStorage,
+} from '../../lib/facultyHelpers';
+import { AcademicLevel } from '../../lib/adminHelpers';
+import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { mutateWithOptionalScope } from '../../lib/hodHelpers';
+import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { SemesterMigrationNotice } from '../../components/common/SemesterSelect';
+import {
+  fetchSemestersSafe,
+  formatAcademicYearLabel,
+  formatSemesterLabel,
+  SemesterRow,
+  validateYearSemesterCombination,
+} from '../../lib/semesterHelpers';
+import PageHeader from '../../components/ui/PageHeader';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
+
+const FacultyNotesPage: React.FC = () => {
+  const { role, user } = React.useContext(AuthContext);
+  const [facultyId, setFacultyId] = useState<string | null>(null);
+  const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
+  const [allocations, setAllocations] = useState<FacultyAllocation[]>([]);
+  const [selectedAllocId, setSelectedAllocId] = useState('');
+  const [semesters, setSemesters] = useState<SemesterRow[]>([]);
+  const [semMigrationPending, setSemMigrationPending] = useState(false);
+  const [notesList, setNotesList] = useState<any[]>([]);
+
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const ctx = await getCurrentFacultyContext(user?.email);
+    if (ctx.error || !ctx.facultyId) {
+      setError(sanitizeErrorMessage(ctx.error, 'Faculty profile not found.'));
+      setLoading(false);
+      return;
+    }
+
+    setFacultyId(ctx.facultyId);
+    setFacultyLevel(ctx.academicLevel);
+    setAllocations(ctx.allocations);
+    if (ctx.allocations.length > 0) {
+      setSelectedAllocId((prev) => prev || ctx.allocations[0].id);
+    }
+
+    const [notesRes, semRes] = await Promise.all([
+      supabase
+        .from('notes')
+        .select('id,title,description,subject_name,year,branch,semester,class_name,file_url,created_at')
+        .eq('faculty_id', ctx.facultyId)
+        .order('created_at', { ascending: false }),
+      fetchSemestersSafe(),
+    ]);
+
+    setSemesters(semRes.data);
+    setSemMigrationPending(semRes.migrationPending);
+    if (notesRes.error || semRes.error) {
+      setError(semRes.error || sanitizeErrorMessage(notesRes.error, 'Failed to load study notes.'));
+    } else {
+      setNotesList(notesRes.data ?? []);
+    }
+    setLoading(false);
+  }, [user?.email]);
+
+  useEffect(() => {
+    if (role === 'FACULTY') loadData();
+  }, [role, loadData]);
+
+  const handleUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    const alloc = allocations.find((a) => a.id === selectedAllocId);
+    if (!facultyId || !alloc || !file) {
+      setError('Please select an assigned subject/class and a file.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const cleanTitle = sanitizeText(title, 150);
+      if (!cleanTitle) {
+        setError('Notes title is required.');
+        setUploading(false);
+        return;
+      }
+      const comboCheck = validateYearSemesterCombination(alloc.year, alloc.semester, semesters, {
+        academicLevel: alloc.academic_level ?? facultyLevel,
+      });
+      if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
+        setError(comboCheck.error || 'Selected class allocation does not have a valid Academic Year and Semester.');
+        setUploading(false);
+        return;
+      }
+      const fileUrl = await uploadToStorage('notes', file);
+      const { error: insErr } = await mutateWithOptionalScope(
+        {
+          faculty_id: facultyId,
+          title: cleanTitle,
+          description: sanitizeText(description, 2000) || null,
+          subject_name: alloc.subject_name,
+          year: comboCheck.year,
+          branch: alloc.branch,
+          semester: comboCheck.semester,
+          class_name: alloc.class_name,
+          file_url: fileUrl,
+        },
+        { branchId: alloc.branch_id, academicLevel: alloc.academic_level },
+        async (payload) =>
+          await mutateWithOptionalFields(
+            payload,
+            { subject_id: alloc.subject_id ?? null },
+            async (withSubPayload) => await supabase.from('notes').insert(withSubPayload)
+          )
+      );
+      if (insErr) throw insErr;
+
+      setSuccess('Study notes uploaded successfully.');
+      setTitle('');
+      setDescription('');
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      await loadData();
+    } catch (err: any) {
+      setError(sanitizeErrorMessage(err, 'Failed to upload notes.'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (deleting || !deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    const fileToRemove = deleteTarget.file_url;
+    const { error: delErr } = await supabase.from('notes').delete().eq('id', deleteTarget.id);
+    setDeleting(false);
+    if (delErr) {
+      setDeleteError(sanitizeErrorMessage(delErr, 'Failed to delete study notes.'));
+      return;
+    }
+    if (fileToRemove && !String(fileToRemove).startsWith('http')) {
+      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => {});
+    }
+    setDeleteTarget(null);
+    setSuccess('Study notes deleted.');
+    loadData();
+  };
+
+  if (role !== 'FACULTY') return <p className="alert-error">Access denied.</p>;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Study Notes Management"
+        subtitle="Upload and share study notes with your assigned classes."
+        badge={<span className="badge-amethyst tabular-nums">{notesList.length} notes</span>}
+        backTo="/faculty"
+        backLabel="Back to Dashboard"
+      />
+
+      <SemesterMigrationNotice show={semMigrationPending} />
+      {error && <p role="alert" className="alert-error">{error}</p>}
+      {success && <p role="status" className="alert-success">{success}</p>}
+
+      <form onSubmit={handleUpload} className="no-print card-fintech space-y-4">
+        <h2 className="section-title">Upload Study Notes</h2>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="faculty-notes-alloc" className="form-label">Subject / Class *</label>
+            <select
+              id="faculty-notes-alloc"
+              required
+              value={selectedAllocId}
+              onChange={(e) => setSelectedAllocId(e.target.value)}
+              className="w-full"
+            >
+              <option value="">Select Assigned Subject / Class</option>
+              {allocations.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {`${a.subject_name}${a.subject_code ? ` (${a.subject_code})` : ''} · ${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="faculty-notes-title" className="form-label">Notes Title *</label>
+            <input
+              id="faculty-notes-title"
+              required
+              placeholder="e.g. Unit 3 Lecture Notes"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full"
+            />
+          </div>
+          <div>
+            <label htmlFor="faculty-notes-desc" className="form-label">Description</label>
+            <input
+              id="faculty-notes-desc"
+              placeholder="Short module or unit summary"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full"
+            />
+          </div>
+          <div>
+            <label htmlFor="faculty-notes-file" className="form-label">Notes File *</label>
+            <input
+              ref={fileInputRef}
+              id="faculty-notes-file"
+              type="file"
+              required
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              className="w-full"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={uploading}
+            className="btn-fintech disabled:opacity-50"
+          >
+            {uploading ? 'Uploading...' : 'Upload Notes'}
+          </button>
+        </div>
+      </form>
+
+      {loading ? (
+        <LoadingSkeleton rows={4} />
+      ) : notesList.length === 0 ? (
+        <EmptyState
+          icon={BookOpen}
+          title="No study notes uploaded"
+          message="Upload study materials above so students in your allocated classes can access them."
+        />
+      ) : (
+        <div className="table-shell" role="region" aria-label="Uploaded study notes" tabIndex={0}>
+          <table className="min-w-[640px]">
+            <caption className="sr-only">Faculty study notes</caption>
+            <thead>
+              <tr>
+                <th scope="col">Title</th>
+                <th scope="col">Subject / Class</th>
+                <th scope="col">Description</th>
+                <th scope="col" className="no-print text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {notesList.map((n) => (
+                <tr key={n.id}>
+                  <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{n.title}</td>
+                  <td className="text-[#475569] dark:text-[#B8C7E8]">{`${n.subject_name} (${n.year} ${n.branch} ${n.class_name})`}</td>
+                  <td className="text-[#475569] dark:text-[#B8C7E8]">{n.description ?? '-'}</td>
+                  <td className="no-print space-x-3 whitespace-nowrap text-right">
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openStorageFile(n.file_url).catch((err) =>
+                            setError(sanitizeErrorMessage(err, 'Unable to open file.'))
+                          )
+                        }
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        Download
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget(n);
+                        }}
+                        className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={confirmDelete}
+        title="Delete Study Notes"
+        message={`Are you sure you want to delete "${deleteTarget?.title ?? ''}"?`}
+        confirmLabel="Delete Notes"
+        variant="danger"
+        loading={deleting}
+        error={deleteError}
+      />
+    </div>
+  );
+};
+
+export default FacultyNotesPage;

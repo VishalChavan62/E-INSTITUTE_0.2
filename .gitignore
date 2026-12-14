@@ -1,0 +1,21 @@
+# Dependencies & Build Outputs
+node_modules
+dist
+.vercel
+
+# Environment Secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# IDE, OS, CLI Temp & Local Audit State
+.tokenshield
+supabase/.temp
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Seed Credentials Migration (Excluded per user request)
+supabase/migrations/018_create_test_admin_account.sql
