@@ -1,6 +1,6 @@
 // src/context/AuthContext.tsx
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
-import { supabase } from '../lib/supabaseClient';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { Session, User } from '@supabase/supabase-js';
 import { clearTransientAuthStorage, formatPostgrestFilterValue, isSessionTokenValid } from '../lib/security';
 import { invalidateAllReferenceCaches } from '../lib/referenceCache';
@@ -228,6 +228,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const refreshAccessState = useCallback(async (): Promise<UserAccessState | null> => {
+    if (!isSupabaseConfigured) {
+      return null;
+    }
     const { data, error } = await supabase.auth.getSession();
     if (error || !data.session || !isSessionTokenValid(data.session)) {
       return null;
@@ -256,6 +259,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     mountedRef.current = true;
 
     const loadInitial = async () => {
+      if (!isSupabaseConfigured) {
+        if (mountedRef.current) {
+          setSession(null);
+          setUser(null);
+          setRole(null);
+          setMustChangePassword(false);
+          setLoading(false);
+        }
+        return;
+      }
+
       try {
         const { data, error } = await supabase.auth.getSession();
         if (!mountedRef.current) return;

@@ -1,5 +1,5 @@
 // public/sw.js
-const CACHE_NAME = 'e-institute-shell-v5';
+const CACHE_NAME = 'e-institute-shell-v6';
 const MAX_RUNTIME_CACHE_ENTRIES = 90;
 
 // Keep eager install precache lean (~100 kB) so slow mobile networks register fast;

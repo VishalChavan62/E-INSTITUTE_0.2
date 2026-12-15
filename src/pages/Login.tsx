@@ -16,7 +16,7 @@ import {
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import { isSupabaseConfigured, supabase, supabaseConfigDiagnostic } from '../lib/supabaseClient';
 import { AuthContext, normalizeInstitutionalRole, Role } from '../context/AuthContext';
 import PasswordStrengthMeter from '../components/common/PasswordStrengthMeter';
 import BrandLogo from '../components/common/BrandLogo';
@@ -178,7 +178,11 @@ const Login: React.FC = () => {
     setError(null);
 
     if (!isSupabaseConfigured) {
-      setError('Authentication service is not properly configured. Contact your administrator.');
+      setError(
+        supabaseConfigDiagnostic
+          ? `Authentication service is not properly configured (${supabaseConfigDiagnostic}). Contact your administrator.`
+          : 'Authentication service is not properly configured. Contact your administrator.'
+      );
       return;
     }
 
@@ -414,7 +418,11 @@ const Login: React.FC = () => {
     setRecoveryNotice(null);
 
     if (!isSupabaseConfigured) {
-      setError('Authentication service is unavailable. Please contact your Administrator.');
+      setError(
+        supabaseConfigDiagnostic
+          ? `Authentication service is unavailable (${supabaseConfigDiagnostic}). Please contact your Administrator.`
+          : 'Authentication service is unavailable. Please contact your Administrator.'
+      );
       return;
     }
 
@@ -510,7 +518,11 @@ const Login: React.FC = () => {
     setRecoveryNotice(null);
 
     if (!isSupabaseConfigured) {
-      setError('Authentication service is unavailable. Please contact your Administrator.');
+      setError(
+        supabaseConfigDiagnostic
+          ? `Authentication service is unavailable (${supabaseConfigDiagnostic}). Please contact your Administrator.`
+          : 'Authentication service is unavailable. Please contact your Administrator.'
+      );
       return;
     }
 
