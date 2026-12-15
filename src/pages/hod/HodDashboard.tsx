@@ -28,6 +28,7 @@ import {
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import {
+  fetchHodBranchFaculty,
   formatHodScopeLabel,
   getCurrentHodScope,
   HodBranchScope,
@@ -539,15 +540,7 @@ const HodDashboard: React.FC = () => {
           .order('id')
           .range(from, to)
       ),
-      fetchAllPages<FacultyRow>((from, to) =>
-        supabase
-          .from('faculty')
-          .select('id,name,email,department,branch_id,academic_level')
-          .ilike('department', resolvedDept)
-          .order('name')
-          .order('id')
-          .range(from, to)
-      ),
+      fetchHodBranchFaculty(scope, branchList),
       fetchAllPages<LectureSessionRow>((from, to) =>
         supabase
           .from('theory_attendance_sessions')
@@ -701,7 +694,16 @@ const HodDashboard: React.FC = () => {
     setClassrooms(crRes.error ? [] : crRes.data.filter((c: any) => matchesHodRecordScope(c, scope, branchList)));
     setLabs(scopedLabs);
     setStudents(stuRes.error ? [] : stuRes.data.filter((s) => matchesHodRecordScope(s as any, scope, branchList)));
-    const scopedFaculty = facRes.error ? [] : facRes.data.filter((f) => matchesHodRecordScope(f as any, scope, branchList));
+    const scopedFaculty: FacultyRow[] = facRes.error
+      ? []
+      : facRes.faculty.map((f) => ({
+          id: f.id,
+          name: f.name,
+          email: f.email,
+          department: f.department ?? resolvedDept,
+          branch_id: f.branch_id ?? null,
+          academic_level: f.academic_level ?? null,
+        }));
     setFaculty(scopedFaculty);
     const deptFacultyIds = new Set(scopedFaculty.map((f) => f.id));
 

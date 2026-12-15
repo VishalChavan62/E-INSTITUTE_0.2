@@ -2,12 +2,18 @@
 import { supabase } from './supabaseClient';
 import {
   AcademicLevel,
+  AdminFacultyBranchRow,
+  AdminFacultyRow,
   BranchRow,
+  buildFacultyBranchAssignmentsMap,
+  fetchAllPages,
   fetchBranchesSafe,
+  fetchFacultyBranchesSafe,
   isMissingColumnError,
   normKey,
   resolveRecordBranch,
 } from './adminHelpers';
+import { sanitizeErrorMessage } from './security';
 
 export interface HodBranchScope {
   hodId: string | null;
@@ -287,4 +293,96 @@ export async function mutateWithOptionalScope<T extends { error: any; data?: any
 
   // Final legacy retry without either scope column
   return execute({ ...payload });
+}
+
+export interface HodBranchFacultyResult {
+  faculty: AdminFacultyRow[];
+  facultyBranches: AdminFacultyBranchRow[];
+  branchAssignmentsMap: Map<string, BranchRow[]>;
+  migrationPending: boolean;
+  error: string | null;
+}
+
+/**
+ * Fetches all Faculty directory rows assigned to the logged-in HOD's Course Type + Branch,
+ * covering both primary `faculty` assignments and secondary `faculty_branches` assignments
+ * without breaking pre-migration environments or leaking cross-branch records.
+ */
+export async function fetchHodBranchFaculty(
+  scope: HodBranchScope,
+  branches: BranchRow[]
+): Promise<HodBranchFacultyResult> {
+  if (scope.invalid || !scope.branchName) {
+    return {
+      faculty: [],
+      facultyBranches: [],
+      branchAssignmentsMap: new Map(),
+      migrationPending: false,
+      error: scope.error || 'HOD branch assignment is missing.',
+    };
+  }
+
+  const fetchFacultyQuery = async () => {
+    let res = await fetchAllPages<AdminFacultyRow>((from, to) =>
+      supabase
+        .from('faculty')
+        .select('id,name,email,department,employee_id,designation,account_status,academic_level,branch_id,created_at')
+        .order('name')
+        .order('id')
+        .range(from, to)
+    );
+    if (res.error && isMissingColumnError(res.error)) {
+      res = await fetchAllPages<AdminFacultyRow>((from, to) =>
+        supabase.from('faculty').select('id,name,email,department,created_at').order('name').order('id').range(from, to)
+      );
+    }
+    return res;
+  };
+
+  const [facRes, fbRes] = await Promise.all([
+    fetchFacultyQuery(),
+    fetchFacultyBranchesSafe(scope.branchId ? { branchId: scope.branchId } : undefined),
+  ]);
+
+  if (facRes.error) {
+    return {
+      faculty: [],
+      facultyBranches: [],
+      branchAssignmentsMap: new Map(),
+      migrationPending: fbRes.migrationPending,
+      error: sanitizeErrorMessage(facRes.error, 'Unable to load faculty records.'),
+    };
+  }
+
+  const scopedJunctionIds = new Set<string>();
+  for (const fb of fbRes.data) {
+    if (
+      matchesHodRecordScope(
+        { department: fb.department, branch_id: fb.branch_id, academic_level: fb.academic_level },
+        scope,
+        branches
+      )
+    ) {
+      scopedJunctionIds.add(fb.faculty_id);
+    }
+  }
+
+  const branchScopedFaculty = (facRes.data ?? []).filter(
+    (row) => scopedJunctionIds.has(row.id) || matchesHodRecordScope(row, scope, branches)
+  );
+
+  // Also load full active assignments for matched multi-branch faculty if visible (for badge count)
+  const branchAssignmentsMap = buildFacultyBranchAssignmentsMap(
+    branchScopedFaculty,
+    fbRes.data,
+    branches
+  );
+
+  return {
+    faculty: branchScopedFaculty,
+    facultyBranches: fbRes.data,
+    branchAssignmentsMap,
+    migrationPending: fbRes.migrationPending,
+    error: null,
+  };
 }

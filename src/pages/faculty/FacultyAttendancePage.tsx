@@ -97,6 +97,14 @@ const RollGridButton = React.memo<RollGridButtonProps>(
   )
 );
 
+const getAllocBranchKey = (
+  a: Pick<FacultyAllocation, 'branch_id' | 'academic_level' | 'branch'>
+): string => a.branch_id || `${a.academic_level ?? ''}::${a.branch}`;
+
+const formatAllocBranchLabel = (
+  a: Pick<FacultyAllocation, 'academic_level' | 'branch'>
+): string => (a.academic_level ? `${a.academic_level === 'DIPLOMA' ? 'Diploma' : 'Degree'} · ${a.branch}` : a.branch);
+
 const FacultyAttendancePage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
   const [facultyId, setFacultyId] = useState<string | null>(null);
@@ -166,7 +174,7 @@ const FacultyAttendancePage: React.FC = () => {
     if (ctx.allocations.length > 0 && !initializedRef.current) {
       initializedRef.current = true;
       const firstAlloc = ctx.allocations[0];
-      setSelectedBranch(firstAlloc.branch);
+      setSelectedBranch(getAllocBranchKey(firstAlloc));
       setSelectedClass(firstAlloc.class_name);
       setSelectedYearSemKey(`${firstAlloc.year}::${firstAlloc.semester}`);
       setSelectedAllocId(firstAlloc.id);
@@ -227,14 +235,22 @@ const FacultyAttendancePage: React.FC = () => {
     if (role === 'FACULTY') loadFacultyAndReports();
   }, [role, loadFacultyAndReports]);
 
-  const branchOptions = useMemo(
-    () => [...new Set(allocations.map((a) => a.branch))].sort(),
-    [allocations]
-  );
+  const branchOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    allocations.forEach((a) => {
+      const key = getAllocBranchKey(a);
+      if (!map.has(key)) {
+        map.set(key, formatAllocBranchLabel(a));
+      }
+    });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [allocations]);
 
   const classOptions = useMemo(
     () =>
-      [...new Set(allocations.filter((a) => a.branch === selectedBranch).map((a) => a.class_name))].sort(
+      [...new Set(allocations.filter((a) => getAllocBranchKey(a) === selectedBranch).map((a) => a.class_name))].sort(
         (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
       ),
     [allocations, selectedBranch]
@@ -243,7 +259,7 @@ const FacultyAttendancePage: React.FC = () => {
   const yearSemOptions = useMemo(() => {
     const map = new Map<string, { key: string; year: string; semester: string; label: string }>();
     allocations
-      .filter((a) => a.branch === selectedBranch && a.class_name === selectedClass)
+      .filter((a) => getAllocBranchKey(a) === selectedBranch && a.class_name === selectedClass)
       .forEach((a) => {
         const key = `${a.year}::${a.semester}`;
         if (!map.has(key)) {
@@ -262,7 +278,7 @@ const FacultyAttendancePage: React.FC = () => {
     () =>
       allocations.filter(
         (a) =>
-          a.branch === selectedBranch &&
+          getAllocBranchKey(a) === selectedBranch &&
           a.class_name === selectedClass &&
           (!selectedYearSemKey || `${a.year}::${a.semester}` === selectedYearSemKey)
       ),
@@ -274,21 +290,21 @@ const FacultyAttendancePage: React.FC = () => {
     [subjectOptions, selectedAllocId]
   );
 
-  const handleBranchChange = (branch: string) => {
-    setSelectedBranch(branch);
+  const handleBranchChange = (branchKey: string) => {
+    setSelectedBranch(branchKey);
     const matchingClasses = [
-      ...new Set(allocations.filter((a) => a.branch === branch).map((a) => a.class_name)),
+      ...new Set(allocations.filter((a) => getAllocBranchKey(a) === branchKey).map((a) => a.class_name)),
     ];
     const nextClass = matchingClasses[0] ?? '';
     setSelectedClass(nextClass);
-    const nextAlloc = allocations.find((a) => a.branch === branch && a.class_name === nextClass);
+    const nextAlloc = allocations.find((a) => getAllocBranchKey(a) === branchKey && a.class_name === nextClass);
     setSelectedYearSemKey(nextAlloc ? `${nextAlloc.year}::${nextAlloc.semester}` : '');
     setSelectedAllocId(nextAlloc?.id ?? '');
   };
 
   const handleClassChange = (cls: string) => {
     setSelectedClass(cls);
-    const nextAlloc = allocations.find((a) => a.branch === selectedBranch && a.class_name === cls);
+    const nextAlloc = allocations.find((a) => getAllocBranchKey(a) === selectedBranch && a.class_name === cls);
     setSelectedYearSemKey(nextAlloc ? `${nextAlloc.year}::${nextAlloc.semester}` : '');
     setSelectedAllocId(nextAlloc?.id ?? '');
   };
@@ -297,7 +313,7 @@ const FacultyAttendancePage: React.FC = () => {
     setSelectedYearSemKey(ysKey);
     const nextAlloc = allocations.find(
       (a) =>
-        a.branch === selectedBranch &&
+        getAllocBranchKey(a) === selectedBranch &&
         a.class_name === selectedClass &&
         (!ysKey || `${a.year}::${a.semester}` === ysKey)
     );
@@ -864,7 +880,7 @@ const FacultyAttendancePage: React.FC = () => {
                 >
                   <option value="">Select Branch</option>
                   {branchOptions.map((b) => (
-                    <option key={b} value={b}>{b}</option>
+                    <option key={b.value} value={b.value}>{b.label}</option>
                   ))}
                 </select>
               </div>

@@ -17,13 +17,18 @@ import {
 } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { provisionHodStaffAccount } from '../../lib/staffProvisioning';
+import {
+  HodExistingFacultyCheck,
+  hodInspectOrAssignExistingFaculty,
+  provisionHodStaffAccount,
+} from '../../lib/staffProvisioning';
 import {
   fetchPasswordResetAuditLogs,
   PasswordResetAuditRow,
   PasswordResetTarget,
 } from '../../lib/passwordManagement';
 import {
+  fetchHodBranchFaculty,
   formatHodScopeLabel,
   getCurrentHodScope,
   HodBranchScope,
@@ -46,7 +51,14 @@ import {
   validatePersonName,
   validateStrongPassword,
 } from '../../lib/security';
-import { BranchRow, fetchAllPages, fetchBranchesSafe, formatDateTimeShort, isMissingColumnError } from '../../lib/adminHelpers';
+import {
+  BranchRow,
+  fetchAllPages,
+  fetchBranchesSafe,
+  formatDateTimeShort,
+  isMissingColumnError,
+  isRpcMissingError,
+} from '../../lib/adminHelpers';
 
 export type StaffRole = 'FACULTY' | 'LAB_ASSISTANT';
 
@@ -59,12 +71,14 @@ export interface StaffRow {
   account_status?: string | null;
   mobile?: string;
   created_at?: string;
+  isMultiBranchSecondary?: boolean;
 }
 
 /* ─── List ─────────────────────────────────────────────────────────── */
 export const HodFacultyList: React.FC = () => {
   const { role } = React.useContext(AuthContext);
   const [rows, setRows] = useState<StaffRow[]>([]);
+  const [branches, setBranches] = useState<BranchRow[]>([]);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -82,8 +96,9 @@ export const HodFacultyList: React.FC = () => {
     setError(null);
 
     const bRes = await fetchBranchesSafe();
-    const branches: BranchRow[] = bRes.data;
-    const scope = await getCurrentHodScope(branches);
+    const branchList: BranchRow[] = bRes.data;
+    setBranches(branchList);
+    const scope = await getCurrentHodScope(branchList);
     setHodScope(scope);
 
     if (scope.invalid) {
@@ -92,31 +107,6 @@ export const HodFacultyList: React.FC = () => {
       setLoading(false);
       return;
     }
-
-    // 1. Fetch faculty directory + profiles strictly scoped to HOD Course Type + Branch
-    const fetchScopedFaculty = async () => {
-      let r = await fetchAllPages<any>((from, to) =>
-        supabase
-          .from('faculty')
-          .select('id,name,email,department,branch_id,academic_level,account_status,created_at')
-          .ilike('department', scope.branchName!)
-          .order('name')
-          .order('id')
-          .range(from, to)
-      );
-      if (r.error && isMissingColumnError(r.error)) {
-        r = await fetchAllPages<any>((from, to) =>
-          supabase
-            .from('faculty')
-            .select('id,name,email,department,branch_id,academic_level,created_at')
-            .ilike('department', scope.branchName!)
-            .order('name')
-            .order('id')
-            .range(from, to)
-        );
-      }
-      return r;
-    };
 
     const fetchScopedProfiles = async () => {
       let r = await fetchAllPages<any>((from, to) =>
@@ -130,29 +120,26 @@ export const HodFacultyList: React.FC = () => {
       return r;
     };
 
-    const [facRes, allFacRes, profRes] = await Promise.all([
-      fetchScopedFaculty(),
+    const [branchFacRes, allFacRes, profRes] = await Promise.all([
+      fetchHodBranchFaculty(scope, branchList),
       fetchAllPages<{ id: string; email: string; department: string | null; branch_id?: string | null; academic_level?: string | null }>((from, to) =>
         supabase.from('faculty').select('id,email,department,branch_id,academic_level').order('id').range(from, to)
       ),
       fetchScopedProfiles(),
     ]);
 
-    if (facRes.error) {
-      setError(sanitizeErrorMessage(facRes.error, 'Unable to load faculty records.'));
+    if (branchFacRes.error) {
+      setError(branchFacRes.error);
       setLoading(false);
       return;
     }
 
-    const scopedFaculty = (facRes.data ?? []).filter((row: any) =>
-      matchesHodRecordScope(row, scope, branches)
-    );
-
+    const scopedFaculty = branchFacRes.faculty;
     const assignedOtherDeptIds = new Set<string>();
     const assignedOtherDeptEmails = new Set<string>();
     allFacRes.data.forEach((row) => {
       const hasAssignment = Boolean(row.department?.trim() || row.branch_id || row.academic_level);
-      if (hasAssignment && !matchesHodRecordScope(row, scope, branches)) {
+      if (hasAssignment && !matchesHodRecordScope(row, scope, branchList)) {
         assignedOtherDeptIds.add(row.id);
         if (row.email) assignedOtherDeptEmails.add(row.email.trim().toLowerCase());
       }
@@ -169,8 +156,8 @@ export const HodFacultyList: React.FC = () => {
     const mergedList: StaffRow[] = [];
     const seenIds = new Set<string>();
 
-    // Map faculty rows with their role from profiles
-    scopedFaculty.forEach((f: any) => {
+    // Map faculty rows (primary + multi-branch secondary) with their role from profiles
+    scopedFaculty.forEach((f) => {
       seenIds.add(f.id);
       const prof = profMapById.get(f.id) || profMapByEmail.get(f.email?.toLowerCase());
       const roleVal: StaffRole =
@@ -182,14 +169,17 @@ export const HodFacultyList: React.FC = () => {
         ? String(f.account_status || prof?.account_status || 'INACTIVE').toUpperCase()
         : 'ACTIVE';
 
+      const isPrimaryInScope = matchesHodRecordScope(f, scope, branchList);
+
       mergedList.push({
         id: f.id,
         name: f.name || 'Unnamed',
         email: f.email,
-        department: f.department,
+        department: isPrimaryInScope ? f.department : scope.branchName,
         role: roleVal,
         account_status: mergedStatus,
-        created_at: f.created_at,
+        created_at: f.created_at ?? undefined,
+        isMultiBranchSecondary: !isPrimaryInScope,
       });
     });
 
@@ -254,18 +244,25 @@ export const HodFacultyList: React.FC = () => {
           return;
         }
       } else {
-        // Check if faculty has active teaching allocations
+        // Check if faculty has active teaching allocations in THIS branch
         const [subAllocs, clsAllocs] = await Promise.all([
           fetchActiveSubjectAllocationsSafe({ facultyId: staff.id, includeFaculty: false }),
-          supabase.from('class_allocations').select('id,class_name').eq('faculty_id', staff.id),
+          supabase.from('class_allocations').select('id,class_name,branch,branch_id,academic_level').eq('faculty_id', staff.id),
         ]);
 
-        const hasSub = subAllocs.data.length > 0;
-        const hasCls = (clsAllocs.data?.length ?? 0) > 0;
+        const branchSub = hodScope
+          ? subAllocs.data.filter((sa) => matchesHodRecordScope(sa, hodScope, branches))
+          : subAllocs.data;
+        const branchCls = hodScope
+          ? (clsAllocs.data ?? []).filter((ca: any) => matchesHodRecordScope(ca, hodScope, branches))
+          : (clsAllocs.data ?? []);
+
+        const hasSub = branchSub.length > 0;
+        const hasCls = branchCls.length > 0;
 
         if (hasSub || hasCls) {
           setError(
-            `Cannot delete Faculty "${staff.name}": currently allocated to active subjects or classes. Remove allocations before deleting.`
+            `Cannot remove Faculty "${staff.name}": currently allocated to active subjects or classes in your branch. Remove branch allocations first.`
           );
           setDeletingId(null);
           return;
@@ -286,6 +283,25 @@ export const HodFacultyList: React.FC = () => {
     setDeletingId(deleteTarget.id);
     setDeleteError(null);
     try {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('hod_remove_faculty_from_my_branch', {
+        p_faculty_id: deleteTarget.id,
+      });
+      if (!rpcErr) {
+        const mode = (rpcRes as { mode?: string } | null)?.mode;
+        setSuccessMsg(
+          mode === 'unassigned_branch'
+            ? `"${deleteTarget.name}" unassigned from your branch. Their multi-branch login remains active for other assigned branches.`
+            : `${deleteTarget.name} removed successfully.`
+        );
+        setDeleteTarget(null);
+        loadData();
+        return;
+      }
+
+      if (!isRpcMissingError(rpcErr, 'hod_remove_faculty_from_my_branch')) {
+        throw rpcErr;
+      }
+
       const { error: facDelErr } = await supabase.from('faculty').delete().eq('id', deleteTarget.id);
       if (facDelErr) throw facDelErr;
       const { error: profDelErr } = await supabase.from('profiles').delete().eq('id', deleteTarget.id);
@@ -416,143 +432,32 @@ export const HodFacultyList: React.FC = () => {
         />
       ) : (
         <>
-        <div className="md:hidden space-y-3" aria-label="Faculty and staff mobile list">
-          {filteredRows.map((staff) => {
-            const isInactive = ['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase());
-            return (
-              <div key={staff.id} className="card-fintech !p-4 space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-[#0B122C] dark:text-[#F4F7FF] truncate">{staff.name}</div>
-                    <div className="text-xs text-[#475569] dark:text-[#B8C7E8] truncate">{staff.email}</div>
-                  </div>
-                  <span className={staff.role === 'LAB_ASSISTANT' ? 'badge-green shrink-0' : 'badge-amethyst shrink-0'}>
-                    {staff.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[#475569] dark:text-[#B8C7E8]">
-                    {staff.department || '—'} · ID: {staff.id.slice(0, 8)}
-                  </span>
-                  <span className={isInactive ? 'font-semibold text-rose-700 dark:text-rose-400' : 'font-semibold text-emerald-700 dark:text-emerald-400'}>
-                    {isInactive ? (staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive') : 'Active'}
-                  </span>
-                </div>
-                <div className="no-print flex flex-wrap gap-2 border-t border-[#E2E8F0] pt-2 dark:border-[#3B82F6]/20">
-                  <Link
-                    to={`/hod/faculty/edit/${staff.id}`}
-                    className="btn-inline-action flex-1 text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                  >
-                    <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPasswordResetTarget({
-                        id: staff.id,
-                        userId: staff.id,
-                        name: staff.name,
-                        email: staff.email,
-                        role: staff.role,
-                        branchLabel:
-                          hodScope && !hodScope.invalid
-                            ? formatHodScopeLabel(hodScope)
-                            : staff.department,
-                      })
-                    }
-                    className="btn-inline-action flex-1 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Reset Password
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingId === staff.id}
-                    onClick={() => handleDelete(staff)}
-                    className="btn-inline-action flex-1 text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {deletingId === staff.id ? 'Checking...' : 'Delete'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="hidden md:block table-shell" role="region" aria-label="Faculty and staff records" tabIndex={0}>
-          <table className="min-w-[760px]">
-            <caption className="sr-only">Department faculty and lab assistants roster</caption>
-            <thead>
-              <tr>
-                <th scope="col">Staff Name</th>
-                <th scope="col">Email Address</th>
-                <th scope="col">Role</th>
-                <th scope="col">Department</th>
-                <th scope="col">Status</th>
-                <th scope="col" className="no-print text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRows.map((staff) => (
-                <tr key={staff.id}>
-                  <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${staff.role === 'LAB_ASSISTANT'
-                          ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-500/30'
-                          : 'bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#93C5FD] dark:bg-[#172554] dark:text-[#00E5FF] dark:ring-[#1E3A8A]'
-                          }`}
-                      >
-                        {staff.role === 'LAB_ASSISTANT' ? (
-                          <FlaskConical className="h-4 w-4" />
-                        ) : (
-                          <GraduationCap className="h-4 w-4" />
-                        )}
-                      </span>
-                      <div>
-                        <div className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{staff.name}</div>
-                        <div className="text-xs text-[#64748B] dark:text-[#8294BC]">ID: {staff.id.slice(0, 8)}</div>
-                      </div>
+          <div className="md:hidden space-y-3" aria-label="Faculty and staff mobile list">
+            {filteredRows.map((staff) => {
+              const isInactive = ['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase());
+              return (
+                <div key={staff.id} className="card-fintech !p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#0B122C] dark:text-[#F4F7FF] truncate">{staff.name}</div>
+                      <div className="text-xs text-[#475569] dark:text-[#B8C7E8] truncate">{staff.email}</div>
                     </div>
-                  </td>
-                  <td className="text-[#475569] dark:text-[#B8C7E8]">{staff.email}</td>
-                  <td>
-                    {staff.role === 'LAB_ASSISTANT' ? (
-                      <span className="badge-green">
-                        <FlaskConical className="h-3 w-3" /> Lab Assistant
-                      </span>
-                    ) : (
-                      <span className="badge-amethyst">
-                        <GraduationCap className="h-3 w-3" /> Lecturer / Faculty
-                      </span>
-                    )}
-                  </td>
-                  <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
-                    {staff.department ? (
-                      <span className="badge-neutral">
-                        {staff.department}
-                      </span>
-                    ) : (
-                      <span className="text-[#64748B] dark:text-[#8294BC] text-xs">-</span>
-                    )}
-                  </td>
-                  <td>
-                    {['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase()) ? (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-rose-700 dark:text-rose-400 font-semibold">
-                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
-                        {staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive'}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                        Active
-                      </span>
-                    )}
-                  </td>
-                  <td className="no-print space-x-2 whitespace-nowrap text-right">
+                    <span className={staff.role === 'LAB_ASSISTANT' ? 'badge-green shrink-0' : 'badge-amethyst shrink-0'}>
+                      {staff.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-[#475569] dark:text-[#B8C7E8]">
+                      {staff.department || '—'}{staff.isMultiBranchSecondary ? ' (Multi-Branch)' : ''} · ID: {staff.id.slice(0, 8)}
+                    </span>
+                    <span className={isInactive ? 'font-semibold text-rose-700 dark:text-rose-400' : 'font-semibold text-emerald-700 dark:text-emerald-400'}>
+                      {isInactive ? (staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive') : 'Active'}
+                    </span>
+                  </div>
+                  <div className="no-print flex flex-wrap gap-2 border-t border-[#E2E8F0] pt-2 dark:border-[#3B82F6]/20">
                     <Link
                       to={`/hod/faculty/edit/${staff.id}`}
-                      className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      className="btn-inline-action flex-1 text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
                     >
                       <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit
                     </Link>
@@ -571,7 +476,7 @@ export const HodFacultyList: React.FC = () => {
                               : staff.department,
                         })
                       }
-                      className="btn-inline-action text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                      className="btn-inline-action flex-1 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
                     >
                       <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Reset Password
                     </button>
@@ -579,109 +484,259 @@ export const HodFacultyList: React.FC = () => {
                       type="button"
                       disabled={deletingId === staff.id}
                       onClick={() => handleDelete(staff)}
-                      className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      className="btn-inline-action flex-1 text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       {deletingId === staff.id ? 'Checking...' : 'Delete'}
                     </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        </>
-      )}
-
-      <ConfirmDialog
-        open={!!deleteTarget}
-        onClose={() => {
-          setDeleteTarget(null);
-          setDeleteError(null);
-        }}
-        onConfirm={confirmDelete}
-        title="Delete Staff Member"
-        message={`Are you sure you want to permanently delete ${deleteTarget?.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty / Lecturer'} "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''})?`}
-        confirmLabel="Delete Staff"
-        variant="danger"
-        loading={!!deleteTarget && deletingId === deleteTarget.id}
-        error={deleteError}
-      />
-
-      {resetAuditLogs.length > 0 && (
-        <div className="no-print card-fintech space-y-3">
-          <div className="flex items-center gap-2">
-            <History className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-            <h2 className="section-title !mb-0">Recent Branch Password Resets</h2>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          <div className="table-shell" role="region" aria-label="Recent branch password resets" tabIndex={0}>
-            <table className="min-w-[600px] text-xs">
-              <caption className="sr-only">Recent password reset operations for this branch</caption>
+
+          <div className="hidden md:block table-shell" role="region" aria-label="Faculty and staff records" tabIndex={0}>
+            <table className="min-w-[760px]">
+              <caption className="sr-only">Department faculty and lab assistants roster</caption>
               <thead>
                 <tr>
-                  <th scope="col">Target Staff</th>
+                  <th scope="col">Staff Name</th>
+                  <th scope="col">Email Address</th>
                   <th scope="col">Role</th>
-                  <th scope="col">Initiated By</th>
+                  <th scope="col">Department</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Timestamp</th>
+                  <th scope="col" className="no-print text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {resetAuditLogs.map((log) => (
-                  <tr key={log.id}>
-                    <td className="font-mono">{log.target_email || '—'}</td>
-                    <td>{log.target_role}</td>
-                    <td className="font-mono text-[#475569] dark:text-[#B8C7E8]">{log.actor_email || log.actor_role}</td>
-                    <td>
-                      <span className={log.status === 'SUCCESS' ? 'badge-green' : 'badge-rose'}>
-                        {log.status}
-                      </span>
+                {filteredRows.map((staff) => (
+                  <tr key={staff.id}>
+                    <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${staff.role === 'LAB_ASSISTANT'
+                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-500/30'
+                            : 'bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#93C5FD] dark:bg-[#172554] dark:text-[#00E5FF] dark:ring-[#1E3A8A]'
+                            }`}
+                        >
+                          {staff.role === 'LAB_ASSISTANT' ? (
+                            <FlaskConical className="h-4 w-4" />
+                          ) : (
+                            <GraduationCap className="h-4 w-4" />
+                          )}
+                        </span>
+                        <div>
+                          <div className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{staff.name}</div>
+                          <div className="text-xs text-[#64748B] dark:text-[#8294BC]">ID: {staff.id.slice(0, 8)}</div>
+                        </div>
+                      </div>
                     </td>
-                    <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
-                      {formatDateTimeShort(log.created_at)}
+                    <td className="text-[#475569] dark:text-[#B8C7E8]">{staff.email}</td>
+                    <td>
+                      {staff.role === 'LAB_ASSISTANT' ? (
+                        <span className="badge-green">
+                          <FlaskConical className="h-3 w-3" /> Lab Assistant
+                        </span>
+                      ) : (
+                        <span className="badge-amethyst">
+                          <GraduationCap className="h-3 w-3" /> Lecturer / Faculty
+                        </span>
+                      )}
+                    </td>
+                    <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
+                      {staff.department ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="badge-neutral">
+                            {staff.department}
+                          </span>
+                          {staff.isMultiBranchSecondary && (
+                            <span className="badge-amethyst text-[10px]">Multi-Branch</span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[#64748B] dark:text-[#8294BC] text-xs">-</span>
+                      )}
+                    </td>
+                    <td>
+                      {['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase()) ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-rose-700 dark:text-rose-400 font-semibold">
+                          <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+                          {staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive'}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                          Active
+                        </span>
+                      )}
+                    </td>
+                    <td className="no-print space-x-2 whitespace-nowrap text-right">
+                      <Link
+                        to={`/hod/faculty/edit/${staff.id}`}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPasswordResetTarget({
+                            id: staff.id,
+                            userId: staff.id,
+                            name: staff.name,
+                            email: staff.email,
+                            role: staff.role,
+                            branchLabel:
+                              hodScope && !hodScope.invalid
+                                ? formatHodScopeLabel(hodScope)
+                                : staff.department,
+                          })
+                        }
+                        className="btn-inline-action text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Reset Password
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === staff.id}
+                        onClick={() => handleDelete(staff)}
+                        className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {deletingId === staff.id ? 'Checking...' : 'Delete'}
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </>
       )}
 
-      <PasswordResetModal
-        target={passwordResetTarget}
-        onClose={() => setPasswordResetTarget(null)}
-        onSuccess={async (target) => {
-          setSuccessMsg(
-            `Temporary password updated for ${target.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} "${target.name}" (${target.email}). First-login password setup is required next.`
-          );
-          await loadData();
-        }}
-      />
-    </div>
-  );
+        <ConfirmDialog
+          open={!!deleteTarget}
+          onClose={() => {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
+          onConfirm={confirmDelete}
+          title={deleteTarget?.isMultiBranchSecondary ? 'Unassign Faculty from Branch' : 'Delete Staff Member'}
+          message={
+            deleteTarget?.isMultiBranchSecondary
+              ? `Unassign multi-branch Faculty "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? Their login and assignments in other branches will be preserved.`
+              : `Remove ${deleteTarget?.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty / Lecturer'} "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? If they serve other branches, only your branch assignment is removed.`
+          }
+          confirmLabel={deleteTarget?.isMultiBranchSecondary ? 'Unassign from Branch' : 'Remove Staff'}
+          variant="danger"
+          loading={!!deleteTarget && deletingId === deleteTarget.id}
+          error={deleteError}
+        />
+
+        {resetAuditLogs.length > 0 && (
+          <div className="no-print card-fintech space-y-3">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
+              <h2 className="section-title !mb-0">Recent Branch Password Resets</h2>
+            </div>
+            <div className="table-shell" role="region" aria-label="Recent branch password resets" tabIndex={0}>
+              <table className="min-w-[600px] text-xs">
+                <caption className="sr-only">Recent password reset operations for this branch</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Target Staff</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Initiated By</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resetAuditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="font-mono">{log.target_email || '—'}</td>
+                      <td>{log.target_role}</td>
+                      <td className="font-mono text-[#475569] dark:text-[#B8C7E8]">{log.actor_email || log.actor_role}</td>
+                      <td>
+                        <span className={log.status === 'SUCCESS' ? 'badge-green' : 'badge-rose'}>
+                          {log.status}
+                        </span>
+                      </td>
+                      <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
+                        {formatDateTimeShort(log.created_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <PasswordResetModal
+          target={passwordResetTarget}
+          onClose={() => setPasswordResetTarget(null)}
+          onSuccess={async (target) => {
+            setSuccessMsg(
+              `Temporary password updated for ${target.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} "${target.name}" (${target.email}). First-login password setup is required next.`
+            );
+            await loadData();
+          }}
+        />
+      </div>
+      );
 };
 
 /* ─── Form ─────────────────────────────────────────────────────────── */
 export const HodFacultyForm: React.FC = () => {
-  const { role } = React.useContext(AuthContext);
-  const { id } = useParams<{ id?: string }>();
-  const navigate = useNavigate();
+  const {role} = React.useContext(AuthContext);
+      const {id} = useParams<{ id ?: string}>();
+        const navigate = useNavigate();
 
-  const [staffRole, setStaffRole] = useState<StaffRole>('FACULTY');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [mobile, setMobile] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+        const [staffRole, setStaffRole] = useState<StaffRole>('FACULTY');
+          const [name, setName] = useState('');
+          const [email, setEmail] = useState('');
+          const [mobile, setMobile] = useState('');
+          const [password, setPassword] = useState('');
+          const [confirmPassword, setConfirmPassword] = useState('');
+          const [showPassword, setShowPassword] = useState(false);
+          const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [checkingExisting, setCheckingExisting] = useState(false);
+  const [existingFacultyCheck, setExistingFacultyCheck] = useState<HodExistingFacultyCheck | null>(null);
   const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const redirectTimerRef = useRef<number | null>(null);
+  const submitLockRef = useRef(false);
+
+  const inspectHodFacultyEmail = useCallback(
+    async (rawEmail: string, roleOverride?: StaffRole): Promise<HodExistingFacultyCheck | null> => {
+      const targetRole = roleOverride ?? staffRole;
+      if (id || targetRole !== 'FACULTY') {
+        setExistingFacultyCheck(null);
+        return null;
+      }
+      const emailCheck = validateEmail(rawEmail);
+      if (!emailCheck.valid) {
+        setExistingFacultyCheck(null);
+        return null;
+      }
+      setCheckingExisting(true);
+      try {
+        const res = await hodInspectOrAssignExistingFaculty(emailCheck.value, false);
+        setExistingFacultyCheck(res);
+        if (res.status === 'existing_available') {
+          if (res.name && !name.trim()) setName(res.name);
+        }
+        return res;
+      } finally {
+        setCheckingExisting(false);
+      }
+    },
+    [id, staffRole, name]
+  );
 
   useEffect(() => {
     return () => {
@@ -690,58 +745,52 @@ export const HodFacultyForm: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    getCurrentHodScope().then((scope) => {
-      setHodScope(scope);
-      if (scope.invalid) {
-        setError(scope.error || 'Branch assignment missing for your HOD profile.');
-      }
-    });
+            getCurrentHodScope().then((scope) => {
+              setHodScope(scope);
+              if (scope.invalid) {
+                setError(scope.error || 'Branch assignment missing for your HOD profile.');
+              }
+            });
   }, []);
 
   useEffect(() => {
     if (id) {
       if (!isValidUuid(id)) {
-        setError('Invalid staff identifier.');
-        return;
+            setError('Invalid staff identifier.');
+          return;
       }
-      setLoading(true);
-      Promise.all([
-        supabase.from('faculty').select('name,email,department').eq('id', id).maybeSingle(),
-        supabase.from('profiles').select('email,role').eq('id', id).maybeSingle(),
+          setLoading(true);
+          Promise.all([
+          supabase.from('faculty').select('name,email,department').eq('id', id).maybeSingle(),
+          supabase.from('profiles').select('email,role').eq('id', id).maybeSingle(),
       ]).then(([facRes, profRes]) => {
         if (facRes.data) {
-          setName(facRes.data.name ?? '');
+            setName(facRes.data.name ?? '');
           setEmail(facRes.data.email ?? '');
         } else if (profRes.data) {
-          setEmail(profRes.data.email ?? '');
+            setEmail(profRes.data.email ?? '');
           setName(profRes.data.email?.split('@')[0] ?? '');
         }
 
-        if (profRes.data?.role === 'LAB_ASSISTANT') {
-          setStaffRole('LAB_ASSISTANT');
+          if (profRes.data?.role === 'LAB_ASSISTANT') {
+            setStaffRole('LAB_ASSISTANT');
         } else {
-          setStaffRole('FACULTY');
+            setStaffRole('FACULTY');
         }
 
-        setLoading(false);
+          setLoading(false);
       });
     }
   }, [id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (loading || redirecting) return;
-    setError(null);
-    setSuccessMsg(null);
+            e.preventDefault();
+          if (submitLockRef.current || loading || redirecting) return;
+          setError(null);
+          setSuccessMsg(null);
 
     if (id && !isValidUuid(id)) {
       setError('Invalid staff identifier.');
-      return;
-    }
-
-    const nameCheck = validatePersonName(name, 'Full Name');
-    if (!nameCheck.valid) {
-      setError(nameCheck.error || 'Valid full name is required.');
       return;
     }
 
@@ -751,20 +800,48 @@ export const HodFacultyForm: React.FC = () => {
       return;
     }
 
-    const mobileCheck = validateMobile(mobile, false);
-    if (!id && !mobileCheck.valid) {
-      setError(mobileCheck.error || 'Invalid mobile number.');
-      return;
-    }
-
     if (!hodScope || hodScope.invalid || !hodScope.branchName) {
       setError(hodScope?.error || 'Your HOD account has no valid branch assignment. Contact Admin.');
       return;
     }
 
+    let hodExisting =
+      !id && staffRole === 'FACULTY'
+        ? (existingFacultyCheck && existingFacultyCheck.exists ? existingFacultyCheck : await inspectHodFacultyEmail(emailCheck.value))
+        : null;
+
+    if (!id && staffRole === 'FACULTY') {
+      if (hodExisting?.error) {
+        setError(hodExisting.error);
+        return;
+      }
+      if (hodExisting?.status === 'already_in_branch') {
+        setError(hodExisting.message || 'Faculty already assigned to this branch.');
+        return;
+      }
+      if (hodExisting?.status === 'role_conflict') {
+        setError(hodExisting.message || 'Cannot reuse this email because it belongs to another institutional role.');
+        return;
+      }
+    }
+
+    const linkingExisting = Boolean(!id && staffRole === 'FACULTY' && hodExisting?.status === 'existing_available');
+    const effectiveName = name.trim() || hodExisting?.name || '';
+    const nameCheck = validatePersonName(effectiveName, 'Full Name');
+    if (!nameCheck.valid) {
+      setError(nameCheck.error || 'Valid full name is required.');
+      return;
+    }
+
+    const mobileCheck = validateMobile(mobile, false);
+    if (!id && !linkingExisting && !mobileCheck.valid) {
+      setError(mobileCheck.error || 'Invalid mobile number.');
+      return;
+    }
+
     const deptVal = sanitizeText(hodScope.branchName, 100);
 
-    if (!id) {
+    if (!id && !linkingExisting) {
       const pwCheck = validateStrongPassword(password, emailCheck.value);
       if (!pwCheck.valid) {
         setError(pwCheck.error || 'Please enter a stronger initial password.');
@@ -776,106 +853,174 @@ export const HodFacultyForm: React.FC = () => {
       }
     }
 
+    submitLockRef.current = true;
     setLoading(true);
 
     try {
       if (!id) {
-        // ── CREATE NEW STAFF ACCOUNT ──────────────────────────────────────────
-        const result = await provisionHodStaffAccount({
-          name: nameCheck.value,
-          email: emailCheck.value,
-          password,
-          staffRole,
-          department: deptVal,
-          branchId: hodScope?.branchId,
-          academicLevel: hodScope?.academicLevel,
-          mobile: mobileCheck.value,
-        });
+        if (linkingExisting) {
+          const assignedRes = await hodInspectOrAssignExistingFaculty(
+            emailCheck.value,
+            true,
+            nameCheck.value
+          );
 
-        if (!result.ok) {
-          if (result.clearPasswords) {
+          if (assignedRes.error || assignedRes.status === 'role_conflict' || assignedRes.status === 'not_found') {
+            setError(
+              assignedRes.error ||
+                assignedRes.message ||
+                'Unable to link existing Faculty account to your branch.'
+            );
+            return;
+          }
+
+          if (assignedRes.status === 'already_in_branch') {
+            setError(assignedRes.message || 'Faculty already assigned to this branch.');
+            return;
+          }
+
+          if (assignedRes.status === 'assigned') {
+            setPassword('');
+          setConfirmPassword('');
+            setRedirecting(true);
+            setSuccessMsg(
+              assignedRes.message ||
+                `Linked existing Faculty "${nameCheck.value}" (${emailCheck.value}) to ${formatHodScopeLabel(hodScope)}. They can log in with their existing password.`
+            );
+          } else {
+            // Unexpected fallback: invoke Edge Function which also supports linking existing Faculty
+            const edgeFallbackRes = await provisionHodStaffAccount({
+              name: nameCheck.value,
+              email: emailCheck.value,
+              password,
+              staffRole,
+              department: deptVal,
+              branchId: hodScope?.branchId,
+              academicLevel: hodScope?.academicLevel,
+              mobile: mobileCheck.value,
+            });
+            if (!edgeFallbackRes.ok) {
+              setError(edgeFallbackRes.error || 'Unable to assign Faculty to your branch.');
+              return;
+            }
             setPassword('');
             setConfirmPassword('');
+            setRedirecting(true);
+            setSuccessMsg(
+              `Assigned existing Faculty "${nameCheck.value}" (${emailCheck.value}) to ${formatHodScopeLabel(hodScope)}.`
+            );
           }
-          setError(result.error || 'Unable to create staff account.');
-          return;
-        }
+        } else {
+          // ── CREATE NEW STAFF ACCOUNT ────────────────────────────────────────
+          const result = await provisionHodStaffAccount({
+            name: nameCheck.value,
+            email: emailCheck.value,
+            password,
+            staffRole,
+            department: deptVal,
+            branchId: hodScope?.branchId,
+            academicLevel: hodScope?.academicLevel,
+            mobile: mobileCheck.value,
+          });
 
-        setPassword('');
-        setConfirmPassword('');
-        setRedirecting(true);
-        setSuccessMsg(
-          `Successfully created ${staffRole === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} account for "${nameCheck.value}". They can sign in immediately with "${emailCheck.value}" and the password you set.`
-        );
+          if (!result.ok) {
+            if (result.clearPasswords) {
+              setPassword('');
+              setConfirmPassword('');
+            }
+            setError(result.error || 'Unable to create staff account.');
+            return;
+          }
+
+          setPassword('');
+          setConfirmPassword('');
+          setRedirecting(true);
+          setSuccessMsg(
+            result.userId && staffRole === 'FACULTY' && result.method === 'rpc'
+              ? `Assigned "${nameCheck.value}" (${emailCheck.value}) to ${formatHodScopeLabel(hodScope)}.`
+              : `Successfully created ${staffRole === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} account for "${nameCheck.value}". They can sign in immediately with "${emailCheck.value}" and the password you set.`
+          );
+        }
       } else {
         // ── UPDATE EXISTING STAFF ─────────────────────────────────────────────
         const facRes = await mutateWithOptionalScope(
           {
             id,
             name: nameCheck.value,
-            email: emailCheck.value,
-            department: deptVal || null,
+          email: emailCheck.value,
+          department: deptVal || null,
           },
-          { branchId: hodScope?.branchId, academicLevel: hodScope?.academicLevel },
+          {branchId: hodScope?.branchId, academicLevel: hodScope?.academicLevel },
           async (payload) =>
-            await supabase.from('faculty').upsert(payload, { onConflict: 'id' })
-        );
-        const facUpdateErr = facRes.error;
+          await supabase.from('faculty').upsert(payload, {onConflict: 'id' })
+          );
+          const facUpdateErr = facRes.error;
 
-        if (facUpdateErr) {
-          setError(sanitizeErrorMessage(facUpdateErr, 'Failed to update staff record.'));
+          if (facUpdateErr) {
+            setError(sanitizeErrorMessage(facUpdateErr, 'Failed to update staff record.'));
           return;
         }
 
-        const { error: profUpdErr } = await supabase
+          const {error: profUpdErr } = await supabase
           .from('profiles')
-          .update({ role: staffRole })
+          .update({role: staffRole })
           .eq('id', id);
 
-        if (profUpdErr) {
-          setError(sanitizeErrorMessage(profUpdErr, 'Profile updated, but failed to update staff role.'));
+          if (profUpdErr) {
+            setError(sanitizeErrorMessage(profUpdErr, 'Profile updated, but failed to update staff role.'));
           return;
         }
 
-        setRedirecting(true);
-        setSuccessMsg('Staff member details updated successfully.');
+          setRedirecting(true);
+          setSuccessMsg('Staff member details updated successfully.');
       }
 
-      if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
+          if (redirectTimerRef.current !== null) window.clearTimeout(redirectTimerRef.current);
       redirectTimerRef.current = window.setTimeout(() => {
-        navigate('/hod/faculty');
+            navigate('/hod/faculty');
       }, 1200);
     } catch (err: unknown) {
-      setError(sanitizeErrorMessage(err, 'An unexpected error occurred while saving.'));
+            setError(sanitizeErrorMessage(err, 'An unexpected error occurred while saving.'));
     } finally {
-      setLoading(false);
+            submitLockRef.current = false;
+          setLoading(false);
     }
   };
 
-  if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
+          if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
+
+  const isLinkingExistingFaculty = Boolean(
+    !id && staffRole === 'FACULTY' && existingFacultyCheck?.status === 'existing_available'
+  );
+  const isBlockedExistingEmail = Boolean(
+    !id &&
+      staffRole === 'FACULTY' &&
+      (existingFacultyCheck?.status === 'already_in_branch' ||
+        existingFacultyCheck?.status === 'role_conflict')
+  );
 
   return (
     <div className="space-y-6 max-w-2xl">
       <PageHeader
-        title={id ? 'Edit Staff Member' : 'Add Faculty / Staff'}
+        title={id ? 'Edit Staff Member' : isLinkingExistingFaculty ? 'Assign Existing Faculty to Branch' : 'Add Faculty / Staff'}
         subtitle={
           staffRole === 'LAB_ASSISTANT'
             ? 'Configure Lab Assistant account and laboratory assignments.'
-            : 'Configure Lecturer / Faculty account and academic privileges.'
+            : 'Configure Lecturer / Faculty account and branch privileges.'
         }
         backTo="/hod/faculty"
         backLabel="Back to Staff List"
       />
 
-      {error && <p role="alert" className="alert-error">{error}</p>}
-      {successMsg && (
-        <div role="status" className="alert-success flex items-center gap-2">
-          <CheckCircle className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          <span>{successMsg}</span>
-        </div>
-      )}
+            {error && <p role="alert" className="alert-error">{error}</p>}
+            {successMsg && (
+              <div role="status" className="alert-success flex items-center gap-2">
+                <CheckCircle className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{successMsg}</span>
+              </div>
+            )}
 
-      <form onSubmit={handleSubmit} className="card-fintech space-y-5">
+      <form onSubmit={handleSubmit} noValidate className="card-fintech space-y-5">
         {/* Role Selection */}
         <div>
           <span className="form-label mb-2">
@@ -885,7 +1030,11 @@ export const HodFacultyForm: React.FC = () => {
             {/* Lecturer / Faculty */}
             <button
               type="button"
-              onClick={() => setStaffRole('FACULTY')}
+              onClick={() => {
+                setStaffRole('FACULTY');
+                setError(null);
+                if (email.trim()) void inspectHodFacultyEmail(email, 'FACULTY');
+              }}
               aria-pressed={staffRole === 'FACULTY'}
               className={`p-4 rounded-xl border text-left transition flex flex-col justify-between ${staffRole === 'FACULTY'
                 ? 'border-[#2563EB] bg-[#EFF6FF] ring-2 ring-[#2563EB]/20 dark:border-[#00E5FF] dark:bg-[#172554]'
@@ -903,7 +1052,7 @@ export const HodFacultyForm: React.FC = () => {
               <div className="mt-3">
                 <div className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">Lecturer / Faculty</div>
                 <div className="text-xs text-[#475569] dark:text-[#B8C7E8] mt-0.5">
-                  Academic teaching, lectures, practicals & student attendance.
+                  Academic teaching, lectures, practicals &amp; student attendance.
                 </div>
               </div>
             </button>
@@ -911,7 +1060,11 @@ export const HodFacultyForm: React.FC = () => {
             {/* Lab Assistant */}
             <button
               type="button"
-              onClick={() => setStaffRole('LAB_ASSISTANT')}
+              onClick={() => {
+                setStaffRole('LAB_ASSISTANT');
+                setExistingFacultyCheck(null);
+                setError(null);
+              }}
               aria-pressed={staffRole === 'LAB_ASSISTANT'}
               className={`p-4 rounded-xl border text-left transition flex flex-col justify-between ${staffRole === 'LAB_ASSISTANT'
                 ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/20 dark:border-emerald-400 dark:bg-emerald-950/35'
@@ -929,7 +1082,7 @@ export const HodFacultyForm: React.FC = () => {
               <div className="mt-3">
                 <div className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">Lab Assistant</div>
                 <div className="text-xs text-[#475569] dark:text-[#B8C7E8] mt-0.5">
-                  Lab systems management, daily status logs & hardware reports.
+                  Lab systems management, daily status logs &amp; hardware reports.
                 </div>
               </div>
             </button>
@@ -962,7 +1115,11 @@ export const HodFacultyForm: React.FC = () => {
             required
             disabled={!!id}
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (existingFacultyCheck) setExistingFacultyCheck(null);
+            }}
+            onBlur={(e) => void inspectHodFacultyEmail(e.target.value)}
             placeholder={
               staffRole === 'LAB_ASSISTANT'
                 ? 'lab.assistant@amrit.edu.in'
@@ -970,6 +1127,26 @@ export const HodFacultyForm: React.FC = () => {
             }
             className="w-full disabled:opacity-60"
           />
+          {checkingExisting && (
+            <p className="mt-1 text-xs text-[#64748B] dark:text-[#8294BC]">
+              Checking existing Faculty account across branches...
+            </p>
+          )}
+          {!id && existingFacultyCheck?.exists && (
+            <div
+              role="status"
+              className={`mt-2 rounded-xl border p-3 text-xs ${
+                existingFacultyCheck.status === 'existing_available'
+                  ? 'border-cyan-500/40 bg-cyan-50 text-cyan-950 dark:bg-[#0D213F] dark:text-cyan-100'
+                  : 'border-rose-500/40 bg-rose-50 text-rose-900 dark:bg-rose-950/40 dark:text-rose-200'
+              }`}
+            >
+              {existingFacultyCheck.message ||
+                (existingFacultyCheck.status === 'existing_available'
+                  ? `Existing Faculty "${existingFacultyCheck.name || email}" detected. Submitting will assign them to ${hodScope ? formatHodScopeLabel(hodScope) : 'your branch'} using their existing login credentials.`
+                  : 'Faculty already assigned to this branch.')}
+            </div>
+          )}
           {id && (
             <p className="text-xs text-[#64748B] dark:text-[#8294BC] mt-1">
               Email is linked to Supabase Auth login identity and cannot be edited directly here.
@@ -978,7 +1155,7 @@ export const HodFacultyForm: React.FC = () => {
         </div>
 
         {/* Mobile / Contact Number */}
-        {!id && (
+        {!id && !isLinkingExistingFaculty && (
           <div>
             <label htmlFor="hod-staff-mobile" className="form-label">
               Mobile Number (Optional)
@@ -1009,7 +1186,7 @@ export const HodFacultyForm: React.FC = () => {
         )}
 
         {/* Password (for creation) */}
-        {!id && (
+        {!id && !isLinkingExistingFaculty && (
           <>
             <div>
               <label htmlFor="hod-staff-password" className="form-label">
@@ -1068,14 +1245,24 @@ export const HodFacultyForm: React.FC = () => {
         <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
           <button
             type="submit"
-            disabled={loading || redirecting || !hodScope || hodScope.invalid}
+            disabled={loading || redirecting || checkingExisting || !hodScope || hodScope.invalid || isBlockedExistingEmail}
             className="btn-fintech disabled:opacity-50"
           >
             {loading ? (
-              'Saving...'
+              id
+                ? 'Updating Staff...'
+                : isLinkingExistingFaculty
+                  ? 'Assigning Faculty...'
+                  : staffRole === 'LAB_ASSISTANT'
+                    ? 'Creating Lab Assistant...'
+                    : 'Creating Faculty...'
             ) : id ? (
               <>
                 <UserCheck className="h-4 w-4" /> Update Staff
+              </>
+            ) : isLinkingExistingFaculty ? (
+              <>
+                <UserCheck className="h-4 w-4" /> Assign Faculty to Branch
               </>
             ) : (
               <>

@@ -3,6 +3,7 @@ import { sanitizeErrorMessage } from './security';
 export interface EdgeInvokeFailureAnalysis {
   fallbackAllowed: boolean;
   errorMessage: string;
+  status?: number;
 }
 
 /**
@@ -81,11 +82,12 @@ export async function inspectEdgeInvokeFailure(
       rawMsg.includes('not found'));
 
   if (isUnavailable) {
-    return { fallbackAllowed: true, errorMessage: '' };
+    return { fallbackAllowed: true, errorMessage: '', status };
   }
 
   return {
     fallbackAllowed: false,
     errorMessage: serverMessage || sanitizeErrorMessage(fnErr, fallbackError),
+    status,
   };
 }

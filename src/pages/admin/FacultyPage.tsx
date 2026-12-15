@@ -1,5 +1,5 @@
 // src/pages/admin/FacultyPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   BookOpen,
@@ -30,18 +30,30 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import PasswordResetModal from '../../components/common/PasswordResetModal';
 import PasswordStrengthMeter from '../../components/common/PasswordStrengthMeter';
 import { PasswordResetTarget } from '../../lib/passwordManagement';
-import { provisionHodStaffAccount } from '../../lib/staffProvisioning';
+import {
+  assignExistingFacultyToBranches,
+  ExistingFacultyLookup,
+  getFacultyBranchConflictError,
+  lookupExistingStaffByEmail,
+  provisionHodStaffAccount,
+} from '../../lib/staffProvisioning';
 import { StatCard } from '../../components/ui/DashboardCard';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import {
   AcademicLevel,
+  AdminFacultyBranchRow,
   AdminFacultyRow,
   AdminSubjectAllocationRow,
+  assignFacultyBranches,
   BranchRow,
+  buildFacultyBranchAssignmentsMap,
+  facultyMatchesBranch,
   fetchAllPages,
   fetchBranchesSafe,
+  fetchFacultyBranchesSafe,
   fetchFacultySafe,
   fetchProfilesSafe,
+  formatBranchLabel,
   isMissingColumnError,
   normKey,
   resolveRecordBranch,
@@ -55,6 +67,7 @@ export const FacultyList: React.FC = () => {
 
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [faculty, setFaculty] = useState<AdminFacultyRow[]>([]);
+  const [facultyBranchRows, setFacultyBranchRows] = useState<AdminFacultyBranchRow[]>([]);
   const [allocations, setAllocations] = useState<AdminSubjectAllocationRow[]>([]);
   const [profileStatusByEmail, setProfileStatusByEmail] = useState<Map<string, string>>(new Map());
   const [profileRoleByEmail, setProfileRoleByEmail] = useState<Map<string, string>>(new Map());
@@ -74,9 +87,10 @@ export const FacultyList: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [bRes, fRes, saRes, pRes] = await Promise.all([
+    const [bRes, fRes, fbRes, saRes, pRes] = await Promise.all([
       fetchBranchesSafe(),
       fetchFacultySafe(),
+      fetchFacultyBranchesSafe(),
       fetchActiveSubjectAllocationsSafe({ includeFaculty: false }),
       fetchProfilesSafe(),
     ]);
@@ -84,11 +98,13 @@ export const FacultyList: React.FC = () => {
     const firstErr =
       bRes.error ||
       fRes.error ||
+      fbRes.error ||
       saRes.error;
     if (firstErr) setError(firstErr);
 
     setBranches(bRes.data);
     setFaculty(fRes.data);
+    setFacultyBranchRows(fbRes.data);
     setAllocations(saRes.error ? [] : (saRes.data as AdminSubjectAllocationRow[]));
 
     const statusMap = new Map<string, string>();
@@ -117,27 +133,23 @@ export const FacultyList: React.FC = () => {
     return map;
   }, [allocations]);
 
-  const { branchRows, unassignedFaculty, facultyBranchMap } = useMemo(() => {
-    const facMap = new Map<string, BranchRow | null>();
+  const { branchRows, unassignedFaculty, facultyBranchesMap } = useMemo(() => {
+    const assignmentsMap = buildFacultyBranchAssignmentsMap(faculty, facultyBranchRows, branches);
     const countsByBranchId = new Map<string, { total: number; active: number }>();
 
     faculty.forEach((f) => {
-      const matched = resolveRecordBranch(
-        { branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department },
-        branches
-      );
-      facMap.set(f.id, matched);
-      if (matched) {
+      const assigned = assignmentsMap.get(f.id) ?? [];
+      const profStatus = profileStatusByEmail.get(normKey(f.email));
+      const effectiveActive = f.account_status !== 'INACTIVE' && profStatus !== 'DISABLED';
+      assigned.forEach((matched) => {
         const cur = countsByBranchId.get(matched.id) ?? { total: 0, active: 0 };
         cur.total += 1;
-        const profStatus = profileStatusByEmail.get(normKey(f.email));
-        const effectiveActive = f.account_status !== 'INACTIVE' && profStatus !== 'DISABLED';
         if (effectiveActive) cur.active += 1;
         countsByBranchId.set(matched.id, cur);
-      }
+      });
     });
 
-    const unassigned = faculty.filter((f) => facMap.get(f.id) === null);
+    const unassigned = faculty.filter((f) => (assignmentsMap.get(f.id) ?? []).length === 0);
     const rows = branches
       .filter((b) => levelFilter === 'ALL' || b.academic_level === levelFilter)
       .map((branch) => {
@@ -145,8 +157,8 @@ export const FacultyList: React.FC = () => {
         return { branch, total: c.total, active: c.active };
       });
 
-    return { branchRows: rows, unassignedFaculty: unassigned, facultyBranchMap: facMap };
-  }, [faculty, branches, levelFilter, profileStatusByEmail]);
+    return { branchRows: rows, unassignedFaculty: unassigned, facultyBranchesMap: assignmentsMap };
+  }, [faculty, facultyBranchRows, branches, levelFilter, profileStatusByEmail]);
 
   const activeBranchTitle = useMemo(() => {
     if (!selectedBranchId) return 'Complete Institute Faculty Roster';
@@ -156,31 +168,44 @@ export const FacultyList: React.FC = () => {
   }, [selectedBranchId, branches]);
 
   const displayedFaculty = useMemo(() => {
+    const targetBranch =
+      selectedBranchId && selectedBranchId !== 'UNASSIGNED'
+        ? branches.find((br) => br.id === selectedBranchId) ?? null
+        : null;
+
     return faculty.filter((f) => {
-      const matched = facultyBranchMap.get(f.id) ?? null;
+      const assigned = facultyBranchesMap.get(f.id) ?? [];
       if (selectedBranchId === 'UNASSIGNED') {
-        if (matched !== null) return false;
+        if (assigned.length > 0) return false;
       } else if (selectedBranchId) {
-        if (matched?.id !== selectedBranchId) return false;
+        if (targetBranch) {
+          if (!facultyMatchesBranch(f, targetBranch, facultyBranchesMap, branches)) return false;
+        } else if (!assigned.some((b) => b.id === selectedBranchId)) {
+          return false;
+        }
       } else if (levelFilter !== 'ALL') {
-        if (matched?.academic_level !== levelFilter && f.academic_level !== levelFilter) return false;
+        const matchesLvl =
+          assigned.some((b) => b.academic_level === levelFilter) || f.academic_level === levelFilter;
+        if (!matchesLvl) return false;
       }
 
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         const subjList = Array.from(subjectsByFacultyId.get(f.id) ?? []).join(' ').toLowerCase();
+        const branchSearch = assigned.map((b) => `${b.academic_level} ${b.branch_name} ${b.branch_code}`).join(' ').toLowerCase();
         const hit =
           f.name.toLowerCase().includes(q) ||
           f.email.toLowerCase().includes(q) ||
           (f.employee_id ?? '').toLowerCase().includes(q) ||
           (f.department ?? '').toLowerCase().includes(q) ||
+          branchSearch.includes(q) ||
           (f.designation ?? '').toLowerCase().includes(q) ||
           subjList.includes(q);
         if (!hit) return false;
       }
       return true;
     });
-  }, [faculty, facultyBranchMap, selectedBranchId, levelFilter, searchTerm, subjectsByFacultyId]);
+  }, [faculty, facultyBranchesMap, branches, selectedBranchId, levelFilter, searchTerm, subjectsByFacultyId]);
 
   const handleConfirmDeleteFaculty = async () => {
     if (deleting || !deleteTarget) return;
@@ -212,8 +237,12 @@ export const FacultyList: React.FC = () => {
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
 
-  const diplomaFacCount = faculty.filter((f) => facultyBranchMap.get(f.id)?.academic_level === 'DIPLOMA').length;
-  const degreeFacCount = faculty.filter((f) => facultyBranchMap.get(f.id)?.academic_level === 'DEGREE').length;
+  const diplomaFacCount = faculty.filter((f) =>
+    (facultyBranchesMap.get(f.id) ?? []).some((b) => b.academic_level === 'DIPLOMA')
+  ).length;
+  const degreeFacCount = faculty.filter((f) =>
+    (facultyBranchesMap.get(f.id) ?? []).some((b) => b.academic_level === 'DEGREE')
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -265,11 +294,10 @@ export const FacultyList: React.FC = () => {
                   setLevelFilter(lvl);
                   setSelectedBranchId(null);
                 }}
-                className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                  levelFilter === lvl && !selectedBranchId
-                    ? 'bg-[#2563EB] text-white dark:bg-[#2563EB]'
-                    : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#1D4ED8] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8] dark:hover:text-white'
-                }`}
+                className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold transition ${levelFilter === lvl && !selectedBranchId
+                  ? 'bg-[#2563EB] text-white dark:bg-[#2563EB]'
+                  : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#1D4ED8] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8] dark:hover:text-white'
+                  }`}
               >
                 {lvl === 'ALL' ? 'All Levels' : lvl}
               </button>
@@ -424,186 +452,218 @@ export const FacultyList: React.FC = () => {
           />
         ) : (
           <>
-          <div className="md:hidden space-y-3" aria-label="Faculty mobile list">
-            {displayedFaculty.map((f) => {
-              const matchedBranch = facultyBranchMap.get(f.id);
-              const assignedSubjs = Array.from(subjectsByFacultyId.get(f.id) ?? []);
-              const profStatus = profileStatusByEmail.get(normKey(f.email));
-              const effectiveStatus = profStatus === 'DISABLED' ? 'DISABLED' : f.account_status ?? 'ACTIVE';
-              return (
-                <div key={f.id} className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-4 space-y-2.5 dark:border-[#3B82F6]/20 dark:bg-[#111B40]">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-bold text-[#0B122C] dark:text-[#F4F7FF] truncate">{f.name}</div>
-                      <div className="text-xs text-[#475569] dark:text-[#B8C7E8] truncate">{f.email}</div>
+            <div className="md:hidden space-y-3" aria-label="Faculty mobile list">
+              {displayedFaculty.map((f) => {
+                const assignedBranches = facultyBranchesMap.get(f.id) ?? [];
+                const matchedBranch = assignedBranches[0] ?? null;
+                const branchSummaryLabel =
+                  assignedBranches.length > 0
+                    ? assignedBranches.map((b) => formatBranchLabel(b, true)).join(', ')
+                    : `${f.department ?? 'Unassigned'} (${f.academic_level ?? 'Unassigned'})`;
+                const assignedSubjs = Array.from(subjectsByFacultyId.get(f.id) ?? []);
+                const profStatus = profileStatusByEmail.get(normKey(f.email));
+                const effectiveStatus = profStatus === 'DISABLED' ? 'DISABLED' : f.account_status ?? 'ACTIVE';
+                return (
+                  <div key={f.id} className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-4 space-y-2.5 dark:border-[#3B82F6]/20 dark:bg-[#111B40]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#0B122C] dark:text-[#F4F7FF] truncate">{f.name}</div>
+                        <div className="text-xs text-[#475569] dark:text-[#B8C7E8] truncate">{f.email}</div>
+                      </div>
+                      <span className={effectiveStatus === 'ACTIVE' ? 'badge-green shrink-0' : 'badge-rose shrink-0'}>
+                        {effectiveStatus}
+                      </span>
                     </div>
-                    <span className={effectiveStatus === 'ACTIVE' ? 'badge-green shrink-0' : 'badge-rose shrink-0'}>
-                      {effectiveStatus}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
-                    <span>{matchedBranch?.branch_name ?? f.department ?? '—'} ({matchedBranch?.academic_level ?? f.academic_level ?? 'Unassigned'})</span>
-                    <span>{f.designation || 'Faculty'}</span>
-                    {f.employee_id && <span className="font-mono">ID: {f.employee_id}</span>}
-                  </div>
-                  {assignedSubjs.length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {assignedSubjs.slice(0, 3).map((s) => (
-                        <span key={s} className="badge-amethyst text-[11px]">{s}</span>
-                      ))}
-                      {assignedSubjs.length > 3 && (
-                        <span className="text-xs font-semibold text-[#2563EB] dark:text-[#00E5FF]">+{assignedSubjs.length - 3} more</span>
+                    <div className="flex flex-wrap gap-1.5 text-xs">
+                      {assignedBranches.length > 0 ? (
+                        assignedBranches.map((b, idx) => (
+                          <span key={b.id} className={b.academic_level === 'DIPLOMA' ? 'badge-amethyst text-[11px]' : 'badge-green text-[11px]'}>
+                            {b.academic_level} · {b.branch_name}
+                            {assignedBranches.length > 1 && idx === 0 ? ' (Primary)' : ''}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-[#475569] dark:text-[#B8C7E8]">{branchSummaryLabel}</span>
                       )}
                     </div>
-                  )}
-                  <div className="no-print flex flex-wrap gap-2 border-t border-[#CBD5E1] pt-2 dark:border-[#3B82F6]/20">
-                    <Link
-                      to={`/admin/faculty/edit/${f.id}`}
-                      aria-label={`Edit ${f.name}`}
-                      className="btn-inline-action flex-1 text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                    >
-                      <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Edit</span>
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const resolvedRole = profileRoleByEmail.get(normKey(f.email)) === 'LAB_ASSISTANT' ? 'LAB_ASSISTANT' : 'FACULTY';
-                        setPasswordResetTarget({
-                          id: f.id,
-                          userId: f.id,
-                          name: f.name,
-                          email: f.email,
-                          role: resolvedRole,
-                          branchLabel: matchedBranch
-                            ? `${matchedBranch.academic_level} · ${matchedBranch.branch_name} (${matchedBranch.branch_code})`
-                            : f.department ?? 'Unassigned',
-                        });
-                      }}
-                      aria-label={`Reset Password for ${f.name}`}
-                      className="btn-inline-action flex-1 text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Reset Password</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(f)}
-                      aria-label={`Delete ${f.name}`}
-                      className="btn-inline-action flex-1 text-xs text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div tabIndex={0} role="region" aria-label="Faculty member details" className="hidden md:block table-shell">
-            <table className="min-w-[860px]">
-              <caption className="sr-only">{activeBranchTitle}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Faculty Name</th>
-                  <th scope="col">Employee ID</th>
-                  <th scope="col">Email</th>
-                  <th scope="col">Department / Level</th>
-                  <th scope="col">Designation</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Assigned Subjects</th>
-                  <th scope="col" className="no-print text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedFaculty.map((f) => {
-                  const matchedBranch = facultyBranchMap.get(f.id);
-                  const assignedSubjs = Array.from(subjectsByFacultyId.get(f.id) ?? []);
-                  const profStatus = profileStatusByEmail.get(normKey(f.email));
-                  const effectiveStatus =
-                    profStatus === 'DISABLED' ? 'DISABLED' : f.account_status ?? 'ACTIVE';
-                  return (
-                    <tr key={f.id}>
-                      <td className="font-bold">{f.name}</td>
-                      <td className="font-mono text-xs">{f.employee_id || '—'}</td>
-                      <td className="text-xs text-[#475569] dark:text-[#B8C7E8]">{f.email}</td>
-                      <td>
-                        <div className="font-medium">{matchedBranch?.branch_name ?? f.department ?? '—'}</div>
-                        <div className="text-[11px] text-[#64748B] dark:text-[#8294BC]">
-                          {matchedBranch?.academic_level ?? f.academic_level ?? 'Unassigned Level'}
-                        </div>
-                      </td>
-                      <td className="text-xs">{f.designation || 'Faculty'}</td>
-                      <td>
-                        <span className={effectiveStatus === 'ACTIVE' ? 'badge-green' : 'badge-rose'}>
-                          {effectiveStatus}
-                        </span>
-                      </td>
-                      <td className="max-w-xs">
-                        {assignedSubjs.length === 0 ? (
-                          <span className="text-xs text-[#64748B] dark:text-[#8294BC]">None assigned</span>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-1" title={assignedSubjs.join(', ')}>
-                            {assignedSubjs.slice(0, 3).map((s) => (
-                              <span key={s} className="badge-amethyst text-[11px]">{s}</span>
-                            ))}
-                            {assignedSubjs.length > 3 && (
-                              <span className="text-[11px] font-semibold text-[#2563EB] dark:text-[#00E5FF]">
-                                +{assignedSubjs.length - 3} more
-                              </span>
-                            )}
-                          </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                      <span>{f.designation || 'Faculty'}</span>
+                      {f.employee_id && <span className="font-mono">ID: {f.employee_id}</span>}
+                    </div>
+                    {assignedSubjs.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {assignedSubjs.slice(0, 3).map((s) => (
+                          <span key={s} className="badge-amethyst text-[11px]">{s}</span>
+                        ))}
+                        {assignedSubjs.length > 3 && (
+                          <span className="text-xs font-semibold text-[#2563EB] dark:text-[#00E5FF]">+{assignedSubjs.length - 3} more</span>
                         )}
-                      </td>
-                      <td className="no-print whitespace-nowrap text-right">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <Link
-                            to={`/admin/faculty/edit/${f.id}`}
-                            aria-label={`Edit ${f.name}`}
-                            className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                          >
-                            <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Edit</span>
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const resolvedRole = profileRoleByEmail.get(normKey(f.email)) === 'LAB_ASSISTANT' ? 'LAB_ASSISTANT' : 'FACULTY';
-                              setPasswordResetTarget({
-                                id: f.id,
-                                userId: f.id,
-                                name: f.name,
-                                email: f.email,
-                                role: resolvedRole,
-                                branchLabel: matchedBranch
-                                  ? `${matchedBranch.academic_level} · ${matchedBranch.branch_name} (${matchedBranch.branch_code})`
-                                  : f.department ?? 'Unassigned',
-                              });
-                            }}
-                            aria-label={`Reset Password for ${f.name}`}
-                            className="btn-inline-action text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                          >
-                            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Reset Password</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(f)}
-                            aria-label={`Delete ${f.name}`}
-                            className="btn-inline-action text-xs text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Delete</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    )}
+                    <div className="no-print flex flex-wrap gap-2 border-t border-[#CBD5E1] pt-2 dark:border-[#3B82F6]/20">
+                      <Link
+                        to={`/admin/faculty/edit/${f.id}`}
+                        aria-label={`Edit ${f.name}`}
+                        className="btn-inline-action flex-1 text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const resolvedRole = profileRoleByEmail.get(normKey(f.email)) === 'LAB_ASSISTANT' ? 'LAB_ASSISTANT' : 'FACULTY';
+                          setPasswordResetTarget({
+                            id: f.id,
+                            userId: f.id,
+                            name: f.name,
+                            email: f.email,
+                            role: resolvedRole,
+                            branchLabel: branchSummaryLabel,
+                          });
+                        }}
+                        aria-label={`Reset Password for ${f.name}`}
+                        className="btn-inline-action flex-1 text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Reset Password</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(f)}
+                        aria-label={`Delete ${f.name}`}
+                        className="btn-inline-action flex-1 text-xs text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div tabIndex={0} role="region" aria-label="Faculty member details" className="hidden md:block table-shell">
+              <table className="min-w-[860px]">
+                <caption className="sr-only">{activeBranchTitle}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Faculty Name</th>
+                    <th scope="col">Employee ID</th>
+                    <th scope="col">Email</th>
+                    <th scope="col">Department / Level</th>
+                    <th scope="col">Designation</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Assigned Subjects</th>
+                    <th scope="col" className="no-print text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedFaculty.map((f) => {
+                    const assignedBranches = facultyBranchesMap.get(f.id) ?? [];
+                    const branchSummaryLabel =
+                      assignedBranches.length > 0
+                        ? assignedBranches.map((b) => formatBranchLabel(b, true)).join(', ')
+                        : f.department ?? 'Unassigned';
+                    const assignedSubjs = Array.from(subjectsByFacultyId.get(f.id) ?? []);
+                    const profStatus = profileStatusByEmail.get(normKey(f.email));
+                    const effectiveStatus =
+                      profStatus === 'DISABLED' ? 'DISABLED' : f.account_status ?? 'ACTIVE';
+                    return (
+                      <tr key={f.id}>
+                        <td className="font-bold">{f.name}</td>
+                        <td className="font-mono text-xs">{f.employee_id || '—'}</td>
+                        <td className="text-xs text-[#475569] dark:text-[#B8C7E8]">{f.email}</td>
+                        <td>
+                          {assignedBranches.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {assignedBranches.map((b, idx) => (
+                                <span
+                                  key={b.id}
+                                  className={b.academic_level === 'DIPLOMA' ? 'badge-amethyst text-[11px]' : 'badge-green text-[11px]'}
+                                >
+                                  {b.academic_level} · {b.branch_name}
+                                  {assignedBranches.length > 1 && idx === 0 ? ' ★' : ''}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="font-medium">{f.department ?? '—'}</div>
+                              <div className="text-[11px] text-[#64748B] dark:text-[#8294BC]">
+                                {f.academic_level ?? 'Unassigned Level'}
+                              </div>
+                            </>
+                          )}
+                        </td>
+                        <td className="text-xs">{f.designation || 'Faculty'}</td>
+                        <td>
+                          <span className={effectiveStatus === 'ACTIVE' ? 'badge-green' : 'badge-rose'}>
+                            {effectiveStatus}
+                          </span>
+                        </td>
+                        <td className="max-w-xs">
+                          {assignedSubjs.length === 0 ? (
+                            <span className="text-xs text-[#64748B] dark:text-[#8294BC]">None assigned</span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1" title={assignedSubjs.join(', ')}>
+                              {assignedSubjs.slice(0, 3).map((s) => (
+                                <span key={s} className="badge-amethyst text-[11px]">{s}</span>
+                              ))}
+                              {assignedSubjs.length > 3 && (
+                                <span className="text-[11px] font-semibold text-[#2563EB] dark:text-[#00E5FF]">
+                                  +{assignedSubjs.length - 3} more
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="no-print whitespace-nowrap text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Link
+                              to={`/admin/faculty/edit/${f.id}`}
+                              aria-label={`Edit ${f.name}`}
+                              className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                            >
+                              <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const resolvedRole = profileRoleByEmail.get(normKey(f.email)) === 'LAB_ASSISTANT' ? 'LAB_ASSISTANT' : 'FACULTY';
+                                setPasswordResetTarget({
+                                  id: f.id,
+                                  userId: f.id,
+                                  name: f.name,
+                                  email: f.email,
+                                  role: resolvedRole,
+                                  branchLabel: branchSummaryLabel,
+                                });
+                              }}
+                              aria-label={`Reset Password for ${f.name}`}
+                              className="btn-inline-action text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                            >
+                              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Reset Password</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(f)}
+                              aria-label={`Delete ${f.name}`}
+                              className="btn-inline-action text-xs text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       </section>
@@ -645,17 +705,21 @@ export const FacultyForm: React.FC = () => {
   const [email, setEmail] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [designation, setDesignation] = useState('');
-  const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('DIPLOMA');
-  const [branchId, setBranchId] = useState('');
+  const [selectedBranchIds, setSelectedBranchIds] = useState<string[]>([]);
+  const [primaryBranchId, setPrimaryBranchId] = useState('');
   const [legacyDepartment, setLegacyDepartment] = useState('');
   const [accountStatus, setAccountStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  const [existingMatch, setExistingMatch] = useState<ExistingFacultyLookup | null>(null);
+  const [checkingExisting, setCheckingExisting] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -670,7 +734,10 @@ export const FacultyForm: React.FC = () => {
         return;
       }
 
-      const bRes = await fetchBranchesSafe();
+      const [bRes, fbRes] = await Promise.all([
+        fetchBranchesSafe(),
+        id ? fetchFacultyBranchesSafe({ facultyId: id }) : Promise.resolve({ data: [], migrationPending: false, error: null }),
+      ]);
       setBranches(bRes.data);
 
       if (id) {
@@ -700,40 +767,85 @@ export const FacultyForm: React.FC = () => {
         setLegacyDepartment(row.department ?? '');
         setAccountStatus(row.account_status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE');
 
-        const matched = resolveRecordBranch(
+        const activeFbIds = fbRes.data.map((r) => r.branch_id).filter(Boolean);
+        const primaryRow = fbRes.data.find((r) => r.is_primary);
+        const matchedPrimary = resolveRecordBranch(
           { branch_id: row.branch_id, academic_level: row.academic_level, branchName: row.department },
           bRes.data
         );
-        if (matched) {
-          setAcademicLevel(matched.academic_level);
-          setBranchId(matched.id);
-        } else if (row.academic_level) {
-          setAcademicLevel(row.academic_level);
-        }
+
+        const combinedIds = Array.from(
+          new Set([
+            ...activeFbIds,
+            ...(matchedPrimary ? [matchedPrimary.id] : []),
+          ])
+        );
+        setSelectedBranchIds(combinedIds);
+        setPrimaryBranchId(primaryRow?.branch_id ?? matchedPrimary?.id ?? combinedIds[0] ?? '');
       }
       setLoading(false);
     };
     loadInit();
   }, [id, role]);
 
-  const branchesForLevel = useMemo(
-    () =>
-      branches.filter(
-        (b) => b.academic_level === academicLevel && (b.status === 'ACTIVE' || b.id === branchId)
-      ),
-    [branches, academicLevel, branchId]
+  const diplomaBranches = useMemo(
+    () => branches.filter((b) => b.academic_level === 'DIPLOMA' && (b.status === 'ACTIVE' || selectedBranchIds.includes(b.id))),
+    [branches, selectedBranchIds]
+  );
+  const degreeBranches = useMemo(
+    () => branches.filter((b) => b.academic_level === 'DEGREE' && (b.status === 'ACTIVE' || selectedBranchIds.includes(b.id))),
+    [branches, selectedBranchIds]
+  );
+
+  const toggleBranchSelection = (bid: string) => {
+    setSelectedBranchIds((prev) => {
+      const exists = prev.includes(bid);
+      const next = exists ? prev.filter((x) => x !== bid) : [...prev, bid];
+      if (!exists && !primaryBranchId) {
+        setPrimaryBranchId(bid);
+      } else if (exists && primaryBranchId === bid) {
+        setPrimaryBranchId(next[0] ?? '');
+      }
+      return next;
+    });
+  };
+
+  const inspectEmailAvailability = useCallback(
+    async (rawEmail: string): Promise<ExistingFacultyLookup | null> => {
+      if (isEditing) return null;
+      const check = validateEmail(rawEmail);
+      if (!check.valid) {
+        setExistingMatch(null);
+        return null;
+      }
+      setCheckingExisting(true);
+      try {
+        const res = await lookupExistingStaffByEmail(check.value, branches);
+        if (res.exists) {
+          setExistingMatch(res);
+          if (res.isFaculty) {
+            if (res.name && !name.trim()) setName(res.name);
+            if (res.employeeId && !employeeId.trim()) setEmployeeId(res.employeeId);
+            if (res.assignedBranchIds.length > 0) {
+              setSelectedBranchIds((prev) => Array.from(new Set([...res.assignedBranchIds, ...prev])));
+              setPrimaryBranchId((prev) => prev || res.branchId || res.assignedBranchIds[0] || '');
+            }
+          }
+        } else {
+          setExistingMatch(null);
+        }
+        return res;
+      } finally {
+        setCheckingExisting(false);
+      }
+    },
+    [isEditing, branches, name, employeeId]
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || loadFailed) return;
+    if (submitLockRef.current || saving || loadFailed || checkingExisting) return;
     setError(null);
-
-    const nameCheck = validatePersonName(name, 'Faculty name');
-    if (!nameCheck.valid) {
-      setError(nameCheck.error || 'Invalid faculty name.');
-      return;
-    }
 
     const emailCheck = validateEmail(email);
     if (!emailCheck.valid) {
@@ -741,14 +853,92 @@ export const FacultyForm: React.FC = () => {
       return;
     }
 
-    const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
-    const deptName = selectedBranch?.branch_name ?? (sanitizeText(legacyDepartment, 80) || null);
+    const effectivePrimaryId =
+      primaryBranchId && selectedBranchIds.includes(primaryBranchId)
+        ? primaryBranchId
+        : (selectedBranchIds[0] ?? '');
+    const selectedPrimaryBranch = branches.find((b) => b.id === effectivePrimaryId) ?? null;
+    const deptName = selectedPrimaryBranch?.branch_name ?? (sanitizeText(legacyDepartment, 80) || null);
+
+    // Inspect existing Faculty account before validating name/password so multi-branch linking auto-fills name & skips password
+    const lookup =
+      !isEditing
+        ? (existingMatch?.exists && existingMatch.facultyId
+            ? existingMatch
+            : await inspectEmailAvailability(emailCheck.value))
+        : null;
+
+    if (!isEditing && lookup?.exists && !lookup.isFaculty) {
+      setError(
+        `Cannot reuse "${emailCheck.value}": this email already belongs to an existing ${lookup.role || 'portal'} account.`
+      );
+      return;
+    }
+
+    const effectiveName = name.trim() || (!isEditing ? lookup?.name ?? '' : '');
+    const nameCheck = validatePersonName(effectiveName, 'Faculty name');
+    if (!nameCheck.valid) {
+      setError(nameCheck.error || 'Invalid faculty name.');
+      return;
+    }
 
     if (!isEditing) {
-      if (!deptName) {
-        setError('Please select a branch or enter a department name.');
+      if (selectedBranchIds.length === 0 && branches.length > 0) {
+        setError('Please select at least one active branch for this Faculty member.');
         return;
       }
+      if (!deptName) {
+        setError('Please select at least one branch or enter a department name.');
+        return;
+      }
+
+      if (lookup?.exists && lookup.isFaculty && lookup.facultyId) {
+        const branchConflict = getFacultyBranchConflictError(
+          selectedBranchIds,
+          lookup.assignedBranchIds,
+          branches
+        );
+        if (branchConflict) {
+          setError(branchConflict);
+          return;
+        }
+
+        submitLockRef.current = true;
+        setSaving(true);
+        try {
+          const cleanEmpId = sanitizeText(employeeId, 40) || undefined;
+          const assignRes = await assignExistingFacultyToBranches({
+            facultyId: lookup.facultyId,
+            email: emailCheck.value,
+            branchIds: selectedBranchIds,
+            primaryBranchId: effectivePrimaryId || lookup.branchId || selectedBranchIds[0],
+            name: nameCheck.value,
+            employeeId: cleanEmpId,
+            appendToExisting: true,
+            requireNewBranch: true,
+            existingAssignedBranchIds: lookup.assignedBranchIds,
+            branches,
+          });
+          if (!assignRes.ok) {
+            setError(assignRes.error || 'Unable to assign existing Faculty to the selected branch(es).');
+            return;
+          }
+          const cleanDesig = sanitizeText(designation, 80) || null;
+          if (cleanDesig) {
+            await mutateWithOptionalFields(
+              { designation: cleanDesig },
+              { employee_id: cleanEmpId ?? null },
+              async (patch) => await supabase.from('faculty').update(patch).eq('id', lookup.facultyId!)
+            );
+          }
+          navigate('/admin/faculty');
+        } finally {
+          submitLockRef.current = false;
+          setSaving(false);
+        }
+        return;
+      }
+
       const pwCheck = validateStrongPassword(password, emailCheck.value);
       if (!pwCheck.valid) {
         setError(pwCheck.error || 'Please set a valid temporary login password.');
@@ -759,112 +949,188 @@ export const FacultyForm: React.FC = () => {
         return;
       }
 
+      submitLockRef.current = true;
       setSaving(true);
-      const provRes = await provisionHodStaffAccount({
+      try {
+        const cleanEmpId = sanitizeText(employeeId, 40) || null;
+        const provRes = await provisionHodStaffAccount({
+          name: nameCheck.value,
+          email: emailCheck.value,
+          password,
+          staffRole: 'FACULTY',
+          department: deptName,
+          branchId: selectedPrimaryBranch?.id ?? null,
+          branchIds: selectedBranchIds,
+          academicLevel: selectedPrimaryBranch?.academic_level ?? 'DIPLOMA',
+          employeeId: cleanEmpId,
+          accountStatus,
+        });
+
+        if (!provRes.ok) {
+          if (provRes.clearPasswords) {
+            setPassword('');
+            setConfirmPassword('');
+          }
+          setError(provRes.error || 'Unable to provision faculty login and profile.');
+          return;
+        }
+
+        const cleanDesig = sanitizeText(designation, 80) || null;
+        if (provRes.userId && cleanDesig) {
+          await mutateWithOptionalFields(
+            { designation: cleanDesig },
+            { employee_id: cleanEmpId },
+            async (patch) => await supabase.from('faculty').update(patch).eq('id', provRes.userId!)
+          );
+        }
+
+        if (provRes.userId && accountStatus === 'INACTIVE' && provRes.method !== 'edge') {
+          await supabase.from('profiles').update({ account_status: 'DISABLED' }).eq('id', provRes.userId);
+        }
+
+        setPassword('');
+        setConfirmPassword('');
+        navigate('/admin/faculty');
+      } finally {
+        submitLockRef.current = false;
+        setSaving(false);
+      }
+      return;
+    }
+
+    if (selectedBranchIds.length === 0 && branches.length > 0) {
+      setError('Select at least one active branch for this Faculty member.');
+      return;
+    }
+
+    submitLockRef.current = true;
+    setSaving(true);
+    try {
+      const fullPayload = {
         name: nameCheck.value,
         email: emailCheck.value,
-        password,
-        staffRole: 'FACULTY',
+        employee_id: sanitizeText(employeeId, 40) || null,
+        designation: sanitizeText(designation, 80) || null,
         department: deptName,
-        branchId: selectedBranch?.id ?? null,
-        academicLevel: selectedBranch?.academic_level ?? academicLevel,
-      });
+        academic_level: selectedPrimaryBranch?.academic_level ?? 'DIPLOMA',
+        branch_id: selectedPrimaryBranch?.id ?? null,
+        account_status: accountStatus,
+      };
 
-      if (!provRes.ok) {
-        if (provRes.clearPasswords) {
-          setPassword('');
-          setConfirmPassword('');
-        }
-        setSaving(false);
-        setError(provRes.error || 'Unable to provision faculty login and profile.');
+      let saveRes = await supabase.from('faculty').update(fullPayload).eq('id', id!);
+
+      if (saveRes.error && isMissingColumnError(saveRes.error)) {
+        const fallbackPayload = {
+          name: nameCheck.value,
+          email: emailCheck.value,
+          department: deptName,
+        };
+        saveRes = await supabase.from('faculty').update(fallbackPayload).eq('id', id!);
+      }
+
+      if (saveRes.error) {
+        setError(sanitizeErrorMessage(saveRes.error, 'Unable to save faculty record.'));
         return;
       }
 
-      if (provRes.userId) {
-        const cleanEmpId = sanitizeText(employeeId, 40) || null;
-        const cleanDesig = sanitizeText(designation, 80) || null;
-        await mutateWithOptionalFields(
-          { account_status: accountStatus },
-          { employee_id: cleanEmpId, designation: cleanDesig },
-          async (patch) => await supabase.from('faculty').update(patch).eq('id', provRes.userId!)
-        );
-        if (accountStatus === 'INACTIVE') {
-          await supabase.from('profiles').update({ account_status: 'DISABLED' }).eq('id', provRes.userId);
+      if (selectedBranchIds.length > 0) {
+        const mbRes = await assignFacultyBranches({
+          facultyId: id!,
+          branchIds: selectedBranchIds,
+          primaryBranchId: effectivePrimaryId || selectedBranchIds[0],
+          branches,
+        });
+        if (!mbRes.ok) {
+          setError(mbRes.error || 'Failed to save multi-branch assignments.');
+          return;
         }
       }
 
-      setPassword('');
-      setConfirmPassword('');
-      setSaving(false);
+      await supabase
+        .from('profiles')
+        .update({
+          email: emailCheck.value,
+          account_status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
+        })
+        .eq('id', id!);
+
       navigate('/admin/faculty');
-      return;
-    }
-
-    setSaving(true);
-    const fullPayload = {
-      name: nameCheck.value,
-      email: emailCheck.value,
-      employee_id: sanitizeText(employeeId, 40) || null,
-      designation: sanitizeText(designation, 80) || null,
-      department: deptName,
-      academic_level: selectedBranch?.academic_level ?? academicLevel,
-      branch_id: selectedBranch?.id ?? null,
-      account_status: accountStatus,
-    };
-
-    let saveRes = await supabase.from('faculty').update(fullPayload).eq('id', id!);
-
-    if (saveRes.error && isMissingColumnError(saveRes.error)) {
-      const fallbackPayload = {
-        name: nameCheck.value,
-        email: emailCheck.value,
-        department: deptName,
-      };
-      saveRes = await supabase.from('faculty').update(fallbackPayload).eq('id', id!);
-    }
-
-    if (saveRes.error) {
+    } finally {
+      submitLockRef.current = false;
       setSaving(false);
-      setError(sanitizeErrorMessage(saveRes.error, 'Unable to save faculty record.'));
-      return;
     }
-
-    await supabase
-      .from('profiles')
-      .update({
-        email: emailCheck.value,
-        account_status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
-      })
-      .eq('id', id!);
-
-    setSaving(false);
-    navigate('/admin/faculty');
   };
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
 
+  const isLinkingExistingFaculty = Boolean(!isEditing && existingMatch?.exists && existingMatch.isFaculty);
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title={isEditing ? 'Edit Faculty Member' : 'Add Faculty Member'}
-        subtitle="Assign Diploma or Degree wing, branch, employee ID, and status cleanly."
+        title={isEditing ? 'Edit Faculty Member' : isLinkingExistingFaculty ? 'Assign Branches to Existing Faculty' : 'Add Faculty Member'}
+        subtitle="Assign one Faculty login cleanly across one or multiple Diploma and Degree branches."
         backTo="/admin/faculty"
         backLabel="Back to Faculty"
       />
 
-      {error && <div role="alert" className="alert-error max-w-2xl">{error}</div>}
+      {error && <div role="alert" className="alert-error max-w-3xl">{error}</div>}
 
       {loading ? (
-        <div className="max-w-2xl">
+        <div className="max-w-3xl">
           <LoadingSkeleton rows={4} />
         </div>
       ) : loadFailed ? (
-        <div role="alert" className="alert-error max-w-2xl">
+        <div role="alert" className="alert-error max-w-3xl">
           {error || 'Unable to load faculty profile.'}
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="card-fintech max-w-2xl space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="card-fintech max-w-3xl space-y-5">
+          {!isEditing && existingMatch?.exists && (
+            <div
+              role="status"
+              className={
+                existingMatch.isFaculty
+                  ? 'rounded-xl border border-cyan-500/40 bg-cyan-50 p-3.5 text-xs text-cyan-950 dark:bg-[#0D213F] dark:text-cyan-100'
+                  : 'alert-error'
+              }
+            >
+              {existingMatch.isFaculty ? (
+                <>
+                  <strong>Existing Faculty Account Detected ({existingMatch.name || existingMatch.email}):</strong>{' '}
+                  No duplicate login will be created. Select any additional branches below — their existing email &amp; password stay intact.
+                </>
+              ) : (
+                <>
+                  Email belongs to existing <strong>{existingMatch.role}</strong> account and cannot be assigned as multi-branch Faculty.
+                </>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="fac-email" className="form-label">
+                Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="fac-email"
+                type="email"
+                required
+                placeholder="faculty@institute.edu"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (existingMatch) setExistingMatch(null);
+                }}
+                onBlur={(e) => void inspectEmailAvailability(e.target.value)}
+                className="w-full"
+              />
+              {checkingExisting && (
+                <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#8294BC]">Checking existing directory…</p>
+              )}
+            </div>
+
             <div>
               <label htmlFor="fac-name" className="form-label">
                 Full Name <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
@@ -879,23 +1145,9 @@ export const FacultyForm: React.FC = () => {
                 className="w-full"
               />
             </div>
-            <div>
-              <label htmlFor="fac-email" className="form-label">
-                Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-              </label>
-              <input
-                id="fac-email"
-                type="email"
-                required
-                placeholder="faculty@institute.edu"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full"
-              />
-            </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor="fac-empid" className="form-label">Employee ID (Optional)</label>
               <input
@@ -920,50 +1172,6 @@ export const FacultyForm: React.FC = () => {
                 className="w-full"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div>
-              <label htmlFor="fac-level" className="form-label">Academic Level</label>
-              <select
-                id="fac-level"
-                value={academicLevel}
-                onChange={(e) => {
-                  setAcademicLevel(e.target.value as AcademicLevel);
-                  setBranchId('');
-                }}
-                className="w-full"
-              >
-                <option value="DIPLOMA">Diploma</option>
-                <option value="DEGREE">Degree</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="fac-branch" className="form-label">
-                Branch {branchesForLevel.length > 0 && <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>}
-              </label>
-              {branchesForLevel.length > 0 ? (
-                <select id="fac-branch" value={branchId} onChange={(e) => setBranchId(e.target.value)} className="w-full" required>
-                  <option value="">Select Branch</option>
-                  {branchesForLevel.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.branch_name} ({b.branch_code})
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  id="fac-branch"
-                  type="text"
-                  value={legacyDepartment}
-                  onChange={(e) => setLegacyDepartment(e.target.value)}
-                  placeholder="Department Name"
-                  className="w-full"
-                />
-              )}
-            </div>
-
             <div>
               <label htmlFor="fac-status" className="form-label">Account Status</label>
               <select
@@ -978,7 +1186,102 @@ export const FacultyForm: React.FC = () => {
             </div>
           </div>
 
-          {!isEditing && (
+          {/* Multi-Branch Assignment Checklist (Diploma & Degree) */}
+          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/75 p-4 dark:border-[#1E3266] dark:bg-[#0B122C]/70">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                  Branch Assignments ({selectedBranchIds.length} selected)
+                </h3>
+                <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
+                  Check all Diploma and Degree branches this Faculty teaches. One login works across all checked branches.
+                </p>
+              </div>
+              {selectedBranchIds.length > 1 && (
+                <div className="w-full sm:w-64">
+                  <label htmlFor="fac-primary-branch" className="form-label text-[11px]">
+                    Primary Home Branch
+                  </label>
+                  <select
+                    id="fac-primary-branch"
+                    value={primaryBranchId}
+                    onChange={(e) => setPrimaryBranchId(e.target.value)}
+                    className="w-full text-xs"
+                  >
+                    {selectedBranchIds.map((bid) => {
+                      const b = branches.find((br) => br.id === bid);
+                      return b ? (
+                        <option key={bid} value={bid}>
+                          {b.academic_level} · {b.branch_name} ({b.branch_code})
+                        </option>
+                      ) : null;
+                    })}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {branches.length > 0 ? (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {([
+                  { level: 'DIPLOMA' as const, title: 'Diploma Branches', list: diplomaBranches },
+                  { level: 'DEGREE' as const, title: 'Degree Branches', list: degreeBranches },
+                ]).map((group) => (
+                  <div key={group.level} className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-[#1E3266] dark:bg-[#111B40]/60">
+                    <div className="text-xs font-extrabold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
+                      {group.title}
+                    </div>
+                    <div className="space-y-1.5">
+                      {group.list.map((b) => {
+                        const checked = selectedBranchIds.includes(b.id);
+                        const wasAlreadyAssigned = Boolean(
+                          isLinkingExistingFaculty && existingMatch?.assignedBranchIds.includes(b.id)
+                        );
+                        return (
+                          <label
+                            key={b.id}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition ${
+                              checked
+                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#0B122C] dark:border-[#00E5FF]/60 dark:bg-[#172554] dark:text-white'
+                                : 'border-slate-200 text-[#475569] hover:border-slate-300 dark:border-[#1E3266] dark:text-[#B8C7E8]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleBranchSelection(b.id)}
+                              />
+                              <span>
+                                {b.branch_name} <span className="font-mono text-[11px] opacity-75">({b.branch_code})</span>
+                              </span>
+                            </span>
+                            <span className="text-[10px] font-bold uppercase tracking-wide">
+                              {wasAlreadyAssigned ? 'Already Assigned' : checked ? 'Assigned' : 'Not Assigned'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="fac-branch" className="form-label">Department Name</label>
+                <input
+                  id="fac-branch"
+                  type="text"
+                  value={legacyDepartment}
+                  onChange={(e) => setLegacyDepartment(e.target.value)}
+                  placeholder="Department Name"
+                  className="w-full"
+                />
+              </div>
+            )}
+          </div>
+
+          {!isEditing && !isLinkingExistingFaculty && (
             <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-[#1E3266] dark:bg-[#0B122C]/60 sm:grid-cols-2">
               <div>
                 <label htmlFor="fac-pw" className="form-label">
@@ -1038,9 +1341,17 @@ export const FacultyForm: React.FC = () => {
             >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="btn-fintech text-xs sm:text-sm">
+            <button type="submit" disabled={saving || Boolean(existingMatch?.exists && !existingMatch.isFaculty)} className="btn-fintech text-xs sm:text-sm">
               <GraduationCap className="h-4 w-4" aria-hidden="true" />
-              <span>{saving ? 'Saving…' : isEditing ? 'Update Faculty' : 'Save Faculty'}</span>
+              <span>
+                {saving
+                  ? 'Saving…'
+                  : isEditing
+                    ? 'Update Faculty & Branches'
+                    : isLinkingExistingFaculty
+                      ? 'Assign Branches to Faculty'
+                      : 'Save Faculty'}
+              </span>
             </button>
           </div>
         </form>

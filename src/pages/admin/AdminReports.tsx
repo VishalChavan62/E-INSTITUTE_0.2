@@ -28,6 +28,7 @@ import {
 } from '../../lib/semesterHelpers';
 import {
   AcademicLevel,
+  AdminFacultyBranchRow,
   AdminFacultyRow,
   AdminHodAssignmentRow,
   AdminHodRow,
@@ -38,11 +39,15 @@ import {
   AdminTheoryRecordRow,
   AdminTheorySessionRow,
   BranchRow,
+  buildFacultyBranchAssignmentsMap,
+  facultyMatchesBranch,
   fetchAllPages,
   fetchBranchesSafe,
   fetchByIdsChunked,
+  fetchFacultyBranchesSafe,
   fetchFacultySafe,
   fetchHodsSafe,
+  formatBranchLabel,
   fetchInstituteName,
   fetchProfilesSafe,
   fetchStudentsSafe,
@@ -102,6 +107,7 @@ const AdminReports: React.FC = () => {
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [students, setStudents] = useState<AdminStudentRow[]>([]);
   const [faculty, setFaculty] = useState<AdminFacultyRow[]>([]);
+  const [facultyBranchRows, setFacultyBranchRows] = useState<AdminFacultyBranchRow[]>([]);
   const [hods, setHods] = useState<AdminHodRow[]>([]);
   const [profiles, setProfiles] = useState<AdminProfileRow[]>([]);
   const [assignments, setAssignments] = useState<AdminHodAssignmentRow[]>([]);
@@ -134,11 +140,12 @@ const AdminReports: React.FC = () => {
     setLoading(true);
     setError(null);
 
-    const [instName, bRes, sRes, fRes, hRes, pRes, aRes, saRes, thRes, prRes, semRes] = await Promise.all([
+    const [instName, bRes, sRes, fRes, fbRes, hRes, pRes, aRes, saRes, thRes, prRes, semRes] = await Promise.all([
       fetchInstituteName(),
       fetchBranchesSafe(),
       fetchStudentsSafe(),
       fetchFacultySafe(),
+      fetchFacultyBranchesSafe(),
       fetchHodsSafe(),
       fetchProfilesSafe(),
       fetchAllPages<AdminHodAssignmentRow>((from, to) =>
@@ -192,6 +199,7 @@ const AdminReports: React.FC = () => {
     setSemMigrationPending(semRes.migrationPending);
     setStudents(sRes.data);
     setFaculty(fRes.data);
+    setFacultyBranchRows(fbRes.data);
     setHods(hRes.data);
     setProfiles(pRes.data);
     setAssignments(aRes.error && isMissingRelationError(aRes.error) ? [] : aRes.data);
@@ -278,6 +286,11 @@ const AdminReports: React.FC = () => {
     [branches, levelFilter, branchFilter, hodFilter, hods]
   );
 
+  const facultyBranchesMap = useMemo(
+    () => buildFacultyBranchAssignmentsMap(faculty, facultyBranchRows, branches),
+    [faculty, facultyBranchRows, branches]
+  );
+
   // Active Report Dataset Generator (Columns + Live Filtered Database Rows)
   const reportOutput = useMemo(() => {
     const title = REPORT_CATALOG.find((c) => c.key === reportKey)?.label.replace(/^\d+\.\s*/, '') || 'Report';
@@ -299,9 +312,14 @@ const AdminReports: React.FC = () => {
     });
 
     const scopedFaculty = faculty.filter((f) => {
-      if (!matchesBranchScope({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department })) return false;
       if (facultyFilter && f.id !== facultyFilter) return false;
-      return true;
+      const assigned = facultyBranchesMap.get(f.id) ?? [];
+      if (assigned.length > 0) {
+        return assigned.some((b) =>
+          matchesBranchScope({ branch_id: b.id, academic_level: b.academic_level, branchName: b.branch_name })
+        );
+      }
+      return matchesBranchScope({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department });
     });
 
     const scopedHods = hods.filter((h) => {
@@ -433,9 +451,8 @@ const AdminReports: React.FC = () => {
 
       case 'BRANCH_WISE_FACULTY': {
         const rows = scopedBranches.map((b) => {
-          const bFac = scopedFaculty.filter(
-            (f) =>
-              resolveRecordBranch({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department }, branches)?.id === b.id
+          const bFac = scopedFaculty.filter((f) =>
+            facultyMatchesBranch(f, b, facultyBranchesMap, branches)
           );
           const active = bFac.filter((f) => (f.account_status ?? 'ACTIVE') === 'ACTIVE').length;
           return [b.academic_level, b.branch_name, b.branch_code, bFac.length, active, bFac.length - active];
@@ -448,19 +465,30 @@ const AdminReports: React.FC = () => {
       }
 
       case 'COMPLETE_FACULTY_LIST': {
-        const rows = scopedFaculty.map((f) => [
-          f.employee_id || '—',
-          f.name,
-          f.email,
-          inferAcademicLevel({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department }, branches),
-          f.department || '—',
-          f.designation || 'Faculty',
-          f.account_status ?? 'ACTIVE',
-          Array.from(subjPerFac.get(f.id) ?? []).join(', ') || 'None',
-        ]);
+        const rows = scopedFaculty.map((f) => {
+          const assigned = facultyBranchesMap.get(f.id) ?? [];
+          const levelsLabel =
+            assigned.length > 0
+              ? Array.from(new Set(assigned.map((b) => b.academic_level))).join(' / ')
+              : inferAcademicLevel({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department }, branches);
+          const branchesLabel =
+            assigned.length > 0
+              ? assigned.map((b) => formatBranchLabel(b, true)).join(', ')
+              : (f.department || '—');
+          return [
+            f.employee_id || '—',
+            f.name,
+            f.email,
+            levelsLabel,
+            branchesLabel,
+            f.designation || 'Faculty',
+            f.account_status ?? 'ACTIVE',
+            Array.from(subjPerFac.get(f.id) ?? []).join(', ') || 'None',
+          ];
+        });
         return {
           title,
-          columns: ['Employee ID', 'Name', 'Email', 'Academic Level', 'Department', 'Designation', 'Status', 'Assigned Subjects'],
+          columns: ['Employee ID', 'Name', 'Email', 'Academic Level', 'Department(s)', 'Designation', 'Status', 'Assigned Subjects'],
           rows,
         };
       }
@@ -628,6 +656,7 @@ const AdminReports: React.FC = () => {
     branches,
     students,
     faculty,
+    facultyBranchesMap,
     hods,
     profiles,
     assignments,

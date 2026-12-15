@@ -4,7 +4,18 @@ import { UserCog } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { sanitizeErrorMessage } from '../../lib/security';
-import { BranchRow, fetchAllPages, fetchBranchesSafe, isSameCourseBranch, resolveRecordBranch } from '../../lib/adminHelpers';
+import {
+  AdminFacultyBranchRow,
+  AdminFacultyRow,
+  BranchRow,
+  buildFacultyBranchAssignmentsMap,
+  facultyMatchesBranch,
+  fetchAllPages,
+  fetchBranchesSafe,
+  fetchFacultyBranchesSafe,
+  isSameCourseBranch,
+  resolveRecordBranch,
+} from '../../lib/adminHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -13,7 +24,8 @@ const FacultyAdjustmentPage: React.FC = () => {
   const { role } = React.useContext(AuthContext);
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [lectures, setLectures] = useState<any[]>([]);
-  const [facultyOpts, setFacultyOpts] = useState<{ id: string; name: string; department?: string | null; branch_id?: string | null; academic_level?: string | null }[]>([]);
+  const [facultyOpts, setFacultyOpts] = useState<AdminFacultyRow[]>([]);
+  const [facultyBranchRows, setFacultyBranchRows] = useState<AdminFacultyBranchRow[]>([]);
   const [selectedLectureId, setSelectedLectureId] = useState('');
   const [replacementFacultyId, setReplacementFacultyId] = useState('');
   const [reason, setReason] = useState('');
@@ -30,7 +42,7 @@ const FacultyAdjustmentPage: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [bRes, ttRes, facRes] = await Promise.all([
+    const [bRes, ttRes, facRes, fbRes] = await Promise.all([
       fetchBranchesSafe(),
       fetchAllPages<any>((from, to) =>
         supabase
@@ -41,18 +53,20 @@ const FacultyAdjustmentPage: React.FC = () => {
           .order('id')
           .range(from, to)
       ),
-      fetchAllPages<{ id: string; name: string; department?: string | null; branch_id?: string | null; academic_level?: string | null }>((from, to) =>
-        supabase.from('faculty').select('id,name,department,branch_id,academic_level').order('name').order('id').range(from, to)
+      fetchAllPages<AdminFacultyRow>((from, to) =>
+        supabase.from('faculty').select('id,name,email,department,branch_id,academic_level').order('name').order('id').range(from, to)
       ),
+      fetchFacultyBranchesSafe(),
     ]);
 
-    if (bRes.error || ttRes.error || facRes.error) {
-      setError(bRes.error || sanitizeErrorMessage(ttRes.error || facRes.error, 'Failed to load timetable lectures.'));
+    if (bRes.error || ttRes.error || facRes.error || fbRes.error) {
+      setError(bRes.error || fbRes.error || sanitizeErrorMessage(ttRes.error || facRes.error, 'Failed to load timetable lectures.'));
     } else {
       setBranches(bRes.data);
       const list = ttRes.data ?? [];
       setLectures(list);
       setFacultyOpts(facRes.data ?? []);
+      setFacultyBranchRows(fbRes.data ?? []);
       if (list.length > 0) {
         setSelectedLectureId((prev) => prev || list[0].id);
       }
@@ -69,10 +83,30 @@ const FacultyAdjustmentPage: React.FC = () => {
     [lectures, selectedLectureId]
   );
 
+  const facultyBranchesMap = useMemo(
+    () => buildFacultyBranchAssignmentsMap(facultyOpts, facultyBranchRows, branches),
+    [facultyOpts, facultyBranchRows, branches]
+  );
+
   const scopedFacultyOpts = useMemo(() => {
+    const lectureBranch = selectedLecture
+      ? branches.find((b) =>
+          selectedLecture.branch_id
+            ? b.id === selectedLecture.branch_id
+            : isSameCourseBranch(
+                { branch_id: selectedLecture.branch_id, academic_level: selectedLecture.academic_level, branchName: selectedLecture.branch },
+                { branch_id: b.id, academic_level: b.academic_level, branchName: b.branch_name },
+                branches
+              )
+        ) ?? null
+      : null;
+
     const eligible = facultyOpts.filter((f) => {
       if (selectedLecture && f.id === selectedLecture.faculty_id) return false;
       if (!selectedLecture) return true;
+      if (lectureBranch) {
+        return facultyMatchesBranch(f, lectureBranch, facultyBranchesMap, branches);
+      }
       return isSameCourseBranch(
         { branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department },
         { branch_id: selectedLecture.branch_id, academic_level: selectedLecture.academic_level, branchName: selectedLecture.branch },
@@ -82,7 +116,7 @@ const FacultyAdjustmentPage: React.FC = () => {
     return eligible.length > 0
       ? eligible
       : facultyOpts.filter((f) => !selectedLecture || f.id !== selectedLecture.faculty_id);
-  }, [facultyOpts, selectedLecture, branches]);
+  }, [facultyOpts, facultyBranchesMap, selectedLecture, branches]);
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();

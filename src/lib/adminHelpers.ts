@@ -61,6 +61,18 @@ export interface AdminFacultyRow {
   created_at?: string | null;
 }
 
+export interface AdminFacultyBranchRow {
+  id: string;
+  faculty_id: string;
+  branch_id: string;
+  academic_level: AcademicLevel;
+  department: string;
+  is_primary: boolean;
+  status: 'ACTIVE' | 'INACTIVE';
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface AdminStudentRow {
   id: string;
   roll_no: string;
@@ -383,6 +395,173 @@ export async function fetchFacultySafe(): Promise<{ data: AdminFacultyRow[]; err
     };
   }
   return { data: [], error: sanitizeErrorMessage(extRes.error, 'Unable to load faculty records.') };
+}
+
+export async function fetchFacultyBranchesSafe(options?: {
+  facultyId?: string;
+  branchId?: string;
+  includeInactive?: boolean;
+}): Promise<{ data: AdminFacultyBranchRow[]; migrationPending: boolean; error: string | null }> {
+  const res = await fetchAllPages<AdminFacultyBranchRow>((from, to) => {
+    let q = supabase
+      .from('faculty_branches')
+      .select('id,faculty_id,branch_id,academic_level,department,is_primary,status,created_at,updated_at')
+      .order('is_primary', { ascending: false })
+      .order('created_at', { ascending: true })
+      .order('id')
+      .range(from, to);
+    if (options?.facultyId) q = q.eq('faculty_id', options.facultyId);
+    if (options?.branchId) q = q.eq('branch_id', options.branchId);
+    if (!options?.includeInactive) q = q.eq('status', 'ACTIVE');
+    return q;
+  });
+
+  if (isMissingRelationError(res.error)) {
+    return { data: [], migrationPending: true, error: null };
+  }
+  if (res.error) {
+    return {
+      data: [],
+      migrationPending: false,
+      error: sanitizeErrorMessage(res.error, 'Unable to load faculty branch assignments.'),
+    };
+  }
+  return { data: res.data, migrationPending: false, error: null };
+}
+
+/**
+ * Maps every faculty_id -> unique active BranchRow[] (primary branch first), falling back to
+ * legacy scalar faculty.branch_id / department when `faculty_branches` has not yet populated a row.
+ */
+export function buildFacultyBranchAssignmentsMap(
+  facultyList: AdminFacultyRow[],
+  facultyBranches: AdminFacultyBranchRow[],
+  branches: BranchRow[]
+): Map<string, BranchRow[]> {
+  const byBranchId = new Map<string, BranchRow>(branches.map((b) => [b.id, b]));
+  const result = new Map<string, BranchRow[]>();
+
+  const toSyntheticBranch = (row: AdminFacultyBranchRow): BranchRow => ({
+    id: row.branch_id,
+    academic_level: row.academic_level,
+    branch_name: row.department,
+    branch_code: '',
+    description: null,
+    status: 'ACTIVE',
+    created_at: row.created_at ?? '',
+  });
+
+  const rowsByFac = new Map<string, AdminFacultyBranchRow[]>();
+  for (const fb of facultyBranches) {
+    if (String(fb.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') continue;
+    const arr = rowsByFac.get(fb.faculty_id) ?? [];
+    arr.push(fb);
+    rowsByFac.set(fb.faculty_id, arr);
+  }
+
+  for (const f of facultyList) {
+    const entries = [...(rowsByFac.get(f.id) ?? [])].sort(
+      (a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary))
+    );
+    const assigned: BranchRow[] = [];
+    const seen = new Set<string>();
+
+    for (const fb of entries) {
+      const resolved = byBranchId.get(fb.branch_id) ?? toSyntheticBranch(fb);
+      if (!seen.has(resolved.id)) {
+        seen.add(resolved.id);
+        assigned.push(resolved);
+      }
+    }
+
+    const legacyPrimary = resolveRecordBranch(
+      {
+        branch_id: f.branch_id ?? null,
+        academic_level: f.academic_level ?? null,
+        branchName: f.department ?? null,
+      },
+      branches
+    );
+    if (assigned.length === 0 && legacyPrimary) {
+      assigned.push(legacyPrimary);
+    }
+
+    result.set(f.id, assigned);
+  }
+
+  return result;
+}
+
+export function facultyMatchesBranch(
+  fac: AdminFacultyRow,
+  targetBranch: BranchRow,
+  assignmentMap: Map<string, BranchRow[]>,
+  branches: BranchRow[]
+): boolean {
+  const assigned = assignmentMap.get(fac.id) ?? [];
+  if (assigned.some((b) => b.id === targetBranch.id)) return true;
+  return isSameCourseBranch(
+    { branch_id: fac.branch_id, academic_level: fac.academic_level, branchName: fac.department },
+    { branch_id: targetBranch.id, academic_level: targetBranch.academic_level, branchName: targetBranch.branch_name },
+    branches
+  );
+}
+
+export async function assignFacultyBranches(params: {
+  facultyId: string;
+  branchIds: string[];
+  primaryBranchId?: string | null;
+  branches: BranchRow[];
+}): Promise<{ ok: boolean; error?: string }> {
+  const uniqueIds = Array.from(new Set(params.branchIds.map((x) => x.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { ok: false, error: 'Select at least one active branch for this Faculty member.' };
+  }
+
+  const chosenPrimaryId =
+    params.primaryBranchId && uniqueIds.includes(params.primaryBranchId)
+      ? params.primaryBranchId
+      : uniqueIds[0];
+
+  const { error: rpcErr } = await supabase.rpc('admin_assign_faculty_branches', {
+    p_faculty_id: params.facultyId,
+    p_branch_ids: uniqueIds,
+    p_primary_branch_id: chosenPrimaryId,
+  });
+
+  if (!rpcErr) {
+    return { ok: true };
+  }
+
+  if (!isRpcMissingError(rpcErr, 'admin_assign_faculty_branches') && !isMissingRelationError(rpcErr)) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(rpcErr, 'Unable to update Faculty branch assignments.'),
+    };
+  }
+
+  // Fallback before migration 033 is run: single-branch update on scalar columns works cleanly
+  if (uniqueIds.length === 1) {
+    const singleBranch = params.branches.find((b) => b.id === uniqueIds[0]);
+    if (singleBranch) {
+      const { error: updErr } = await supabase
+        .from('faculty')
+        .update({
+          department: singleBranch.branch_name,
+          branch_id: singleBranch.id,
+          academic_level: singleBranch.academic_level,
+        })
+        .eq('id', params.facultyId);
+      if (!updErr) return { ok: true };
+      return { ok: false, error: sanitizeErrorMessage(updErr, 'Failed to update primary faculty branch.') };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      'Multi-branch Faculty assignment requires applying supabase/migrations/033_faculty_multi_branch.sql in the Supabase SQL Editor first.',
+  };
 }
 
 export async function fetchStudentsSafe(): Promise<{ data: AdminStudentRow[]; error: string | null }> {

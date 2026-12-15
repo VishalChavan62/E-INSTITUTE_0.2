@@ -9,7 +9,13 @@ import {
   validateUploadFile,
 } from './security';
 
-import { AcademicLevel, fetchBranchesSafe, resolveRecordBranch } from './adminHelpers';
+import {
+  AcademicLevel,
+  BranchRow,
+  fetchBranchesSafe,
+  fetchFacultyBranchesSafe,
+  resolveRecordBranch,
+} from './adminHelpers';
 import { fetchActiveSubjectAllocationsSafe } from './subjectHelpers';
 
 export interface FacultyAllocation {
@@ -38,9 +44,11 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   if (!email) {
     return {
       facultyId: null,
+      facultyName: null as string | null,
       branchId: null as string | null,
       academicLevel: null as AcademicLevel | null,
       department: null as string | null,
+      assignedBranches: [] as BranchRow[],
       allocations: [] as FacultyAllocation[],
       error: 'User email not available.',
     };
@@ -58,9 +66,11 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   if (facErr) {
     return {
       facultyId: null,
+      facultyName: null as string | null,
       branchId: null as string | null,
       academicLevel: null as AcademicLevel | null,
       department: null as string | null,
+      assignedBranches: [] as BranchRow[],
       allocations: [] as FacultyAllocation[],
       error: sanitizeErrorMessage(facErr, 'Failed to verify faculty profile.'),
     };
@@ -68,12 +78,44 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   if (!facultyRow) {
     return {
       facultyId: null,
+      facultyName: null as string | null,
       branchId: null as string | null,
       academicLevel: null as AcademicLevel | null,
       department: null as string | null,
+      assignedBranches: [] as BranchRow[],
       allocations: [] as FacultyAllocation[],
       error: 'No faculty record found matching your account email.',
     };
+  }
+
+  const [{ data: allocs, error: allocErr }, facBranchesRes] = await Promise.all([
+    fetchActiveSubjectAllocationsSafe({
+      facultyId: facultyRow.id,
+      includeFaculty: false,
+    }),
+    fetchFacultyBranchesSafe({ facultyId: facultyRow.id }),
+  ]);
+
+  const branchById = new Map<string, BranchRow>(branchRes.data.map((b) => [b.id, b]));
+  const assignedBranches: BranchRow[] = [];
+  const seenBranchIds = new Set<string>();
+
+  for (const fb of facBranchesRes.data) {
+    const resolved =
+      branchById.get(fb.branch_id) ??
+      ({
+        id: fb.branch_id,
+        academic_level: fb.academic_level,
+        branch_name: fb.department,
+        branch_code: '',
+        description: null,
+        status: 'ACTIVE',
+        created_at: fb.created_at ?? '',
+      } as BranchRow);
+    if (!seenBranchIds.has(resolved.id)) {
+      seenBranchIds.add(resolved.id);
+      assignedBranches.push(resolved);
+    }
   }
 
   const matchedBranch = resolveRecordBranch(
@@ -84,31 +126,34 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
     },
     branchRes.data
   );
+  if (matchedBranch && !seenBranchIds.has(matchedBranch.id)) {
+    seenBranchIds.add(matchedBranch.id);
+    assignedBranches.unshift(matchedBranch);
+  }
+
+  const primaryAssigned = assignedBranches[0] ?? matchedBranch;
   const facultyBranchId: string | null =
-    matchedBranch?.id ?? (typeof facultyRow.branch_id === 'string' && facultyRow.branch_id ? facultyRow.branch_id : null);
-  const rawLevel = typeof facultyRow.academic_level === 'string'
-    ? facultyRow.academic_level.trim().toUpperCase()
-    : '';
+    primaryAssigned?.id ??
+    (typeof facultyRow.branch_id === 'string' && facultyRow.branch_id ? facultyRow.branch_id : null);
+  const rawLevel =
+    typeof facultyRow.academic_level === 'string' ? facultyRow.academic_level.trim().toUpperCase() : '';
   const facultyLevel: AcademicLevel | null =
-    matchedBranch?.academic_level ??
+    primaryAssigned?.academic_level ??
     (rawLevel === 'DIPLOMA' || rawLevel === 'DEGREE' ? rawLevel : null);
   const facultyDepartment: string | null =
-    matchedBranch?.branch_name ??
-    ((typeof facultyRow.department === 'string' && facultyRow.department.trim())
+    primaryAssigned?.branch_name ??
+    (typeof facultyRow.department === 'string' && facultyRow.department.trim()
       ? facultyRow.department.trim()
       : null);
-
-  const { data: allocs, error: allocErr } = await fetchActiveSubjectAllocationsSafe({
-    facultyId: facultyRow.id,
-    includeFaculty: false,
-  });
 
   if (allocErr) {
     return {
       facultyId: facultyRow.id as string,
+      facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
       branchId: facultyBranchId,
       academicLevel: facultyLevel,
       department: facultyDepartment,
+      assignedBranches,
       allocations: [] as FacultyAllocation[],
       error: allocErr,
     };
@@ -116,9 +161,11 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
 
   return {
     facultyId: facultyRow.id as string,
+    facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
     branchId: facultyBranchId,
     academicLevel: facultyLevel,
     department: facultyDepartment,
+    assignedBranches,
     allocations: (allocs as FacultyAllocation[]) ?? [],
     error: null,
   };

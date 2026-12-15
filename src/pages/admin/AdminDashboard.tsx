@@ -31,6 +31,7 @@ import { NeonDonutCard, NeonVerticalBarChart } from '../../components/ui/NeonCha
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import {
   AcademicLevel,
+  AdminFacultyBranchRow,
   AdminFacultyRow,
   AdminHodRow,
   AdminPracticalRow,
@@ -38,8 +39,10 @@ import {
   AdminTheorySessionRow,
   AdminTimetableRow,
   BranchRow,
+  buildFacultyBranchAssignmentsMap,
   fetchAllPages,
   fetchBranchesSafe,
+  fetchFacultyBranchesSafe,
   fetchFacultySafe,
   fetchHodsSafe,
   fetchInstituteName,
@@ -65,6 +68,7 @@ const AdminDashboard: React.FC = () => {
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [students, setStudents] = useState<AdminStudentRow[]>([]);
   const [faculty, setFaculty] = useState<AdminFacultyRow[]>([]);
+  const [facultyBranchRows, setFacultyBranchRows] = useState<AdminFacultyBranchRow[]>([]);
   const [hods, setHods] = useState<AdminHodRow[]>([]);
   const [theorySessions, setTheorySessions] = useState<AdminTheorySessionRow[]>([]);
   const [practicals, setPracticals] = useState<AdminPracticalRow[]>([]);
@@ -89,6 +93,7 @@ const AdminDashboard: React.FC = () => {
       branchRes,
       stuRes,
       facRes,
+      facBranchesRes,
       hodRes,
       sessRes,
       pracRes,
@@ -98,6 +103,7 @@ const AdminDashboard: React.FC = () => {
       fetchBranchesSafe(),
       fetchStudentsSafe(),
       fetchFacultySafe(),
+      fetchFacultyBranchesSafe(),
       fetchHodsSafe(),
       fetchAllPages<AdminTheorySessionRow>((from, to) =>
         supabase
@@ -142,6 +148,7 @@ const AdminDashboard: React.FC = () => {
     setBranches(branchRes.data);
     setStudents(stuRes.data);
     setFaculty(facRes.data);
+    setFacultyBranchRows(facBranchesRes.data);
     setHods(hodRes.data);
     setTheorySessions(sessRes.error ? [] : sessRes.data);
     setPracticals(pracRes.error ? [] : pracRes.data);
@@ -247,13 +254,13 @@ const AdminDashboard: React.FC = () => {
 
   // Single-pass O(F + S + T + P) Branch Comparison Matrix across Diploma & Degree
   const branchComparison = useMemo(() => {
+    const assignmentsMap = buildFacultyBranchAssignmentsMap(faculty, facultyBranchRows, branches);
     const facCounts = new Map<string, number>();
     faculty.forEach((f) => {
-      const matched = resolveRecordBranch(
-        { branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department },
-        branches
-      );
-      if (matched) facCounts.set(matched.id, (facCounts.get(matched.id) ?? 0) + 1);
+      const assigned = assignmentsMap.get(f.id) ?? [];
+      assigned.forEach((matched) => {
+        facCounts.set(matched.id, (facCounts.get(matched.id) ?? 0) + 1);
+      });
     });
 
     const stuCounts = new Map<string, number>();
@@ -303,7 +310,7 @@ const AdminDashboard: React.FC = () => {
           todayBranchSessions: todayCounts.get(branch.id) ?? 0,
         };
       });
-  }, [branches, levelFilter, faculty, students, hods, theorySessions, practicals, todayIso]);
+  }, [branches, levelFilter, faculty, facultyBranchRows, students, hods, theorySessions, practicals, todayIso]);
 
   if (role !== 'ADMIN') {
     return <p role="alert" className="alert-error">Access denied. Admins only.</p>;

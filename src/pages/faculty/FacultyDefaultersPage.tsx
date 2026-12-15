@@ -62,6 +62,15 @@ const FacultyDefaultersPage: React.FC = () => {
     setFacultyLevel(ctx.academicLevel);
     setFacultyDepartment(ctx.department);
 
+    const assignedBranchIds = ctx.assignedBranches.map((b) => b.id).filter(Boolean);
+    const assignedBranchNames = Array.from(
+      new Set([
+        ...ctx.assignedBranches.map((b) => b.branch_name),
+        ...ctx.allocations.map((a) => a.branch),
+        ...(ctx.department ? [ctx.department] : []),
+      ].filter(Boolean))
+    );
+
     const [studRes, sessRes, actRes, semRes] = await Promise.all([
       fetchAllPages<any>((from, to) => {
         let q = supabase
@@ -70,8 +79,13 @@ const FacultyDefaultersPage: React.FC = () => {
           .order('roll_no')
           .order('id')
           .range(from, to);
-        if (ctx.branchId) q = q.eq('branch_id', ctx.branchId);
-        else if (ctx.department) q = q.ilike('branch', ctx.department);
+        if (assignedBranchIds.length === 1 && assignedBranchNames.length <= 1) {
+          q = q.eq('branch_id', assignedBranchIds[0]);
+        } else if (assignedBranchIds.length > 1) {
+          q = q.in('branch_id', assignedBranchIds);
+        } else if (ctx.department) {
+          q = q.ilike('branch', ctx.department);
+        }
         return q;
       }),
       supabase.from('theory_attendance_sessions').select('id').eq('faculty_id', ctx.facultyId),

@@ -1,10 +1,11 @@
 // src/pages/hod/HodAllocationsPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Edit2, SlidersHorizontal } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import {
+  fetchHodBranchFaculty,
   formatHodScopeLabel,
   getCurrentHodScope,
   HodBranchScope,
@@ -68,6 +69,7 @@ const HodAllocationsPage: React.FC = () => {
   );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
@@ -144,12 +146,10 @@ const HodAllocationsPage: React.FC = () => {
     }
 
     const dept = scope.branchName;
-    const [semRes, facRes, roomRes, labRes, laProfRes, seatRes, clsRes, subAllocRes, masterRes, laAllocRes, actRes, stuRes] =
+    const [semRes, branchFacRes, roomRes, labRes, laProfRes, seatRes, clsRes, subAllocRes, masterRes, laAllocRes, actRes, stuRes] =
       await Promise.all([
         fetchSemestersSafe(),
-        fetchAllPages<any>((from, to) =>
-          supabase.from('faculty').select('id,name,email,department,branch_id,academic_level').ilike('department', dept).order('name').order('id').range(from, to)
-        ),
+        fetchHodBranchFaculty(scope, branchRows),
         supabase.from('classrooms').select('id,name,department,branch_id').ilike('department', dept).order('name'),
         supabase.from('labs').select('id,name,department,branch_id').ilike('department', dept).order('name'),
         fetchAllPages<any>((from, to) =>
@@ -163,7 +163,7 @@ const HodAllocationsPage: React.FC = () => {
         ),
         fetchActiveSubjectAllocationsSafe({ branchName: dept, includeInactive: true }),
         fetchSubjectMasterSafe({ branchId: scope.branchId, branchName: dept, academicLevel: scope.academicLevel }),
-        supabase.from('lab_assistant_allocations').select('id,notes,lab_assistant:lab_assistant_id(email),lab:lab_id(id,name,department,branch_id)').order('created_at', { ascending: false }),
+        supabase.from('lab_assistant_allocations').select('id,lab_assistant_id,lab_id,notes,lab_assistant:lab_assistant_id(email),lab:lab_id(id,name,department,branch_id)').order('created_at', { ascending: false }),
         supabase.from('activities').select('id,title,description,activity_date,target_branch,target_class').ilike('target_branch', dept).order('activity_date', { ascending: false }),
         fetchAllPages<BranchStudentClassRow>((from, to) =>
           supabase
@@ -176,12 +176,13 @@ const HodAllocationsPage: React.FC = () => {
       ]);
 
     const firstErr =
-      facRes.error || roomRes.error || labRes.error || laProfRes.error ||
+      roomRes.error || labRes.error || laProfRes.error ||
       seatRes.error || clsRes.error || laAllocRes.error || actRes.error || stuRes.error;
 
-    if (firstErr || semRes.error || subAllocRes.error || masterRes.error) {
+    if (firstErr || branchFacRes.error || semRes.error || subAllocRes.error || masterRes.error) {
       setError(
-        semRes.error ||
+        branchFacRes.error ||
+          semRes.error ||
           subAllocRes.error ||
           masterRes.error ||
           sanitizeErrorMessage(firstErr, 'Failed to load allocations.')
@@ -197,26 +198,26 @@ const HodAllocationsPage: React.FC = () => {
       setSubjectForm((prev) => ({ ...prev, branch: dept }));
       setActivityForm((prev) => ({ ...prev, target_branch: dept }));
 
-      const deptFac = (facRes.data ?? []).filter((f: any) => matchesHodRecordScope(f, scope, branchRows));
+      const deptFac = branchFacRes.faculty;
+      const deptFacIds = new Set(deptFac.map((f) => f.id));
       const scopedRooms = (roomRes.data ?? []).filter((r: any) => matchesHodRecordScope(r, scope, branchRows));
       const scopedLabs = (labRes.data ?? []).filter((l: any) => matchesHodRecordScope(l, scope, branchRows));
 
-      setFacultyOpts(deptFac.map((f: any) => ({ id: f.id, label: f.name })));
+      setFacultyOpts(deptFac.map((f) => ({ id: f.id, label: f.name })));
       setClassroomOpts(scopedRooms.map((c: any) => ({ id: c.id, label: c.name })));
       setLabOpts(scopedLabs.map((l: any) => ({ id: l.id, label: l.name })));
 
-      const allFac = facRes.data ?? [];
       setLabAssistantOpts(
         (laProfRes.data ?? [])
           .filter((p: any) => {
-            const matched = allFac.find(
-              (f: any) => f.id === p.id || f.email?.toLowerCase() === p.email?.toLowerCase()
+            const matched = deptFac.find(
+              (f) => f.id === p.id || f.email?.toLowerCase() === p.email?.toLowerCase()
             );
             return Boolean(matched && matchesHodRecordScope(matched, scope, branchRows));
           })
           .map((p: any) => {
-            const matchedFac = allFac.find(
-              (f: any) => f.id === p.id || f.email?.toLowerCase() === p.email?.toLowerCase()
+            const matchedFac = deptFac.find(
+              (f) => f.id === p.id || f.email?.toLowerCase() === p.email?.toLowerCase()
             );
             return {
               id: p.id,
@@ -226,7 +227,11 @@ const HodAllocationsPage: React.FC = () => {
       );
 
       setSeatingList(
-        (seatRes.data ?? []).filter((s: any) => Boolean(s.faculty && matchesHodRecordScope(s.faculty, scope, branchRows)))
+        (seatRes.data ?? []).filter(
+          (s: any) =>
+            Boolean(s.faculty) &&
+            (deptFacIds.has(s.faculty.id) || matchesHodRecordScope(s.faculty, scope, branchRows))
+        )
       );
       setClassList((clsRes.data ?? []).filter((c: any) => matchesHodRecordScope(c, scope, branchRows)));
 
@@ -343,6 +348,7 @@ const HodAllocationsPage: React.FC = () => {
 
   const handleSaveSubjectAllocation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
 
@@ -368,16 +374,21 @@ const HodAllocationsPage: React.FC = () => {
         return;
       }
 
+      submitLockRef.current = true;
       setSaving(true);
-      const { error: rpcErr } = await supabase.rpc('hod_reassign_subject_allocation', {
-        p_allocation_id: editingSubjectAlloc.id,
-        p_new_faculty_id: subjectForm.faculty_id,
-      });
-      setSaving(false);
+      try {
+        const { error: rpcErr } = await supabase.rpc('hod_reassign_subject_allocation', {
+          p_allocation_id: editingSubjectAlloc.id,
+          p_new_faculty_id: subjectForm.faculty_id,
+        });
 
-      if (rpcErr) {
-        setError(sanitizeErrorMessage(rpcErr, 'Failed to reassign subject allocation.'));
-        return;
+        if (rpcErr) {
+          setError(sanitizeErrorMessage(rpcErr, 'Failed to reassign subject allocation.'));
+          return;
+        }
+      } finally {
+        submitLockRef.current = false;
+        setSaving(false);
       }
 
       const nextFacName = facultyOpts.find((f) => f.id === subjectForm.faculty_id)?.label ?? 'selected faculty';
@@ -435,54 +446,74 @@ const HodAllocationsPage: React.FC = () => {
       return;
     }
 
+    submitLockRef.current = true;
     setSaving(true);
-    const basePayload = {
-      faculty_id: subjectForm.faculty_id,
-      subject_name: masterSub.subject_name,
-      subject_code: masterSub.subject_code,
-      year: comboCheck.year,
-      branch: hodDept,
-      semester: comboCheck.semester,
-      class_name: cleanClass,
-    };
+    try {
+      const basePayload = {
+        faculty_id: subjectForm.faculty_id,
+        subject_name: masterSub.subject_name,
+        subject_code: masterSub.subject_code,
+        year: comboCheck.year,
+        branch: hodDept,
+        semester: comboCheck.semester,
+        class_name: cleanClass,
+      };
 
-    const { error: err } = await mutateWithOptionalFields(
-      basePayload,
-      {
-        subject_id: masterSub.id,
-        branch_id: hodScope.branchId,
-        academic_level: hodScope.academicLevel,
-        status: 'ACTIVE',
-        allocated_by: user?.id ?? null,
-      },
-      async (finalPayload) => await supabase.from('subject_allocations').insert(finalPayload)
-    );
-    setSaving(false);
+      const { error: err } = await mutateWithOptionalFields(
+        basePayload,
+        {
+          subject_id: masterSub.id,
+          branch_id: hodScope.branchId,
+          academic_level: hodScope.academicLevel,
+          status: 'ACTIVE',
+          allocated_by: user?.id ?? null,
+        },
+        async (finalPayload) => await supabase.from('subject_allocations').insert(finalPayload)
+      );
 
-    if (err) {
-      const msg = String(err?.message ?? '').toLowerCase();
-      if (err.code === '23505' || msg.includes('unique') || msg.includes('duplicate')) {
-        setError(
-          `Database Constraint: "${masterSub.subject_name}" is already actively allocated in ${comboCheck.year} ${hodDept} Sem ${comboCheck.semester} Class ${cleanClass}.`
-        );
-      } else {
-        setError(sanitizeErrorMessage(err, 'Failed to allocate subject.'));
+      if (err) {
+        const msg = String(err?.message ?? '').toLowerCase();
+        if (err.code === '23505' || msg.includes('unique') || msg.includes('duplicate')) {
+          setError(
+            `Database Constraint: "${masterSub.subject_name}" is already actively allocated in ${comboCheck.year} ${hodDept} Sem ${comboCheck.semester} Class ${cleanClass}.`
+          );
+        } else {
+          setError(sanitizeErrorMessage(err, 'Failed to allocate subject.'));
+        }
+        return;
       }
-      return;
-    }
 
-    setSuccess(`Allocated "${masterSub.subject_name} (${masterSub.subject_code ?? ''})" successfully.`);
-    resetSubjectAllocationForm();
-    await loadAll();
+      setSuccess(`Allocated "${masterSub.subject_name} (${masterSub.subject_code ?? ''})" successfully.`);
+      resetSubjectAllocationForm();
+      await loadAll();
+    } finally {
+      submitLockRef.current = false;
+      setSaving(false);
+    }
   };
 
   const insertRecord = async (table: string, payload: Record<string, any>, reset: () => void, successMessage: string) => {
+    if (submitLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
 
     if (!hodScope || hodScope.invalid || !hodDept) {
       setError(hodScope?.error || 'Your HOD account does not have a valid branch assignment.');
       return;
+    }
+
+    if (table === 'lab_assistant_allocations') {
+      const targetLa = String(payload.lab_assistant_id ?? '').trim();
+      const targetLab = String(payload.lab_id ?? '').trim();
+      const alreadyAssigned = labAssistList.some(
+        (la: any) =>
+          String(la.lab_assistant_id ?? '') === targetLa &&
+          String(la.lab_id ?? la.lab?.id ?? '') === targetLab
+      );
+      if (alreadyAssigned) {
+        setError('This Lab Assistant is already allocated to the selected Laboratory.');
+        return;
+      }
     }
 
     const finalPayload = { ...payload };
@@ -510,23 +541,33 @@ const HodAllocationsPage: React.FC = () => {
       finalPayload.target_branch = hodDept;
     }
 
+    submitLockRef.current = true;
     setSaving(true);
-    const supportsScope = table !== 'seating_allocations';
-    const { error: err } = supportsScope
-      ? await mutateWithOptionalScope(
-          finalPayload,
-          { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
-          async (scopedPayload) => await supabase.from(table).insert(scopedPayload)
-        )
-      : await supabase.from(table).insert(finalPayload);
-    setSaving(false);
-    if (err) {
-      setError(sanitizeErrorMessage(err, 'Failed to save allocation.'));
-      return;
+    try {
+      const supportsScope = table !== 'seating_allocations';
+      const { error: err } = supportsScope
+        ? await mutateWithOptionalScope(
+            finalPayload,
+            { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+            async (scopedPayload) => await supabase.from(table).insert(scopedPayload)
+          )
+        : await supabase.from(table).insert(finalPayload);
+      if (err) {
+        const msg = String(err.message ?? '').toLowerCase();
+        if (table === 'lab_assistant_allocations' && (err.code === '23505' || msg.includes('duplicate') || msg.includes('unique'))) {
+          setError('This Lab Assistant is already allocated to the selected Laboratory.');
+        } else {
+          setError(sanitizeErrorMessage(err, 'Failed to save allocation.'));
+        }
+        return;
+      }
+      setSuccess(successMessage);
+      reset();
+      loadAll();
+    } finally {
+      submitLockRef.current = false;
+      setSaving(false);
     }
-    setSuccess(successMessage);
-    reset();
-    loadAll();
   };
 
   const confirmDelete = async () => {

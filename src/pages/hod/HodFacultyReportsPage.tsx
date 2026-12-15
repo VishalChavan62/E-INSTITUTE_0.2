@@ -6,6 +6,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { generateReportFromTemplate, ReportTemplateRecord } from '../../lib/reportGenerator';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import {
+  fetchHodBranchFaculty,
   formatHodScopeLabel,
   getCurrentHodScope,
   HodBranchScope,
@@ -55,20 +56,12 @@ const HodFacultyReportsPage: React.FC = () => {
       return;
     }
 
-    const [facRes, defRes, tplRes] = await Promise.all([
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('faculty')
-          .select('id,name,email,department,branch_id,academic_level')
-          .ilike('department', scope.branchName!)
-          .order('name')
-          .order('id')
-          .range(from, to)
-      ),
+    const [branchFacRes, defRes, tplRes] = await Promise.all([
+      fetchHodBranchFaculty(scope, branches),
       fetchAllPages<any>((from, to) =>
         supabase
           .from('faculty_defaulters')
-          .select('id,reason,report_date,period_type,faculty:faculty_id(id,name,email,department,branch_id,academic_level)')
+          .select('id,reason,report_date,period_type,branch,branch_id,academic_level,faculty:faculty_id(id,name,email,department,branch_id,academic_level)')
           .order('report_date', { ascending: false })
           .order('id')
           .range(from, to)
@@ -79,13 +72,19 @@ const HodFacultyReportsPage: React.FC = () => {
         .in('report_category', ['FACULTY_LIST', 'FACULTY_DEFAULTER', 'WEEK_WISE', 'MONTH_WISE', 'SEMESTER_WISE']),
     ]);
 
-    if (facRes.error || defRes.error || tplRes.error) {
-      setError(sanitizeErrorMessage(facRes.error || defRes.error || tplRes.error, 'Failed to load faculty reports.'));
+    if (branchFacRes.error || defRes.error || tplRes.error) {
+      setError(branchFacRes.error || sanitizeErrorMessage(defRes.error || tplRes.error, 'Failed to load faculty reports.'));
     } else {
-      const scopedFac = (facRes.data ?? []).filter((f: any) => matchesHodRecordScope(f, scope, branches));
-      const scopedDef = (defRes.data ?? []).filter(
-        (d: any) => d.faculty && matchesHodRecordScope(d.faculty, scope, branches)
-      );
+      const scopedFac = branchFacRes.faculty;
+      const deptFacIds = new Set(scopedFac.map((f) => f.id));
+      const scopedDef = (defRes.data ?? []).filter((d: any) => {
+        if (d.branch || d.branch_id) {
+          return matchesHodRecordScope(d, scope, branches);
+        }
+        return Boolean(
+          d.faculty && (deptFacIds.has(d.faculty.id) || matchesHodRecordScope(d.faculty, scope, branches))
+        );
+      });
       setFacultyList(scopedFac);
       setDefaulters(scopedDef);
       const list = ((tplRes.data as any[]) ?? []).filter((tpl) => {

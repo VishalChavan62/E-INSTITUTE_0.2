@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
-import { AcademicLevel } from '../../lib/adminHelpers';
+import { AcademicLevel, BranchRow, formatBranchLabel } from '../../lib/adminHelpers';
 import { getCurrentFacultyContext } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
@@ -44,6 +44,7 @@ const FacultyDashboard: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
   const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
   const [facultyDepartment, setFacultyDepartment] = useState<string | null>(null);
+  const [assignedBranches, setAssignedBranches] = useState<BranchRow[]>([]);
   const [timetable, setTimetable] = useState<any[]>([]);
   const [allocations, setAllocations] = useState<any[]>([]);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
@@ -66,6 +67,7 @@ const FacultyDashboard: React.FC = () => {
       setSemMigrationPending(semRes.migrationPending);
       setFacultyLevel(ctx.academicLevel);
       setFacultyDepartment(ctx.department);
+      setAssignedBranches(ctx.assignedBranches);
       if (ctx.error) {
         setError(sanitizeErrorMessage(ctx.error, 'Failed to load faculty context.'));
         setLoadingTt(false);
@@ -163,7 +165,11 @@ const FacultyDashboard: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Faculty Dashboard"
-        subtitle="Manage lectures, practicals, course materials, and student progress."
+        subtitle={
+          assignedBranches.length > 0
+            ? `Assigned Branches: ${assignedBranches.map((b) => formatBranchLabel(b, true)).join(' · ')}`
+            : 'Manage lectures, practicals, course materials, and student progress.'
+        }
       />
 
       <SemesterMigrationNotice show={semMigrationPending} />

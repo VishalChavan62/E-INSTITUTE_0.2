@@ -819,9 +819,11 @@ export const sanitizeErrorMessage = (
   if (
     lower.includes('too many requests') ||
     lower.includes('rate limit') ||
+    lower.includes('over_email_send_rate_limit') ||
+    lower.includes('over_request_rate_limit') ||
     lower.includes('429')
   ) {
-    return 'Too many requests detected. Please wait a minute before trying again.';
+    return 'Authentication rate limit reached from multiple requests. Wait a minute and retry, or contact Admin to enable server-side provisioning.';
   }
 
   if (
@@ -863,12 +865,32 @@ export const sanitizeErrorMessage = (
   }
 
   if (
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('abort') ||
+    lower.includes('etimedout')
+  ) {
+    return 'Request timed out. Refresh the list to verify whether the record was created before retrying.';
+  }
+
+  if (
     lower.includes('failed to fetch') ||
     lower.includes('networkerror') ||
     lower.includes('network request failed') ||
     lower.includes('fetcherror')
   ) {
     return 'Unable to reach the server. Please check your network connection and retry.';
+  }
+
+  if (
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('bad gateway') ||
+    lower.includes('service unavailable') ||
+    lower.includes('internal server error')
+  ) {
+    return 'Server is temporarily unavailable. Please wait a moment and try again.';
   }
 
   // Strip potentially sensitive PostgreSQL schema/table/constraint internals from fallback messages
@@ -886,4 +908,165 @@ export const sanitizeErrorMessage = (
 
   // Truncate excessive length messages
   return rawMsg.length > 220 ? `${rawMsg.slice(0, 217)}...` : rawMsg;
+};
+
+export type ProvisioningErrorCategory =
+  | 'duplicate'
+  | 'constraint'
+  | 'rate_limit'
+  | 'timeout'
+  | 'network'
+  | 'unauthorized'
+  | 'server'
+  | 'validation'
+  | 'unknown';
+
+export interface ProvisioningErrorInfo {
+  category: ProvisioningErrorCategory;
+  message: string;
+}
+
+/**
+ * Classifies staff/user provisioning failures cleanly across duplicate entities,
+ * database constraint conflicts, Supabase rate limits, timeouts, network errors,
+ * authorization rejections, and temporary server errors.
+ */
+export const classifyProvisioningError = (
+  err: unknown,
+  options: { entityLabel?: string; email?: string; status?: number; fallback?: string } = {}
+): ProvisioningErrorInfo => {
+  const label = options.entityLabel ?? 'Lab Assistant';
+  const fallback = options.fallback ?? `Unable to create ${label} account.`;
+  const errObj = (typeof err === 'object' && err !== null ? err : {}) as {
+    message?: unknown;
+    code?: unknown;
+    status?: unknown;
+    name?: unknown;
+  };
+  const rawMsg =
+    typeof err === 'string'
+      ? err
+      : String(errObj.message ?? '');
+  const code = String(errObj.code ?? '').toUpperCase();
+  const status = options.status ?? (typeof errObj.status === 'number' ? errObj.status : undefined);
+  const name = String(errObj.name ?? '');
+  const lower = rawMsg.toLowerCase();
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    code === '42501' ||
+    lower.includes('unauthorized') ||
+    lower.includes('forbidden') ||
+    lower.includes('access denied') ||
+    lower.includes('permission denied') ||
+    lower.includes('row-level security') ||
+    lower.includes('only active hods') ||
+    lower.includes('only active administrators')
+  ) {
+    return {
+      category: 'unauthorized',
+      message: rawMsg.includes('Access denied') || rawMsg.includes('Forbidden')
+        ? rawMsg
+        : 'Unauthorized: you do not have permission to add this account or department assignment.',
+    };
+  }
+
+  if (
+    status === 429 ||
+    lower.includes('too many requests') ||
+    lower.includes('rate limit') ||
+    lower.includes('over_email_send_rate_limit') ||
+    lower.includes('over_request_rate_limit') ||
+    lower.includes('can only request this after')
+  ) {
+    return {
+      category: 'rate_limit',
+      message:
+        'Supabase signup rate limit was reached. Wait a moment before retrying, or deploy the `hod-staff-manager` Edge Function for unlimited server-side staff creation.',
+    };
+  }
+
+  if (
+    status === 409 && !lower.includes('constraint') ||
+    code === '23505' ||
+    lower.includes('already exists') ||
+    lower.includes('already been registered') ||
+    lower.includes('user already registered') ||
+    lower.includes('duplicate key')
+  ) {
+    const emailPart = options.email ? ` with email "${options.email}"` : '';
+    return {
+      category: 'duplicate',
+      message: `Duplicate ${label}: an account or record${emailPart} already exists.`,
+    };
+  }
+
+  if (
+    code === '23503' ||
+    code === '23514' ||
+    code === '23502' ||
+    status === 409 ||
+    lower.includes('foreign key') ||
+    lower.includes('constraint') ||
+    lower.includes('violates check')
+  ) {
+    return {
+      category: 'constraint',
+      message: `Database constraint conflict while saving ${label}. Verify the selected department, branch, and unique fields.`,
+    };
+  }
+
+  if (
+    name === 'AbortError' ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('etimedout') ||
+    status === 408 ||
+    status === 504
+  ) {
+    return {
+      category: 'timeout',
+      message: `Request timed out while creating ${label}. Refresh the roster to check if the account was saved before retrying.`,
+    };
+  }
+
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('fetcherror') ||
+    lower.includes('offline')
+  ) {
+    return {
+      category: 'network',
+      message: 'Network connection error. Check your internet connection and retry.',
+    };
+  }
+
+  if (
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    lower.includes('service unavailable') ||
+    lower.includes('bad gateway') ||
+    lower.includes('internal server error')
+  ) {
+    return {
+      category: 'server',
+      message: 'Temporary server failure while creating the account. Wait a moment and retry.',
+    };
+  }
+
+  if (status === 400 || lower.includes('password') || lower.includes('invalid email')) {
+    return {
+      category: 'validation',
+      message: sanitizeErrorMessage(err, fallback),
+    };
+  }
+
+  return {
+    category: 'unknown',
+    message: sanitizeErrorMessage(err, fallback),
+  };
 };

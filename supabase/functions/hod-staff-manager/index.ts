@@ -38,19 +38,35 @@ function buildJsonResponse(body: Record<string, unknown>, status = 200, req?: Re
   });
 }
 
-function sanitizeServerError(err: unknown, fallback: string): string {
+function classifyServerError(err: unknown, fallback: string, defaultStatus = 500): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : String((err as { message?: unknown })?.message ?? '');
+  const code = String((err as { code?: unknown })?.code ?? '').toUpperCase();
+  const statusHint = Number((err as { status?: unknown })?.status ?? 0);
   const lower = raw.toLowerCase();
-  if (lower.includes('already') || lower.includes('23505') || lower.includes('duplicate key')) {
-    return 'An account or record with these details already exists.';
+
+  if (lower.includes('already') || code === '23505' || lower.includes('duplicate key') || statusHint === 409) {
+    return { status: 409, message: 'An account or staff record with this email already exists.' };
+  }
+  if (lower.includes('too many') || lower.includes('rate limit') || statusHint === 429) {
+    return { status: 429, message: 'Authentication provider rate limit reached. Wait a moment and retry.' };
+  }
+  if (code === '23503' || code === '23514' || code === '23502' || lower.includes('constraint')) {
+    return { status: 409, message: 'Staff creation conflicted with an existing database constraint or assignment.' };
   }
   if (lower.includes('password') && (lower.includes('weak') || lower.includes('short') || lower.includes('character'))) {
-    return 'Password does not meet security requirements.';
+    return { status: 400, message: 'Password does not meet security requirements.' };
   }
   if (lower.includes('invalid') && lower.includes('email')) {
-    return 'A valid institutional email address is required.';
+    return { status: 400, message: 'A valid institutional email address is required.' };
   }
-  return fallback;
+  if (lower.includes('timeout') || lower.includes('unavailable') || statusHint === 503 || statusHint === 504) {
+    return { status: 503, message: 'Authentication or database service is temporarily busy. Please retry.' };
+  }
+  return { status: defaultStatus, message: fallback };
+}
+
+function sanitizeServerError(err: unknown, fallback: string): string {
+  return classifyServerError(err, fallback).message;
 }
 
 function formatPostgrestValue(raw: string): string {
@@ -455,33 +471,56 @@ Deno.serve(async (req: Request) => {
   const password = String(payload.password ?? '');
   const staffRole = String(payload.staffRole ?? 'FACULTY').trim().toUpperCase();
   const requestedDept = String(payload.department ?? '').trim();
+  const requestedBranchId = payload.branchId ? String(payload.branchId).trim() : null;
+  const requestedBranchIds = Array.isArray(payload.branchIds)
+    ? Array.from(
+      new Set(
+        payload.branchIds
+          .map((v: unknown) => String(v ?? '').trim())
+          .filter((v: string) => UUID_RE.test(v))
+      )
+    )
+    : [];
+  const requestedLevel = payload.academicLevel ? String(payload.academicLevel).trim().toUpperCase() : null;
+  const employeeId = payload.employeeId ? String(payload.employeeId).trim() : null;
+  const rawStatus = String(payload.accountStatus ?? 'ACTIVE').trim().toUpperCase();
+  const accountStatus = rawStatus === 'INACTIVE' || rawStatus === 'DISABLED' ? 'INACTIVE' : 'ACTIVE';
+  const profileStatus = accountStatus === 'ACTIVE' ? 'ACTIVE' : 'DISABLED';
+  const mustChangePassword = Boolean(payload.mustChangePassword);
   const mobile = payload.mobile ? String(payload.mobile).trim() : '';
 
-  if (name.length < 2 || name.length > 100 || !SAFE_TEXT_RE.test(name)) {
-    return jsonResponse({ error: 'Full name must be 2–100 valid characters without HTML brackets.' }, 400);
+  if (!['FACULTY', 'LAB_ASSISTANT'].includes(staffRole)) {
+    return jsonResponse({ error: 'Invalid staff role. Allowed: FACULTY or LAB_ASSISTANT.' }, 400);
   }
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
   }
-  if (!['FACULTY', 'LAB_ASSISTANT'].includes(staffRole)) {
-    return jsonResponse({ error: 'Invalid staff role. Allowed: FACULTY or LAB_ASSISTANT.' }, 400);
-  }
   if (requestedDept && (requestedDept.length > 100 || !SAFE_TEXT_RE.test(requestedDept))) {
     return jsonResponse({ error: 'Department name contains invalid characters or exceeds 100 characters.' }, 400);
+  }
+  if (employeeId && (employeeId.length > 50 || !SAFE_TEXT_RE.test(employeeId))) {
+    return jsonResponse({ error: 'Employee ID contains invalid characters or exceeds 50 characters.' }, 400);
   }
   if (mobile && !SAFE_MOBILE_RE.test(mobile)) {
     return jsonResponse({ error: 'Mobile number format is invalid.' }, 400);
   }
 
-  const pwIssue = isStrongPassword(password, email);
-  if (pwIssue) {
-    return jsonResponse({ error: pwIssue }, 400);
-  }
-
   // 2. Enforce HOD branch isolation & resolve canonical branch metadata
   let resolvedDepartment = requestedDept;
-  let resolvedBranchId: string | null = null;
-  let resolvedLevel: string | null = null;
+  let resolvedBranchId: string | null = requestedBranchId;
+  let resolvedLevel: string | null = requestedLevel === 'DIPLOMA' || requestedLevel === 'DEGREE' ? requestedLevel : null;
+  const effectiveBranchIds =
+    callerRole === 'ADMIN' && staffRole === 'FACULTY'
+      ? Array.from(
+        new Set(
+          [...requestedBranchIds, ...(requestedBranchId && UUID_RE.test(requestedBranchId) ? [requestedBranchId] : [])]
+        )
+      )
+      : [];
+
+  if (callerRole === 'ADMIN' && staffRole === 'FACULTY' && !resolvedBranchId && effectiveBranchIds.length > 0) {
+    resolvedBranchId = effectiveBranchIds[0];
+  }
 
   if (callerRole === 'HOD') {
     const callerEmail = (caller.email ?? callerProfile.email ?? '').trim().toLowerCase();
@@ -518,6 +557,12 @@ Deno.serve(async (req: Request) => {
     if (!hodDept) {
       return jsonResponse({ error: 'Your HOD profile does not have an assigned department.' }, 403);
     }
+    if (requestedBranchId && resolvedBranchId && requestedBranchId !== resolvedBranchId) {
+      return jsonResponse(
+        { error: `Access denied: HOD for ${hodDept} cannot provision staff in another branch.` },
+        403
+      );
+    }
     if (requestedDept && requestedDept.toLowerCase() !== hodDept.toLowerCase()) {
       return jsonResponse(
         { error: `Access denied: HOD for ${hodDept} cannot provision staff in department "${requestedDept}".` },
@@ -525,23 +570,176 @@ Deno.serve(async (req: Request) => {
       );
     }
     resolvedDepartment = hodDept;
+  } else if (resolvedBranchId) {
+    const { data: br, error: brErr } = await supabaseAdmin
+      .from('branches')
+      .select('id, branch_name, academic_level')
+      .eq('id', resolvedBranchId)
+      .maybeSingle();
+    if (brErr || !br) {
+      return jsonResponse({ error: 'Selected department branch was not found.' }, 400);
+    }
+    resolvedDepartment = resolvedDepartment || String(br.branch_name ?? '').trim();
+    resolvedLevel = String(br.academic_level ?? resolvedLevel ?? '').trim() || null;
   }
 
   if (!resolvedDepartment) {
     return jsonResponse({ error: 'Department is required.' }, 400);
   }
 
-  // 3. Duplicate guard across profiles & faculty
-  const [{ data: existingProfile }, { data: existingFaculty }] = await Promise.all([
-    supabaseAdmin.from('profiles').select('id').ilike('email', email).maybeSingle(),
-    supabaseAdmin.from('faculty').select('id').ilike('email', email).maybeSingle(),
-  ]);
+  // 3. Existing-identity lookup across auth.users (via RPC), profiles & faculty
+  let resolvedExistingUserId: string | null = null;
+  let resolvedExistingRole = '';
+  let resolvedExistingName: string | null = null;
+  let resolvedExistingPrimaryBranchId: string | null = null;
+  let resolvedExistingAssignedBranchIds: string[] = [];
 
-  if (existingProfile || existingFaculty) {
-    return jsonResponse({ error: `An account with email "${email}" already exists.` }, 409);
+  const { data: rpcExisting, error: rpcExistingErr } = await supabaseAdmin.rpc(
+    'admin_resolve_existing_faculty_email',
+    { p_email: email }
+  );
+
+  if (!rpcExistingErr && rpcExisting && typeof rpcExisting === 'object') {
+    const row = rpcExisting as Record<string, unknown>;
+    if (row.exists) {
+      resolvedExistingUserId = row.user_id ? String(row.user_id) : row.faculty_id ? String(row.faculty_id) : null;
+      resolvedExistingRole = String(row.role ?? '').trim().toUpperCase();
+      resolvedExistingName = row.name ? String(row.name) : null;
+      resolvedExistingPrimaryBranchId = row.branch_id ? String(row.branch_id) : null;
+      resolvedExistingAssignedBranchIds = Array.isArray(row.assigned_branch_ids)
+        ? row.assigned_branch_ids.map((v) => String(v ?? '').trim()).filter(Boolean)
+        : [];
+    }
+  } else {
+    const [{ data: existingProfile }, { data: existingFaculty }] = await Promise.all([
+      supabaseAdmin.from('profiles').select('id, role').ilike('email', email).maybeSingle(),
+      supabaseAdmin.from('faculty').select('id, name, branch_id').ilike('email', email).maybeSingle(),
+    ]);
+    if (existingProfile?.id || existingFaculty?.id) {
+      resolvedExistingUserId = (existingFaculty?.id ?? existingProfile?.id) as string;
+      resolvedExistingRole = String(existingProfile?.role ?? (existingFaculty?.id ? 'FACULTY' : '')).trim().toUpperCase();
+      resolvedExistingName = existingFaculty?.name ? String(existingFaculty.name) : null;
+      resolvedExistingPrimaryBranchId = existingFaculty?.branch_id ? String(existingFaculty.branch_id) : null;
+      const { data: fbRows } = await supabaseAdmin
+        .from('faculty_branches')
+        .select('branch_id, status')
+        .eq('faculty_id', resolvedExistingUserId);
+      resolvedExistingAssignedBranchIds = [
+        ...((fbRows ?? [])
+          .filter((r: { status?: string | null }) => String(r.status ?? 'ACTIVE').toUpperCase() === 'ACTIVE')
+          .map((r: { branch_id?: string | null }) => String(r.branch_id ?? '').trim())),
+        ...(resolvedExistingPrimaryBranchId ? [resolvedExistingPrimaryBranchId] : []),
+      ].filter(Boolean);
+    }
   }
 
-  // 4. Create verified Auth account (email_confirm: true ensures immediate signInWithPassword works)
+  if (resolvedExistingUserId) {
+    if (staffRole !== 'FACULTY') {
+      return jsonResponse(
+        { error: `A ${staffRole === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'staff'} account with email "${email}" already exists.` },
+        409
+      );
+    }
+    if (resolvedExistingRole && resolvedExistingRole !== 'FACULTY') {
+      return jsonResponse(
+        { error: `Cannot reuse "${email}": this email already belongs to an existing ${resolvedExistingRole} account.` },
+        409
+      );
+    }
+
+    const targetBranchIds =
+      callerRole === 'ADMIN' && effectiveBranchIds.length > 0
+        ? effectiveBranchIds
+        : resolvedBranchId
+          ? [resolvedBranchId]
+          : [];
+
+    if (targetBranchIds.length === 0) {
+      return jsonResponse({ error: 'Faculty already assigned to this branch.' }, 409);
+    }
+
+    const existingSet = new Set(resolvedExistingAssignedBranchIds);
+    const newlyAddedBranchIds = targetBranchIds.filter((bid) => !existingSet.has(bid));
+    if (newlyAddedBranchIds.length === 0) {
+      return jsonResponse({ error: 'Faculty already assigned to this branch.' }, 409);
+    }
+
+    const displayName = resolvedExistingName || (name.length >= 2 ? name : email.split('@')[0]);
+    const mergedBranchIds = Array.from(new Set([...resolvedExistingAssignedBranchIds, ...targetBranchIds]));
+    const primaryBid = resolvedExistingPrimaryBranchId ?? resolvedBranchId ?? mergedBranchIds[0];
+
+    await supabaseAdmin.from('profiles').upsert(
+      { id: resolvedExistingUserId, email, role: 'FACULTY', account_status: 'ACTIVE' },
+      { onConflict: 'id' }
+    );
+    await supabaseAdmin.from('faculty').upsert(
+      {
+        id: resolvedExistingUserId,
+        name: displayName,
+        email,
+        department: resolvedDepartment,
+        academic_level: resolvedLevel,
+        branch_id: primaryBid,
+        employee_id: employeeId,
+        account_status: accountStatus,
+      },
+      { onConflict: 'id' }
+    );
+
+    const { error: assignErr } = await supabaseAdmin.rpc('admin_assign_faculty_branches', {
+      p_faculty_id: resolvedExistingUserId,
+      p_branch_ids: mergedBranchIds,
+      p_primary_branch_id: primaryBid,
+    });
+
+    if (assignErr) {
+      for (const bid of mergedBranchIds) {
+        const { data: brRow } = await supabaseAdmin
+          .from('branches')
+          .select('id, branch_name, academic_level')
+          .eq('id', bid)
+          .maybeSingle();
+        if (brRow) {
+          await supabaseAdmin.from('faculty_branches').upsert(
+            {
+              faculty_id: resolvedExistingUserId,
+              branch_id: brRow.id,
+              academic_level: brRow.academic_level,
+              department: brRow.branch_name,
+              is_primary: brRow.id === primaryBid,
+              status: 'ACTIVE',
+            },
+            { onConflict: 'faculty_id,branch_id' }
+          );
+        }
+      }
+    }
+
+    return jsonResponse(
+      {
+        userId: resolvedExistingUserId,
+        email,
+        role: 'FACULTY',
+        department: resolvedDepartment,
+        branchId: primaryBid,
+        branchIds: mergedBranchIds,
+        academicLevel: resolvedLevel,
+        linkedExisting: true,
+        confirmed: true,
+      },
+      200
+    );
+  }
+
+  if (name.length < 2 || name.length > 100 || !SAFE_TEXT_RE.test(name)) {
+    return jsonResponse({ error: 'Full name must be 2–100 valid characters without HTML brackets.' }, 400);
+  }
+  const pwIssue = isStrongPassword(password, email);
+  if (pwIssue) {
+    return jsonResponse({ error: pwIssue }, 400);
+  }
+
+  // 4. Create verified Auth account (email_confirm: true skips signup mailer & supports concurrent requests)
   const { data: createdAuth, error: createAuthErr } = await supabaseAdmin.auth.admin.createUser({
     email,
     password,
@@ -551,43 +749,87 @@ Deno.serve(async (req: Request) => {
       role: staffRole,
       department: resolvedDepartment,
       mobile: mobile || undefined,
+      must_change_password: mustChangePassword,
     },
   });
 
   if (createAuthErr || !createdAuth?.user) {
-    const rawMsg = createAuthErr?.message || '';
-    const statusCode = rawMsg.toLowerCase().includes('already') ? 409 : 400;
-    return jsonResponse({ error: sanitizeServerError(createAuthErr, 'Unable to create authentication account.') }, statusCode);
+    const classified = classifyServerError(createAuthErr, 'Unable to create authentication account.', 400);
+    return jsonResponse({ error: classified.message }, classified.status);
   }
 
   const newUserId = createdAuth.user.id;
 
   try {
-    const { error: upsertProfErr } = await supabaseAdmin.from('profiles').upsert(
-      {
-        id: newUserId,
-        email,
-        role: staffRole,
-        account_status: 'ACTIVE',
-        must_change_password: false,
-      },
-      { onConflict: 'id' }
-    );
-    if (upsertProfErr) throw upsertProfErr;
+    // Prefer single-transaction PostgreSQL RPC (migration 032) when available
+    const { error: atomicErr } = await supabaseAdmin.rpc('provision_finalize_staff_atomic', {
+      p_user_id: newUserId,
+      p_name: name,
+      p_email: email,
+      p_role: staffRole,
+      p_department: resolvedDepartment,
+      p_branch_id: resolvedBranchId,
+      p_academic_level: resolvedLevel,
+      p_employee_id: employeeId,
+      p_account_status: accountStatus,
+      p_must_change_password: mustChangePassword,
+    });
 
-    const { error: upsertFacErr } = await supabaseAdmin.from('faculty').upsert(
-      {
-        id: newUserId,
-        name,
-        email,
-        department: resolvedDepartment,
-        academic_level: resolvedLevel,
-        branch_id: resolvedBranchId,
-        account_status: 'ACTIVE',
-      },
-      { onConflict: 'id' }
-    );
-    if (upsertFacErr) throw upsertFacErr;
+    const atomicMissing =
+      Boolean(atomicErr) &&
+      (atomicErr?.code === 'PGRST202' ||
+        atomicErr?.code === '42883' ||
+        String(atomicErr?.message ?? '').toLowerCase().includes('provision_finalize_staff_atomic'));
+
+    if (atomicErr && !atomicMissing) {
+      throw atomicErr;
+    }
+
+    if (atomicMissing) {
+      const { error: upsertProfErr } = await supabaseAdmin.from('profiles').upsert(
+        {
+          id: newUserId,
+          email,
+          role: staffRole,
+          account_status: profileStatus,
+          must_change_password: mustChangePassword,
+        },
+        { onConflict: 'id' }
+      );
+      if (upsertProfErr) throw upsertProfErr;
+
+      const { error: upsertFacErr } = await supabaseAdmin.from('faculty').upsert(
+        {
+          id: newUserId,
+          name,
+          email,
+          department: resolvedDepartment,
+          academic_level: resolvedLevel,
+          branch_id: resolvedBranchId,
+          employee_id: employeeId,
+          account_status: accountStatus,
+        },
+        { onConflict: 'id' }
+      );
+      if (upsertFacErr) throw upsertFacErr;
+    }
+
+    if (callerRole === 'ADMIN' && staffRole === 'FACULTY' && effectiveBranchIds.length > 0) {
+      const { error: assignErr } = await supabaseAdmin.rpc('admin_assign_faculty_branches', {
+        p_faculty_id: newUserId,
+        p_branch_ids: effectiveBranchIds,
+        p_primary_branch_id: resolvedBranchId ?? effectiveBranchIds[0],
+      });
+      const assignMissing =
+        Boolean(assignErr) &&
+        (assignErr?.code === 'PGRST202' ||
+          assignErr?.code === '42883' ||
+          assignErr?.code === '42P01' ||
+          String(assignErr?.message ?? '').toLowerCase().includes('admin_assign_faculty_branches'));
+      if (assignErr && (!assignMissing || effectiveBranchIds.length > 1)) {
+        throw assignErr;
+      }
+    }
 
     return jsonResponse(
       {
@@ -595,12 +837,16 @@ Deno.serve(async (req: Request) => {
         email,
         role: staffRole,
         department: resolvedDepartment,
+        branchId: resolvedBranchId,
+        branchIds: effectiveBranchIds.length > 0 ? effectiveBranchIds : resolvedBranchId ? [resolvedBranchId] : [],
+        academicLevel: resolvedLevel,
         confirmed: true,
       },
       201
     );
   } catch (dbErr) {
-    await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => {});
-    return jsonResponse({ error: sanitizeServerError(dbErr, 'Failed to save staff profile and department.') }, 500);
+    await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => { });
+    const classified = classifyServerError(dbErr, 'Failed to save staff profile and department.', 500);
+    return jsonResponse({ error: classified.message }, classified.status);
   }
 });
