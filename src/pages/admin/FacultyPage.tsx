@@ -703,6 +703,7 @@ export const FacultyForm: React.FC = () => {
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [originalEmail, setOriginalEmail] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [designation, setDesignation] = useState('');
   const [selectedBranchIds, setSelectedBranchIds] = useState<string[]>([]);
@@ -762,6 +763,7 @@ export const FacultyForm: React.FC = () => {
 
         setName(row.name);
         setEmail(row.email);
+        setOriginalEmail(row.email ?? '');
         setEmployeeId(row.employee_id ?? '');
         setDesignation(row.designation ?? '');
         setLegacyDepartment(row.department ?? '');
@@ -1046,13 +1048,24 @@ export const FacultyForm: React.FC = () => {
         }
       }
 
-      await supabase
+      const profPatch = {
+        email: emailCheck.value,
+        account_status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
+      };
+      const { data: profUpdatedById } = await supabase
         .from('profiles')
-        .update({
-          email: emailCheck.value,
-          account_status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
-        })
-        .eq('id', id!);
+        .update(profPatch)
+        .eq('id', id!)
+        .select('id')
+        .maybeSingle();
+
+      // If legacy faculty.id != profiles.id, keep profiles status synced by email without losing login link
+      if (!profUpdatedById && originalEmail.trim()) {
+        await supabase
+          .from('profiles')
+          .update({ account_status: profPatch.account_status })
+          .ilike('email', originalEmail.trim().toLowerCase());
+      }
 
       navigate('/admin/faculty');
     } finally {
