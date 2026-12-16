@@ -1,7 +1,7 @@
 // src/pages/admin/HodForm.tsx
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Eye, EyeOff, ShieldCheck, UserCog } from 'lucide-react';
+import { Eye, EyeOff, UserCog } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { provisionAdminHodAccount } from '../../lib/adminProvisioning';
@@ -56,6 +56,7 @@ const HodForm: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const redirectTimerRef = useRef<number | null>(null);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -125,92 +126,94 @@ const HodForm: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving || redirecting || loadFailed) return;
-    setError(null);
-    setNotice(null);
+    if (submitLockRef.current || saving || redirecting || loadFailed) return;
+    submitLockRef.current = true;
+    try {
+      setError(null);
+      setNotice(null);
 
-    const nameCheck = validatePersonName(fullName, 'HOD full name');
-    if (!nameCheck.valid) {
-      setError(nameCheck.error || 'Full name is required.');
-      return;
-    }
-
-    const emailCheck = validateEmail(email);
-    if (!emailCheck.valid) {
-      setError(emailCheck.error || 'Valid institutional email is required.');
-      return;
-    }
-
-    if (!branchId && branchesForLevel.length > 0) {
-      setError('Please select a branch for this HOD.');
-      return;
-    }
-
-    if (conflictingActiveHod && !replaceExistingHod) {
-      setError(
-        `Selected branch already has active HOD "${conflictingActiveHod.name}". Confirm branch replacement below before saving.`
-      );
-      return;
-    }
-
-    if (!isEditing) {
-      const pwCheck = validateStrongPassword(password, emailCheck.value);
-      if (!pwCheck.valid) {
-        setError(pwCheck.error || 'Please choose a stronger initial password.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Confirm Password does not match Initial Password.');
+      const nameCheck = validatePersonName(fullName, 'HOD full name');
+      if (!nameCheck.valid) {
+        setError(nameCheck.error || 'Full name is required.');
         return;
       }
 
-      const duplicateHod = existingHods.some(
-        (h) => h.email.trim().toLowerCase() === emailCheck.value
-      );
-      if (duplicateHod) {
-        setError(`An HOD record with email "${emailCheck.value}" already exists.`);
+      const emailCheck = validateEmail(email);
+      if (!emailCheck.valid) {
+        setError(emailCheck.error || 'Valid institutional email is required.');
         return;
       }
 
-      const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
-      setSaving(true);
-      try {
-        const res = await provisionAdminHodAccount({
-          name: nameCheck.value,
-          email: emailCheck.value,
-          password,
-          employeeId: sanitizeText(employeeId, 40) || null,
-          branchId: branchId || null,
-          branchName: selectedBranch?.branch_name ?? null,
-          accountStatus,
-          replaceExisting: replaceExistingHod,
-          mustChangePassword,
-        });
+      if (!branchId && branchesForLevel.length > 0) {
+        setError('Please select a branch for this HOD.');
+        return;
+      }
 
-        if (!res.ok) {
-          if (res.clearPasswords) {
-            setPassword('');
-            setConfirmPassword('');
-          }
-          setError(res.error || 'Unable to provision HOD account.');
+      if (conflictingActiveHod && !replaceExistingHod) {
+        setError(
+          `Selected branch already has active HOD "${conflictingActiveHod.name}". Confirm branch replacement below before saving.`
+        );
+        return;
+      }
+
+      if (!isEditing) {
+        const pwCheck = validateStrongPassword(password, emailCheck.value);
+        if (!pwCheck.valid) {
+          setError(pwCheck.error || 'Please choose a stronger initial password.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setError('Confirm Password does not match Initial Password.');
           return;
         }
 
-        setPassword('');
-        setConfirmPassword('');
-        setNotice(
-          `Successfully provisioned HOD account for "${nameCheck.value}". Navigating to HOD list…`
+        const duplicateHod = existingHods.some(
+          (h) => h.email.trim().toLowerCase() === emailCheck.value
         );
-        setRedirecting(true);
-        redirectTimerRef.current = window.setTimeout(() => navigate('/admin/hods'), 700);
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
+        if (duplicateHod) {
+          setError(`An HOD record with email "${emailCheck.value}" already exists.`);
+          return;
+        }
 
-    // EDIT WORKFLOW
-    setSaving(true);
+        const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
+        setSaving(true);
+        try {
+          const res = await provisionAdminHodAccount({
+            name: nameCheck.value,
+            email: emailCheck.value,
+            password,
+            employeeId: sanitizeText(employeeId, 40) || null,
+            branchId: branchId || null,
+            branchName: selectedBranch?.branch_name ?? null,
+            accountStatus,
+            replaceExisting: replaceExistingHod,
+            mustChangePassword,
+          });
+
+          if (!res.ok) {
+            if (res.clearPasswords) {
+              setPassword('');
+              setConfirmPassword('');
+            }
+            setError(res.error || 'Unable to provision HOD account.');
+            return;
+          }
+
+          setPassword('');
+          setConfirmPassword('');
+          setNotice(
+            `Successfully provisioned HOD account for "${nameCheck.value}". Navigating to HOD list…`
+          );
+          setRedirecting(true);
+          redirectTimerRef.current = window.setTimeout(() => navigate('/admin/hods'), 700);
+        } finally {
+          setSaving(false);
+        }
+        return;
+      }
+
+      // EDIT WORKFLOW
+      setSaving(true);
     const { error: updErr } = await supabase
       .from('hods')
       .update({
@@ -239,8 +242,12 @@ const HodForm: React.FC = () => {
       }
     }
 
-    setSaving(false);
-    navigate('/admin/hods');
+      setSaving(false);
+      navigate('/admin/hods');
+    } finally {
+      submitLockRef.current = false;
+      setSaving(false);
+    }
   };
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
@@ -248,12 +255,7 @@ const HodForm: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={isEditing ? 'Edit HOD Profile' : 'Add & Provision New HOD'}
-        subtitle={
-          isEditing
-            ? 'Update HOD identity, employee ID, and branch assignment safely.'
-            : 'Create verified HOD login credentials and assign Diploma or Degree branch ownership.'
-        }
+        title={isEditing ? 'Edit HOD' : 'Add HOD'}
         backTo="/admin/hods"
         backLabel="Back to HOD List"
       />
@@ -305,7 +307,7 @@ const HodForm: React.FC = () => {
               />
               {isEditing && (
                 <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#8294BC]">
-                  Linked to Supabase Auth login and cannot be changed here.
+                  Login email cannot be changed here.
                 </p>
               )}
             </div>
@@ -465,12 +467,7 @@ const HodForm: React.FC = () => {
             </>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <span className="flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-[#8294BC]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-              <span>Passwords are hashed exclusively inside Supabase Auth</span>
-            </span>
-
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
             <div className="flex gap-2.5">
               <button
                 type="button"

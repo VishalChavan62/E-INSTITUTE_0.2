@@ -298,7 +298,7 @@ const AdminStudentsPage: React.FC = () => {
   };
 
   const selectedBranchLabel = useMemo(() => {
-    if (selectedBranchId === 'UNASSIGNED') return 'Legacy / Untagged Academic Level Students';
+    if (selectedBranchId === 'UNASSIGNED') return 'Unassigned Academic Level Students';
     if (selectedBranchId) {
       const b = branches.find((br) => br.id === selectedBranchId);
       if (b) return `${b.academic_level} · ${b.branch_name} (${b.branch_code}) Student Roster`;
@@ -313,8 +313,7 @@ const AdminStudentsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Branch-Wise Student Overview"
-        subtitle="Institute enrollment across Diploma & Degree wings with class, year, and semester distribution."
+        title="Student Directory"
         backTo="/admin"
         actions={
           <button type="button" onClick={loadData} className="btn-fintech-secondary text-xs sm:text-sm">
@@ -333,7 +332,7 @@ const AdminStudentsPage: React.FC = () => {
         <StatCard label="Total Diploma Students" value={diplomaCount} icon={Layers} />
         <StatCard label="Total Degree Students" value={degreeCount} accent="emerald" icon={Layers} />
         <StatCard label="Total Institute Students" value={students.length} icon={Users} />
-        <StatCard label="Legacy / Untagged Level" value={unassignedCount} accent="amber" icon={AlertTriangle} />
+        <StatCard label="Unassigned Level" value={unassignedCount} accent="amber" icon={AlertTriangle} />
       </div>
 
       {/* Multi-Sheet Excel Import across Diploma & Degree Branches */}
@@ -348,12 +347,7 @@ const AdminStudentsPage: React.FC = () => {
       {/* Branch-Wise Student Statistics Table */}
       <section className="card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-          <div>
-            <h2 className="section-title">Branch-Wise Student Statistics</h2>
-            <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-              Select any branch row to inspect its filtered student roster below.
-            </p>
-          </div>
+          <h2 className="section-title">Branch Student Counts</h2>
           <div className="no-print flex flex-wrap gap-1.5" role="group" aria-label="Filter student statistics by level">
             {(['ALL', 'DIPLOMA', 'DEGREE'] as const).map((lvl) => (
               <button

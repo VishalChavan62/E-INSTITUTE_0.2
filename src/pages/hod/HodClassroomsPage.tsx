@@ -185,8 +185,8 @@ const HodClassroomsPage: React.FC = () => {
         title="Classroom Management"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Manage classrooms for ${formatHodScopeLabel(hodScope)}.`
-            : 'Add, view, edit, and delete department classrooms.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         badge={<span className="badge-amethyst tabular-nums">{rows.length} classrooms</span>}
         backTo="/hod"

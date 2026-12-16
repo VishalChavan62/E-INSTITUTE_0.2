@@ -6,7 +6,7 @@ import {
   generateSecureToken,
   isSafeStorageOrHttpUrl,
   sanitizeErrorMessage,
-  validateUploadFile,
+  validateUploadFileAsync,
 } from './security';
 
 import {
@@ -182,7 +182,7 @@ export const uploadToStorage = async (folder: string, file: File): Promise<strin
       ? ALLOWED_IMAGE_EXTENSIONS
       : DEFAULT_ALLOWED_UPLOAD_EXTENSIONS;
 
-  const fileCheck = validateUploadFile(file, { allowedExtensions });
+  const fileCheck = await validateUploadFileAsync(file, { allowedExtensions });
   if (!fileCheck.valid) {
     throw new Error(fileCheck.error || 'Invalid upload file.');
   }

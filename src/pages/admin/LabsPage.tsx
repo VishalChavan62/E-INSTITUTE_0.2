@@ -1,27 +1,33 @@
 // src/pages/admin/LabsPage.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Edit2, FlaskConical, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
+import { Edit2, FlaskConical, Monitor, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { isValidUuid, sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import {
   AcademicLevel,
   BranchRow,
   fetchAllPages,
   fetchBranchesSafe,
+  formatBranchLabel,
   normKey,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
+import { fetchLabComputerCountsByLabIds } from '../../lib/labInventoryHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
 import { BranchSelect, CourseTypeSelect } from '../../components/common/BranchSubjectSelect';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import ModalDialog from '../../components/ui/ModalDialog';
+import LabSystemsGridPanel from '../../components/lab/LabSystemsGridPanel';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 
 interface LabRow {
   id: string;
   name: string;
+  lab_code?: string | null;
   location?: string | null;
   department?: string | null;
   branch_id?: string | null;
@@ -36,12 +42,15 @@ export const LabsList: React.FC = () => {
   const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [branchFilterId, setBranchFilterId] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LabRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [pcCountsByLab, setPcCountsByLab] = useState<Record<string, number>>({});
+  const [manageSystemsLab, setManageSystemsLab] = useState<LabRow | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -63,7 +72,14 @@ export const LabsList: React.FC = () => {
       (labsRes.error ? sanitizeErrorMessage(labsRes.error, 'Unable to load laboratories.') : null);
     if (firstErr) setError(firstErr);
     setBranches(bRes.data);
-    setRows(labsRes.error ? [] : labsRes.data);
+    const loadedLabs = labsRes.error ? [] : labsRes.data;
+    setRows(loadedLabs);
+    if (!labsRes.error && loadedLabs.length > 0) {
+      const pcRes = await fetchLabComputerCountsByLabIds(loadedLabs.map((r) => r.id));
+      setPcCountsByLab(pcRes.counts);
+    } else {
+      setPcCountsByLab({});
+    }
     setLoading(false);
   }, []);
 
@@ -83,7 +99,7 @@ export const LabsList: React.FC = () => {
   }, [rows, branches]);
 
   const filteredRows = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = debouncedSearchTerm.trim().toLowerCase();
     return rows.filter((r) => {
       const matched = rowBranchMap.get(r.id) ?? null;
       if (branchFilterId) {
@@ -102,7 +118,7 @@ export const LabsList: React.FC = () => {
       }
       return true;
     });
-  }, [rows, rowBranchMap, branchFilterId, levelFilter, searchTerm]);
+  }, [rows, rowBranchMap, branchFilterId, levelFilter, debouncedSearchTerm]);
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -127,7 +143,6 @@ export const LabsList: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Lab Management"
-        subtitle="Manage laboratories mapped by Course Type (Diploma / Degree) and Branch."
         badge={<span className="badge-amethyst tabular-nums">{filteredRows.length} labs</span>}
         backTo="/admin"
         backLabel="Dashboard"
@@ -218,6 +233,7 @@ export const LabsList: React.FC = () => {
                 <th scope="col">Course Type</th>
                 <th scope="col">Branch</th>
                 <th scope="col">Location</th>
+                <th scope="col">Registered PCs</th>
                 <th scope="col" className="no-print text-right">Actions</th>
               </tr>
             </thead>
@@ -251,8 +267,20 @@ export const LabsList: React.FC = () => {
                       )}
                     </td>
                     <td>{row.location || '—'}</td>
+                    <td className="tabular-nums">
+                      <span className="badge-neutral">{pcCountsByLab[row.id] ?? 0} PCs</span>
+                    </td>
                     <td className="no-print text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setManageSystemsLab(row)}
+                          aria-label={`Manage PCs for ${row.name}`}
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold text-cyan-700 hover:bg-cyan-50 dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                        >
+                          <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>PCs</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => navigate(`/admin/labs/edit/${row.id}`)}
@@ -291,6 +319,39 @@ export const LabsList: React.FC = () => {
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleConfirmDelete}
       />
+
+      <ModalDialog
+        open={Boolean(manageSystemsLab)}
+        onClose={() => setManageSystemsLab(null)}
+        title={`Lab Systems · ${manageSystemsLab?.name ?? ''}`}
+        subtitle={
+          manageSystemsLab
+            ? (() => {
+                const b = rowBranchMap.get(manageSystemsLab.id);
+                return b ? formatBranchLabel(b, true) : undefined;
+              })()
+            : undefined
+        }
+        maxWidthClass="max-w-5xl"
+      >
+        {manageSystemsLab && (
+          <LabSystemsGridPanel
+            labId={manageSystemsLab.id}
+            labName={manageSystemsLab.name}
+            labCode={manageSystemsLab.lab_code}
+            labLocation={manageSystemsLab.location}
+            branchLabel={(() => {
+              const b = rowBranchMap.get(manageSystemsLab.id);
+              return b ? formatBranchLabel(b, true) : manageSystemsLab.department ?? undefined;
+            })()}
+            mode="manage"
+            compactHeader
+            onCountChange={(targetId, count) =>
+              setPcCountsByLab((prev) => ({ ...prev, [targetId]: count }))
+            }
+          />
+        )}
+      </ModalDialog>
     </div>
   );
 };
@@ -422,7 +483,6 @@ export const LabForm: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title={isEdit ? 'Edit Laboratory' : 'Add Laboratory'}
-        subtitle="Assign laboratory details along with Course Type and Branch ownership."
         backTo="/admin/labs"
         backLabel="Back to Labs"
       />

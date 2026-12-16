@@ -20,6 +20,7 @@ interface AuthState {
   user: User | null;
   role: Role | null;
   mustChangePassword: boolean;
+  mfaRequired: boolean;
   loading: boolean;
 }
 
@@ -27,6 +28,7 @@ export interface UserAccessState {
   role: Role | null;
   disabled: boolean;
   mustChangePassword: boolean;
+  mfaRequired: boolean;
 }
 
 interface AuthContextProps extends AuthState {
@@ -41,6 +43,7 @@ export const AuthContext = createContext<AuthContextProps>({
   user: null,
   role: null,
   mustChangePassword: false,
+  mfaRequired: false,
   loading: true,
   setSession: () => { },
   signOutSecurely: async () => { },
@@ -65,6 +68,40 @@ export const normalizeInstitutionalRole = (rawRole: unknown): Role | null => {
 };
 
 const fetchUserAccessState = async (userId: string): Promise<UserAccessState> => {
+  // Fast single-round-trip RPC path (enabled by migration 038); gracefully falls back when absent
+  try {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('get_my_access_state');
+    if (!rpcErr && rpcData && typeof rpcData === 'object') {
+      const row = rpcData as {
+        role?: string;
+        disabled?: boolean;
+        must_change_password?: boolean;
+      };
+      const parsedRpcRole = normalizeInstitutionalRole(row.role);
+      if (parsedRpcRole) {
+        let mfaRequired = false;
+        if (!row.disabled) {
+          try {
+            const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+            if (aalData && aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
+              mfaRequired = true;
+            }
+          } catch {
+            mfaRequired = false;
+          }
+        }
+        return {
+          role: parsedRpcRole,
+          disabled: Boolean(row.disabled),
+          mustChangePassword: Boolean(row.must_change_password),
+          mfaRequired,
+        };
+      }
+    }
+  } catch {
+    // Fall back to direct table hydration prior to migration 038
+  }
+
   const { data: extProfile, error: extErr } = await supabase
     .from('profiles')
     .select('role,account_status,must_change_password,email')
@@ -85,7 +122,7 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
 
   const parsedRole = normalizeInstitutionalRole(profile?.role);
   if (!parsedRole || !profile) {
-    return { role: null, disabled: false, mustChangePassword: false };
+    return { role: null, disabled: false, mustChangePassword: false, mfaRequired: false };
   }
 
   let disabled = ['DISABLED', 'INACTIVE'].includes(
@@ -142,10 +179,23 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
     }
   }
 
+  let mfaRequired = false;
+  if (!disabled) {
+    try {
+      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aalData && aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
+        mfaRequired = true;
+      }
+    } catch {
+      mfaRequired = false;
+    }
+  }
+
   return {
     role: parsedRole,
     disabled,
     mustChangePassword: Boolean(profile.must_change_password),
+    mfaRequired,
   };
 };
 
@@ -168,11 +218,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<Role | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(false);
+  const [mfaRequired, setMfaRequired] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const mountedRef = useRef<boolean>(true);
   const accessSeqRef = useRef<number>(0);
   const userIdRef = useRef<string | null>(null);
   const roleRef = useRef<Role | null>(null);
+  const lastVerifiedAtRef = useRef<number>(0);
+  const lastVerifiedUserRef = useRef<string | null>(null);
   const pendingAccessRef = useRef<{ userId: string; promise: Promise<UserAccessState | null> } | null>(null);
 
   const applyAccessState = useCallback(
@@ -199,15 +252,19 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             setUser(null);
             setRole(null);
             setMustChangePassword(false);
+            setMfaRequired(false);
           }
           return access;
         }
         userIdRef.current = uid;
         roleRef.current = access.role;
+        lastVerifiedUserRef.current = uid;
+        lastVerifiedAtRef.current = Date.now();
         setSession(activeSession);
         setUser(activeSession.user);
         setRole(access.role);
         setMustChangePassword(access.mustChangePassword);
+        setMfaRequired(access.mfaRequired);
         return access;
       })().finally(() => {
         if (pendingAccessRef.current?.promise === promise) {
@@ -248,10 +305,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       invalidateAllReferenceCaches();
       userIdRef.current = null;
       roleRef.current = null;
+      lastVerifiedUserRef.current = null;
+      lastVerifiedAtRef.current = 0;
       setSession(null);
       setUser(null);
       setRole(null);
       setMustChangePassword(false);
+      setMfaRequired(false);
     }
   }, []);
 
@@ -265,6 +325,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setUser(null);
           setRole(null);
           setMustChangePassword(false);
+          setMfaRequired(false);
           setLoading(false);
         }
         return;
@@ -309,6 +370,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setUser(null);
           setRole(null);
           setMustChangePassword(false);
+          setMfaRequired(false);
         }
       } finally {
         if (mountedRef.current) setLoading(false);
@@ -327,10 +389,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         invalidateAllReferenceCaches();
         userIdRef.current = null;
         roleRef.current = null;
+        lastVerifiedUserRef.current = null;
+        lastVerifiedAtRef.current = 0;
         setSession(null);
         setUser(null);
         setRole(null);
         setMustChangePassword(false);
+        setMfaRequired(false);
         setLoading(false);
         return;
       }
@@ -340,22 +405,37 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pendingAccessRef.current = null;
         userIdRef.current = null;
         roleRef.current = null;
+        lastVerifiedUserRef.current = null;
+        lastVerifiedAtRef.current = 0;
         setSession(null);
         setUser(null);
         setRole(null);
         setMustChangePassword(false);
+        setMfaRequired(false);
         setLoading(false);
         return;
       }
 
       // Skip duplicate INITIAL_SESSION lookup while loadInitial hydrates the same user
-      if (event === 'INITIAL_SESSION' && pendingAccessRef.current?.userId === nextSession.user?.id) {
+      if (event === 'INITIAL_SESSION' && (pendingAccessRef.current?.userId === nextSession.user?.id || lastVerifiedUserRef.current === nextSession.user?.id)) {
         return;
       }
 
-      // Update user object cleanly on USER_UPDATED/TOKEN_REFRESHED or repeat SIGNED_IN for same user without unmounting forms
-      if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
-        applyAccessState(nextSession, { force: event === 'USER_UPDATED' });
+      // Skip redundant profile/role re-queries on frequent silent TOKEN_REFRESHED within 2 min window
+      if (event === 'TOKEN_REFRESHED') {
+        const withinFreshWindow =
+          lastVerifiedUserRef.current === nextSession.user?.id &&
+          roleRef.current !== null &&
+          Date.now() - lastVerifiedAtRef.current < 120_000;
+        setSession(nextSession);
+        if (!withinFreshWindow) {
+          applyAccessState(nextSession);
+        }
+        return;
+      }
+
+      if (event === 'USER_UPDATED') {
+        applyAccessState(nextSession, { force: true });
         return;
       }
 
@@ -462,13 +542,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       user,
       role,
       mustChangePassword,
+      mfaRequired,
       loading,
       setSession,
       signOutSecurely,
       clearMustChangePasswordNotice,
       refreshAccessState,
     }),
-    [session, user, role, mustChangePassword, loading, signOutSecurely, clearMustChangePasswordNotice, refreshAccessState]
+    [session, user, role, mustChangePassword, mfaRequired, loading, signOutSecurely, clearMustChangePasswordNotice, refreshAccessState]
   );
 
   return (

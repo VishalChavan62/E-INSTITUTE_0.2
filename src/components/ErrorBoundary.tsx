@@ -42,7 +42,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               Something Went Wrong
             </h1>
             <p className="text-sm text-[#475569] dark:text-[#B8C7E8]">
-              An unexpected error occurred while rendering this page. No sensitive data was exposed.
+              Something went wrong loading this page. Please sign in again.
             </p>
             <button
               type="button"
@@ -50,7 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               className="btn-fintech text-sm"
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              <span>Return to Safe Sign In</span>
+              <span>Back to Sign In</span>
             </button>
           </div>
         </div>

@@ -45,7 +45,7 @@ const PrivacyPolicyPage: React.FC = () => {
               Authentication
             </h3>
             <p className="mt-1 text-xs text-[#3E4C6E] dark:text-[#B8C7E8]">
-              Stores academic identity, institutional email or Student ID, role scope, and encrypted/salted authentication hashes. No plaintext passwords are persisted.
+              Stores academic identity, institutional email or Student ID, role scope, and encrypted credentials. Plaintext passwords are never stored.
             </p>
           </div>
 
@@ -65,7 +65,7 @@ const PrivacyPolicyPage: React.FC = () => {
               Academic Uploads
             </h3>
             <p className="mt-1 text-xs text-[#3E4C6E] dark:text-[#B8C7E8]">
-              Documents, lab practicals, course materials, and campus activity photos uploaded by authorized users are stored in private access-controlled storage buckets.
+              Documents, lab practicals, course materials, and campus activity photos uploaded by authorized users are stored in private access-controlled storage.
             </p>
           </div>
         </div>
@@ -73,9 +73,7 @@ const PrivacyPolicyPage: React.FC = () => {
         <div>
           <h2 className="section-title mb-1.5">2. Security Controls &amp; Third-Party Sharing</h2>
           <p className="text-[#3E4C6E] dark:text-[#B8C7E8]">
-            All institutional queries use HTTPS TLS transport encryption and PostgreSQL Row-Level Security (RLS) to
-            isolate Course Type, Branch, and User Role permissions. Data is never sold or shared with third-party
-            advertising networks.
+            All data uses encrypted HTTPS connections and role-based access controls to restrict Course Type, Branch, and User permissions. Data is never sold or shared with third-party advertising networks.
           </p>
         </div>
 

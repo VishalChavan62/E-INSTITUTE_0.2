@@ -1,0 +1,24 @@
+ src/lib/adminHelpers.ts                            |  179 [32m+++[m
+ src/lib/adminProvisioning.ts                       |  433 [32m+++++[m[31m--[m
+ src/lib/edgeInvokeHelper.ts                        |    4 [32m+[m[31m-[m
+ src/lib/facultyHelpers.ts                          |   73 [32m+[m[31m-[m
+ src/lib/hodHelpers.ts                              |   98 [32m++[m
+ src/lib/security.ts                                |  185 [32m++[m[31m-[m
+ src/lib/staffProvisioning.ts                       |  811 [32m+++++++++[m[31m---[m
+ src/pages/admin/AdminDashboard.tsx                 |   19 [32m+[m[31m-[m
+ src/pages/admin/AdminReports.tsx                   |   63 [32m+[m[31m-[m
+ src/pages/admin/FacultyPage.tsx                    | 1021 [32m+++++++++[m[31m------[m
+ src/pages/admin/UserCreate.tsx                     |  447 [32m+++++[m[31m--[m
+ src/pages/faculty/FacultyAttendancePage.tsx        |   46 [32m+[m[31m-[m
+ src/pages/faculty/FacultyDashboard.tsx             |   10 [32m+[m[31m-[m
+ src/pages/faculty/FacultyDefaultersPage.tsx        |   18 [32m+[m[31m-[m
+ src/pages/hod/HodAllocationsPage.tsx               |  193 [32m+[m[31m--[m
+ src/pages/hod/HodDashboard.tsx                     |   22 [32m+[m[31m-[m
+ src/pages/hod/HodFacultyPage.tsx                   |  881 [32m++++++++[m[31m-----[m
+ src/pages/hod/HodFacultyReportsPage.tsx            |   33 [32m+[m[31m-[m
+ src/pages/timetable/FacultyAdjustmentPage.tsx      |   50 [32m+[m[31m-[m
+ supabase/functions/admin-hod-manager/index.ts      |  300 [32m++++[m[31m-[m
+ supabase/functions/hod-staff-manager/index.ts      |  356 [32m+++++[m[31m-[m
+ ...ff_provisioning_concurrency_and_reliability.sql |  280 [32m++++[m
+ supabase/migrations/033_faculty_multi_branch.sql   | 1339 [32m++++++++++++++++++++[m
+ 23 files changed, 5544 insertions(+), 1317 deletions(-)

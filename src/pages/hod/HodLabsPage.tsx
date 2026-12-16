@@ -1,10 +1,11 @@
 // src/pages/hod/HodLabsPage.tsx
 import React, { useCallback, useEffect, useState } from 'react';
-import { FlaskConical } from 'lucide-react';
+import { FlaskConical, Monitor } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
 import { fetchBranchesSafe } from '../../lib/adminHelpers';
+import { fetchLabComputerCountsByLabIds } from '../../lib/labInventoryHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
@@ -15,11 +16,14 @@ import {
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import ModalDialog from '../../components/ui/ModalDialog';
+import LabSystemsGridPanel from '../../components/lab/LabSystemsGridPanel';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 
 interface Lab {
   id: string;
   name: string;
+  lab_code?: string | null;
   location: string | null;
   department?: string | null;
 }
@@ -41,6 +45,8 @@ const HodLabsPage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<Lab | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pcCountsByLab, setPcCountsByLab] = useState<Record<string, number>>({});
+  const [viewSystemsLab, setViewSystemsLab] = useState<Lab | null>(null);
 
   const loadLabs = useCallback(async () => {
     setLoading(true);
@@ -82,6 +88,8 @@ const HodLabsPage: React.FC = () => {
     } else {
       const scoped = ((labRes.data as any[]) ?? []).filter((r) => matchesHodRecordScope(r, scope, bRes.data));
       setRows(scoped as Lab[]);
+      const pcRes = await fetchLabComputerCountsByLabIds(scoped.map((r: any) => r.id));
+      setPcCountsByLab(pcRes.counts);
     }
     setLoading(false);
   }, []);
@@ -175,8 +183,8 @@ const HodLabsPage: React.FC = () => {
         title="Lab Management"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Manage laboratories for ${formatHodScopeLabel(hodScope)}.`
-            : 'Add, view, edit, and delete department laboratories.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         badge={<span className="badge-amethyst tabular-nums">{rows.length} labs</span>}
         backTo="/hod"
@@ -250,6 +258,7 @@ const HodLabsPage: React.FC = () => {
               <tr>
                 <th scope="col">Lab Name</th>
                 <th scope="col">Location</th>
+                <th scope="col">Registered PCs</th>
                 <th scope="col" className="no-print text-right">Actions</th>
               </tr>
             </thead>
@@ -258,8 +267,19 @@ const HodLabsPage: React.FC = () => {
                 <tr key={l.id}>
                   <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{l.name}</td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{l.location ?? '-'}</td>
+                  <td className="tabular-nums">
+                    <span className="badge-neutral">{pcCountsByLab[l.id] ?? 0} PCs</span>
+                  </td>
                   <td className="no-print whitespace-nowrap text-right">
                     <div className="inline-flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setViewSystemsLab(l)}
+                        className="btn-inline-action text-cyan-700 hover:bg-cyan-50 dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>View Systems</span>
+                      </button>
                       <button type="button" onClick={() => handleEdit(l)} className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]">
                         Edit
                       </button>
@@ -296,6 +316,33 @@ const HodLabsPage: React.FC = () => {
         loading={deleting}
         error={deleteError}
       />
+
+      <ModalDialog
+        open={Boolean(viewSystemsLab)}
+        onClose={() => setViewSystemsLab(null)}
+        title={`Lab Systems · ${viewSystemsLab?.name ?? ''}`}
+        subtitle={
+          hodScope && !hodScope.invalid
+            ? `${formatHodScopeLabel(hodScope)} · Read-only branch inventory view`
+            : undefined
+        }
+        maxWidthClass="max-w-5xl"
+      >
+        {viewSystemsLab && (
+          <LabSystemsGridPanel
+            labId={viewSystemsLab.id}
+            labName={viewSystemsLab.name}
+            labCode={viewSystemsLab.lab_code}
+            labLocation={viewSystemsLab.location}
+            branchLabel={hodScope && !hodScope.invalid ? formatHodScopeLabel(hodScope) : undefined}
+            mode="readonly"
+            compactHeader
+            onCountChange={(targetId, count) =>
+              setPcCountsByLab((prev) => ({ ...prev, [targetId]: count }))
+            }
+          />
+        )}
+      </ModalDialog>
     </div>
   );
 };

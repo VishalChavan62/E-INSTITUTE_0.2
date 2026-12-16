@@ -8,40 +8,112 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.2';
 
-function getCorsHeaders(req?: Request): Record<string, string> {
-  const allowedRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
+function getCorsHeaders(req?: Request): { headers: Record<string, string>; originAllowed: boolean } {
+  const allowedRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? Deno.env.get('SITE_URL') ?? '').trim();
   const origin = (req?.headers.get('Origin') ?? '').trim();
-  let allowOrigin = '*';
   const baseHeaders: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-idempotency-key',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
   };
+
+  if (!origin) {
+    return { headers: baseHeaders, originAllowed: true };
+  }
+
   if (allowedRaw) {
     const allowed = allowedRaw
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    allowOrigin = origin && allowed.includes(origin) ? origin : 'null';
-    baseHeaders['Vary'] = 'Origin';
+    if (allowed.includes(origin)) {
+      return { headers: { ...baseHeaders, 'Access-Control-Allow-Origin': origin }, originAllowed: true };
+    }
+    return { headers: baseHeaders, originAllowed: false };
   }
-  return { ...baseHeaders, 'Access-Control-Allow-Origin': allowOrigin };
+
+  const isTrustedDefaultOrigin =
+    /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (isTrustedDefaultOrigin) {
+    return { headers: { ...baseHeaders, 'Access-Control-Allow-Origin': origin }, originAllowed: true };
+  }
+  return { headers: baseHeaders, originAllowed: false };
 }
 
 const DUMMY_PBKDF2_SALT = '00112233445566778899aabbccddeeff';
-const PBKDF2_ITERATIONS = 60000;
+const PBKDF2_ITERATIONS_BULK = 210000;
+const PBKDF2_ITERATIONS_SINGLE = 600000;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 const STUDENT_CODE_RE = /^[A-Z0-9-]{3,32}$/;
 
 function buildJsonResponse(body: Record<string, unknown>, status = 200, req?: Request): Response {
+  const { headers } = getCorsHeaders(req);
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...getCorsHeaders(req),
+      ...headers,
       'Content-Type': 'application/json',
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
     },
   });
+}
+
+async function revokeUserSessions(supabaseAdmin: any, userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  try {
+    await supabaseAdmin.auth.admin.signOut(userId, 'global');
+  } catch {
+    // Continue to RPC cleanup
+  }
+  try {
+    await supabaseAdmin.rpc('admin_revoke_user_sessions', { p_user_id: userId });
+  } catch {
+    // Non-blocking prior to 036 SQL execution
+  }
+}
+
+async function checkRateLimitsFailClosed(
+  supabaseAdmin: any,
+  buckets: string[]
+): Promise<{ waitSec: number; unavailable: boolean }> {
+  try {
+    const results = await Promise.all(
+      buckets.map((bucket) => supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: bucket }))
+    );
+    let maxWait = 0;
+    for (const r of results) {
+      if (r.error) return { waitSec: 0, unavailable: true };
+      const w = Number(r.data ?? 0);
+      if (w > maxWait) maxWait = w;
+    }
+    return { waitSec: maxWait, unavailable: false };
+  } catch {
+    return { waitSec: 0, unavailable: true };
+  }
+}
+
+async function bumpRateLimitsFailClosed(
+  supabaseAdmin: any,
+  entries: { bucket: string; threshold: number }[]
+): Promise<{ lockedSec: number; unavailable: boolean }> {
+  try {
+    const results = await Promise.all(
+      entries.map((e) =>
+        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: e.bucket, p_threshold: e.threshold })
+      )
+    );
+    let maxLocked = 0;
+    for (const r of results) {
+      if (r.error) return { lockedSec: 0, unavailable: true };
+      const l = Number(r.data ?? 0);
+      if (l > maxLocked) maxLocked = l;
+    }
+    return { lockedSec: maxLocked, unavailable: false };
+  } catch {
+    return { lockedSec: 0, unavailable: true };
+  }
 }
 
 function sanitizeServerError(err: unknown, fallback: string): string {
@@ -63,7 +135,9 @@ function formatPostgrestValue(raw: string): string {
 }
 
 function getClientIp(req: Request): string {
-  const fwd = req.headers.get('x-forwarded-for') || req.headers.get('cf-connecting-ip') || '';
+  const platformIp = req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip');
+  if (platformIp && platformIp.trim()) return platformIp.trim().slice(0, 64);
+  const fwd = req.headers.get('x-forwarded-for') || '';
   return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown';
 }
 
@@ -80,31 +154,42 @@ function isStrongPassword(password: string): string | null {
   return null;
 }
 
+function pickUniformIndex(modulo: number): number {
+  const maxValid = Math.floor(0xffffffff / modulo) * modulo;
+  const buf = new Uint32Array(1);
+  let val = 0;
+  do {
+    crypto.getRandomValues(buf);
+    val = buf[0];
+  } while (val >= maxValid);
+  return val % modulo;
+}
+
 function generateTempPassword(): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';
   const digit = '23456789';
   const sym = '@#$%&*!';
   const all = upper + lower + digit + sym;
-  const rnd = new Uint8Array(16);
-  crypto.getRandomValues(rnd);
 
-  const pick = (pool: string, idx: number) => pool[rnd[idx] % pool.length];
+  const pick = (pool: string) => pool[pickUniformIndex(pool.length)];
   const chars = [
-    pick(upper, 0),
-    pick(upper, 1),
-    pick(lower, 2),
-    pick(lower, 3),
-    pick(digit, 4),
-    pick(digit, 5),
-    pick(sym, 6),
-    pick(sym, 7),
-    pick(all, 8),
-    pick(all, 9),
+    pick(upper),
+    pick(upper),
+    pick(lower),
+    pick(lower),
+    pick(digit),
+    pick(digit),
+    pick(sym),
+    pick(sym),
+    pick(all),
+    pick(all),
+    pick(all),
+    pick(all),
   ];
 
   for (let i = chars.length - 1; i > 0; i--) {
-    const j = rnd[i] % (i + 1);
+    const j = pickUniformIndex(i + 1);
     const tmp = chars[i];
     chars[i] = chars[j];
     chars[j] = tmp;
@@ -137,7 +222,7 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function derivePbkdf2Hash(secret: string, saltHex: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+async function derivePbkdf2Hash(secret: string, saltHex: string, iterations = PBKDF2_ITERATIONS_BULK): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(secret),
@@ -245,6 +330,9 @@ async function verifyRecoverySecret(
   candidateSecret: string,
   storedHash: string
 ): Promise<boolean> {
+  if (!storedHash || storedHash === '__CONSUMED__' || storedHash === 'consumed') {
+    return false;
+  }
   if (storedHash.startsWith('pbkdf2_sha256$')) {
     const parts = storedHash.split('$');
     if (parts.length !== 4) return false;
@@ -265,7 +353,11 @@ Deno.serve(async (req: Request) => {
   const jsonResponse = (body: Record<string, unknown>, status = 200) => buildJsonResponse(body, status, req);
 
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: getCorsHeaders(req) });
+    const cors = getCorsHeaders(req);
+    return new Response(cors.originAllowed ? 'ok' : 'Origin not allowed', {
+      status: cors.originAllowed ? 200 : 403,
+      headers: cors.headers,
+    });
   }
   if (req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed.' }, 405);
@@ -298,7 +390,7 @@ Deno.serve(async (req: Request) => {
   // ============================================================================
   if (action === 'import_students') {
     const caller = await verifyCallerJwtUser(supabaseAdmin, req, anonKey);
-    if (!caller || caller.accountStatus === 'DISABLED' || !['ADMIN', 'HOD'].includes(caller.role)) {
+    if (!caller || ['DISABLED', 'INACTIVE'].includes(caller.accountStatus) || !['ADMIN', 'HOD'].includes(caller.role)) {
       return jsonResponse({ error: 'Forbidden: active HOD or Administrator role is required.' }, 403);
     }
 
@@ -363,13 +455,73 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const results: Record<string, unknown>[] = [];
-    const issuedCredentials: Record<string, unknown>[] = [];
-    let imported = 0;
-    let skipped = 0;
-    let failed = 0;
+    const idempotencyKey = String(
+      req.headers.get('x-idempotency-key') ?? payload.idempotencyKey ?? ''
+    )
+      .trim()
+      .slice(0, 128);
 
-    for (const raw of inputRows) {
+    // Durable idempotency fast-path when migration 039 import_jobs exists
+    let importJobId: string | null = null;
+    if (idempotencyKey) {
+      try {
+        const { data: existingJob, error: jobErr } = await supabaseAdmin
+          .from('import_jobs')
+          .select('id, status, result_payload')
+          .eq('actor_id', caller.id)
+          .eq('idempotency_key', idempotencyKey)
+          .maybeSingle();
+
+        if (!jobErr && existingJob) {
+          if (existingJob.status === 'COMPLETED' && existingJob.result_payload) {
+            return jsonResponse(existingJob.result_payload as Record<string, unknown>);
+          }
+          if (existingJob.status === 'RUNNING') {
+            return jsonResponse(
+              { error: 'An identical student import batch is currently in progress. Please wait.' },
+              409
+            );
+          }
+        }
+
+        if (!jobErr) {
+          const { data: insertedJob } = await supabaseAdmin
+            .from('import_jobs')
+            .insert({
+              idempotency_key: idempotencyKey,
+              actor_id: caller.id,
+              actor_role: caller.role,
+              course_type: courseType,
+              branch_id: hodScope?.branchId ?? null,
+              total_rows: inputRows.length,
+              status: 'RUNNING',
+            })
+            .select('id')
+            .maybeSingle();
+          importJobId = insertedJob?.id ? String(insertedJob.id) : null;
+        }
+      } catch {
+        // Gracefully skip queue tracking prior to migration 039
+      }
+    }
+
+    const slotResults: Array<Record<string, unknown>> = new Array(inputRows.length);
+    const slotCredentials: Array<Record<string, unknown> | null> = new Array(inputRows.length).fill(null);
+    const slotQueueRows: Array<{
+      index: number;
+      rollNo: string;
+      name: string;
+      studentId: string | null;
+      studentCode: string | null;
+      status: 'IMPORTED' | 'SKIPPED' | 'FAILED';
+      reason: string | null;
+    }> = new Array(inputRows.length);
+
+    let nextIndex = 0;
+    const CONCURRENCY = Math.min(5, inputRows.length);
+
+    const processRow = async (idx: number) => {
+      const raw = inputRows[idx] ?? {};
       const rollNo = String(raw.roll_no ?? '').trim().slice(0, 50);
       const name = String(raw.name ?? '').trim().slice(0, 100);
       const branchNameRaw = String(raw.branch_name ?? raw.branch ?? '').trim();
@@ -378,50 +530,34 @@ Deno.serve(async (req: Request) => {
       const personalEmail = raw.email ? String(raw.email).trim().toLowerCase() : null;
 
       if (!rollNo || !name || !branchNameRaw || !className || !semRaw) {
-        failed++;
-        results.push({ roll_no: rollNo, name, status: 'FAILED', reason: 'Missing required fields.' });
-        continue;
+        const reason = 'Missing required fields.';
+        slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       const branchRow = branchByName.get(branchNameRaw.toLowerCase());
       if (!branchRow) {
-        failed++;
-        results.push({
-          roll_no: rollNo,
-          name,
-          branch: branchNameRaw,
-          status: 'FAILED',
-          reason: `Active branch "${branchNameRaw}" does not exist under ${courseType}.`,
-        });
-        continue;
+        const reason = `Active branch "${branchNameRaw}" does not exist under ${courseType}.`;
+        slotResults[idx] = { roll_no: rollNo, name, branch: branchNameRaw, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       if (hodScope && branchRow.id !== hodScope.branchId) {
-        failed++;
-        results.push({
-          roll_no: rollNo,
-          name,
-          branch: branchRow.branch_name,
-          status: 'FAILED',
-          reason: `Unauthorized branch "${branchRow.branch_name}" for HOD restricted to ${hodScope.branchName}.`,
-        });
-        continue;
+        const reason = `Unauthorized branch "${branchRow.branch_name}" for HOD restricted to ${hodScope.branchName}.`;
+        slotResults[idx] = { roll_no: rollNo, name, branch: branchRow.branch_name, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       const semNum = parseSemNumber(semRaw);
       const semRow = semNum ? semByNum.get(semNum) : undefined;
       if (!semNum || !semRow || !semRow.academic_levels.includes(courseType)) {
-        failed++;
-        results.push({
-          roll_no: rollNo,
-          name,
-          branch: branchRow.branch_name,
-          class_name: className,
-          semester: semRaw,
-          status: 'FAILED',
-          reason: `Invalid semester "${semRaw}" for ${courseType}.`,
-        });
-        continue;
+        const reason = `Invalid semester "${semRaw}" for ${courseType}.`;
+        slotResults[idx] = { roll_no: rollNo, name, branch: branchRow.branch_name, class_name: className, semester: semRaw, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       const { data: existingList } = await supabaseAdmin
@@ -433,26 +569,36 @@ Deno.serve(async (req: Request) => {
         .limit(1);
 
       if (Array.isArray(existingList) && existingList.length > 0) {
-        skipped++;
-        results.push({
+        const reason = 'Student already exists in this Course Type, Branch, and Semester.';
+        slotResults[idx] = {
           roll_no: rollNo,
           name,
           branch: branchRow.branch_name,
           class_name: className,
           semester: semRow.semester_code,
           status: 'SKIPPED',
-          reason: 'Student already exists in this Course Type, Branch, and Semester.',
-        });
-        continue;
+          reason,
+        };
+        slotQueueRows[idx] = {
+          index: idx,
+          rollNo,
+          name,
+          studentId: String(existingList[0].id),
+          studentCode: null,
+          status: 'SKIPPED',
+          reason,
+        };
+        return;
       }
 
       const { data: genCodeData, error: codeErr } = await supabaseAdmin.rpc('generate_next_student_code', {
         p_academic_level: courseType,
       });
       if (codeErr || !genCodeData) {
-        failed++;
-        results.push({ roll_no: rollNo, name, status: 'FAILED', reason: 'Failed to generate Student ID.' });
-        continue;
+        const reason = 'Failed to generate Student ID.';
+        slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       const studentCode = String(genCodeData).trim().toUpperCase();
@@ -461,12 +607,13 @@ Deno.serve(async (req: Request) => {
       const saltBytes = new Uint8Array(16);
       crypto.getRandomValues(saltBytes);
       const saltHex = toHex(saltBytes);
-      const recoveryHash = await derivePbkdf2Hash(tempPassword, saltHex, PBKDF2_ITERATIONS);
+      const recoveryHash = await derivePbkdf2Hash(tempPassword, saltHex, PBKDF2_ITERATIONS_BULK);
 
       const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.createUser({
         email: authEmail,
         password: tempPassword,
         email_confirm: true,
+        app_metadata: { trusted_role: 'STUDENT' },
         user_metadata: {
           role: 'STUDENT',
           name,
@@ -476,14 +623,10 @@ Deno.serve(async (req: Request) => {
       });
 
       if (authErr || !authData?.user) {
-        failed++;
-        results.push({
-          roll_no: rollNo,
-          name,
-          status: 'FAILED',
-          reason: authErr?.message || 'Unable to provision auth login.',
-        });
-        continue;
+        const reason = authErr?.message || 'Unable to provision auth login.';
+        slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
       }
 
       const uid = authData.user.id;
@@ -531,14 +674,13 @@ Deno.serve(async (req: Request) => {
           user_id: uid,
           recovery_salt: saltHex,
           recovery_hash: recoveryHash,
-          recovery_algo: 'pbkdf2_sha256_60k',
+          recovery_algo: 'pbkdf2_sha256_210k',
           recovery_version: 1,
           issued_by: caller.id,
         });
         if (recErr) throw recErr;
 
-        imported++;
-        issuedCredentials.push({
+        slotCredentials[idx] = {
           student_id: stuData.id,
           student_code: studentCode,
           roll_no: rollNo,
@@ -550,8 +692,8 @@ Deno.serve(async (req: Request) => {
           year: semRow.academic_year,
           semester: semRow.semester_code,
           temporary_password: tempPassword,
-        });
-        results.push({
+        };
+        slotResults[idx] = {
           roll_no: rollNo,
           name,
           student_code: studentCode,
@@ -559,20 +701,46 @@ Deno.serve(async (req: Request) => {
           class_name: className,
           semester: semRow.semester_code,
           status: 'IMPORTED',
-        });
+        };
+        slotQueueRows[idx] = {
+          index: idx,
+          rollNo,
+          name,
+          studentId: String(stuData.id),
+          studentCode,
+          status: 'IMPORTED',
+          reason: null,
+        };
       } catch (dbErr) {
         await supabaseAdmin.auth.admin.deleteUser(uid).catch(() => {});
-        failed++;
-        results.push({
-          roll_no: rollNo,
-          name,
-          status: 'FAILED',
-          reason: sanitizeServerError(dbErr, 'Database save failed.'),
-        });
+        const reason = sanitizeServerError(dbErr, 'Database save failed.');
+        slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
       }
+    };
+
+    const workers = Array.from({ length: CONCURRENCY }, async () => {
+      while (true) {
+        const myIdx = nextIndex++;
+        if (myIdx >= inputRows.length) break;
+        await processRow(myIdx);
+      }
+    });
+    await Promise.all(workers);
+
+    const results = slotResults.filter(Boolean);
+    const issuedCredentials = slotCredentials.filter(Boolean) as Record<string, unknown>[];
+    let imported = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const r of slotQueueRows) {
+      if (!r) continue;
+      if (r.status === 'IMPORTED') imported++;
+      else if (r.status === 'SKIPPED') skipped++;
+      else failed++;
     }
 
-    return jsonResponse({
+    const responsePayload = {
       summary: {
         total: inputRows.length,
         imported,
@@ -581,7 +749,43 @@ Deno.serve(async (req: Request) => {
       },
       issuedCredentials,
       results,
-    });
+      jobId: importJobId,
+    };
+
+    if (importJobId) {
+      try {
+        await supabaseAdmin.from('import_job_rows').upsert(
+          slotQueueRows
+            .filter(Boolean)
+            .map((r) => ({
+              job_id: importJobId,
+              row_index: r.index,
+              roll_no: r.rollNo,
+              student_name: r.name,
+              student_id: r.studentId,
+              student_code: r.studentCode,
+              status: r.status,
+              reason: r.reason,
+            })),
+          { onConflict: 'job_id,row_index' }
+        );
+        await supabaseAdmin
+          .from('import_jobs')
+          .update({
+            imported_count: imported,
+            skipped_count: skipped,
+            failed_count: failed,
+            status: 'COMPLETED',
+            result_payload: responsePayload,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', importJobId);
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return jsonResponse(responsePayload);
   }
 
   // ============================================================================
@@ -589,7 +793,7 @@ Deno.serve(async (req: Request) => {
   // ============================================================================
   if (action === 'reissue_credential') {
     const caller = await verifyCallerJwtUser(supabaseAdmin, req, anonKey);
-    if (!caller || caller.accountStatus === 'DISABLED' || !['ADMIN', 'HOD'].includes(caller.role)) {
+    if (!caller || ['DISABLED', 'INACTIVE'].includes(caller.accountStatus) || !['ADMIN', 'HOD'].includes(caller.role)) {
       return jsonResponse({ error: 'Forbidden: active HOD or Administrator role is required.' }, 403);
     }
 
@@ -640,7 +844,7 @@ Deno.serve(async (req: Request) => {
     const saltBytes = new Uint8Array(16);
     crypto.getRandomValues(saltBytes);
     const saltHex = toHex(saltBytes);
-    const recoveryHash = await derivePbkdf2Hash(tempPassword, saltHex, PBKDF2_ITERATIONS);
+    const recoveryHash = await derivePbkdf2Hash(tempPassword, saltHex, PBKDF2_ITERATIONS_SINGLE);
     const nextVersion = Number(stu.recovery_version ?? 0) + 1;
 
     let userId = stu.user_id as string | null;
@@ -649,6 +853,7 @@ Deno.serve(async (req: Request) => {
         email: authEmail,
         password: tempPassword,
         email_confirm: true,
+        app_metadata: { trusted_role: 'STUDENT' },
         user_metadata: {
           role: 'STUDENT',
           name: stu.name,
@@ -712,7 +917,7 @@ Deno.serve(async (req: Request) => {
         user_id: userId,
         recovery_salt: saltHex,
         recovery_hash: recoveryHash,
-        recovery_algo: 'pbkdf2_sha256_60k',
+        recovery_algo: 'pbkdf2_sha256_600k',
         recovery_version: nextVersion,
         issued_at: nowIso,
         issued_by: caller.id,
@@ -725,6 +930,8 @@ Deno.serve(async (req: Request) => {
     if (recErr) {
       return jsonResponse({ error: 'Unable to persist recovery credential hash.' }, 500);
     }
+
+    await revokeUserSessions(supabaseAdmin, userId);
 
     return jsonResponse({
       student_id: stu.id,
@@ -752,13 +959,12 @@ Deno.serve(async (req: Request) => {
 
     const idBucket = `login:${studentId}`;
     const ipBucket = `login_ip:${clientIp}`;
-    const [{ data: lockId }, { data: lockIp }] = await Promise.all([
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: idBucket }),
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: ipBucket }),
-    ]);
-    const waitSec = Math.max(Number(lockId ?? 0), Number(lockIp ?? 0));
-    if (waitSec > 0) {
-      return jsonResponse({ error: `Too many failed attempts. Try again in ${waitSec} seconds.`, lockedSeconds: waitSec }, 429);
+    const rlPre = await checkRateLimitsFailClosed(supabaseAdmin, [idBucket, ipBucket]);
+    if (rlPre.unavailable) {
+      return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+    }
+    if (rlPre.waitSec > 0) {
+      return jsonResponse({ error: `Too many failed attempts. Try again in ${rlPre.waitSec} seconds.`, lockedSeconds: rlPre.waitSec }, 429);
     }
 
     const { data: stu } = await supabaseAdmin
@@ -769,14 +975,16 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (!stu?.user_id || !stu.auth_email || String(stu.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-      await derivePbkdf2Hash(password, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS);
-      const [{ data: b1 }, { data: b2 }] = await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      await derivePbkdf2Hash(password, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
-      const locked = Math.max(Number(b1 ?? 0), Number(b2 ?? 0));
-      if (locked > 0) {
-        return jsonResponse({ error: `Too many failed attempts. Try again in ${locked} seconds.`, lockedSeconds: locked }, 429);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many failed attempts. Try again in ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
       }
       return jsonResponse({ error: 'Invalid Student ID or password.' }, 401);
     }
@@ -792,7 +1000,7 @@ Deno.serve(async (req: Request) => {
       String(prof.role ?? '').trim().toUpperCase() !== 'STUDENT' ||
       String(prof.account_status ?? 'ACTIVE').trim().toUpperCase() !== 'ACTIVE'
     ) {
-      await derivePbkdf2Hash(password, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS);
+      await derivePbkdf2Hash(password, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
       return jsonResponse({ error: 'Invalid Student ID or password.' }, 401);
     }
 
@@ -806,13 +1014,15 @@ Deno.serve(async (req: Request) => {
     });
 
     if (signInErr || !signInData?.session) {
-      const [{ data: b1 }, { data: b2 }] = await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
-      const locked = Math.max(Number(b1 ?? 0), Number(b2 ?? 0));
-      if (locked > 0) {
-        return jsonResponse({ error: `Too many failed attempts. Try again in ${locked} seconds.`, lockedSeconds: locked }, 429);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many failed attempts. Try again in ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
       }
       return jsonResponse({ error: 'Invalid Student ID or password.' }, 401);
     }
@@ -841,13 +1051,12 @@ Deno.serve(async (req: Request) => {
 
     const idBucket = `recovery:${studentId}`;
     const ipBucket = `recovery_ip:${clientIp}`;
-    const [{ data: lockId }, { data: lockIp }] = await Promise.all([
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: idBucket }),
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: ipBucket }),
-    ]);
-    const waitSec = Math.max(Number(lockId ?? 0), Number(lockIp ?? 0));
-    if (waitSec > 0) {
-      return jsonResponse({ error: `Too many recovery attempts. Try again in ${waitSec} seconds.`, lockedSeconds: waitSec }, 429);
+    const rlPre = await checkRateLimitsFailClosed(supabaseAdmin, [idBucket, ipBucket]);
+    if (rlPre.unavailable) {
+      return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+    }
+    if (rlPre.waitSec > 0) {
+      return jsonResponse({ error: `Too many recovery attempts. Try again in ${rlPre.waitSec} seconds.`, lockedSeconds: rlPre.waitSec }, 429);
     }
 
     const caller = await verifyCallerJwtUser(supabaseAdmin, req, anonKey);
@@ -863,10 +1072,10 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!stu?.id || !stu.user_id || String(stu.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-      await derivePbkdf2Hash(recoveryPassword, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS);
-      await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      await derivePbkdf2Hash(recoveryPassword, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
+      await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
       return jsonResponse({ error: 'Invalid Student ID or recovery credential.' }, 401);
     }
@@ -876,28 +1085,38 @@ Deno.serve(async (req: Request) => {
       supabaseAdmin.from('student_auth_recovery').select('recovery_hash').eq('student_id', stu.id).maybeSingle(),
     ]);
 
-    if (!prof || String(prof.account_status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE' || !rec?.recovery_hash) {
-      await derivePbkdf2Hash(recoveryPassword, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS);
-      const [{ data: b1 }, { data: b2 }] = await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+    if (
+      !prof ||
+      String(prof.account_status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE' ||
+      !rec?.recovery_hash ||
+      rec.recovery_hash === '__CONSUMED__' ||
+      rec.recovery_hash === 'consumed'
+    ) {
+      await derivePbkdf2Hash(recoveryPassword, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
-      const locked = Math.max(Number(b1 ?? 0), Number(b2 ?? 0));
-      if (locked > 0) {
-        return jsonResponse({ error: `Too many recovery attempts. Locked for ${locked} seconds.`, lockedSeconds: locked }, 429);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many recovery attempts. Locked for ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
       }
       return jsonResponse({ error: 'Invalid Student ID or recovery credential.' }, 401);
     }
 
     const verified = await verifyRecoverySecret(supabaseAdmin, recoveryPassword, rec.recovery_hash);
     if (!verified) {
-      const [{ data: b1 }, { data: b2 }] = await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
-      const locked = Math.max(Number(b1 ?? 0), Number(b2 ?? 0));
-      if (locked > 0) {
-        return jsonResponse({ error: `Too many recovery attempts. Locked for ${locked} seconds.`, lockedSeconds: locked }, 429);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many recovery attempts. Locked for ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
       }
       return jsonResponse({ error: 'Invalid Student ID or recovery credential.' }, 401);
     }
@@ -935,13 +1154,12 @@ Deno.serve(async (req: Request) => {
 
     const idBucket = `recovery_complete:${studentId}`;
     const ipBucket = `recovery_complete_ip:${clientIp}`;
-    const [{ data: lockId }, { data: lockIp }] = await Promise.all([
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: idBucket }),
-      supabaseAdmin.rpc('student_auth_rl_check', { p_bucket: ipBucket }),
-    ]);
-    const waitSec = Math.max(Number(lockId ?? 0), Number(lockIp ?? 0));
-    if (waitSec > 0) {
-      return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${waitSec} seconds.`, lockedSeconds: waitSec }, 429);
+    const rlPre = await checkRateLimitsFailClosed(supabaseAdmin, [idBucket, ipBucket]);
+    if (rlPre.unavailable) {
+      return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+    }
+    if (rlPre.waitSec > 0) {
+      return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${rlPre.waitSec} seconds.`, lockedSeconds: rlPre.waitSec }, 429);
     }
 
     const pwIssue = isStrongPassword(newPassword);
@@ -958,9 +1176,9 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (!stu?.id || !stu.user_id || !stu.auth_email) {
-      await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
       return jsonResponse({ error: 'Recovery session expired or invalid.' }, 401);
     }
@@ -976,15 +1194,18 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     const providedTokenHash = await sha256Hex(recoveryToken);
+    const nowIso = new Date().toISOString();
     const notExpired = Boolean(rec?.reset_token_expires_at && new Date(rec.reset_token_expires_at).getTime() > Date.now());
     if (!rec?.reset_token_hash || !notExpired || !constantTimeEqual(providedTokenHash, rec.reset_token_hash)) {
-      const [{ data: b1 }, { data: b2 }] = await Promise.all([
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: idBucket, p_threshold: 5 }),
-        supabaseAdmin.rpc('student_auth_rl_bump', { p_bucket: ipBucket, p_threshold: 15 }),
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
       ]);
-      const locked = Math.max(Number(b1 ?? 0), Number(b2 ?? 0));
-      if (locked > 0) {
-        return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${locked} seconds.`, lockedSeconds: locked }, 429);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
       }
       return jsonResponse({ error: 'Recovery verification expired or invalid. Verify your temporary password again.' }, 401);
     }
@@ -995,6 +1216,25 @@ Deno.serve(async (req: Request) => {
         { error: 'Please choose a new personal password different from your temporary recovery password.' },
         400
       );
+    }
+
+    const { data: claimedToken, error: claimErr } = await supabaseAdmin
+      .from('student_auth_recovery')
+      .update({
+        reset_token_hash: null,
+        reset_token_expires_at: null,
+        recovery_salt: '__CONSUMED__',
+        recovery_hash: '__CONSUMED__',
+        recovery_algo: 'consumed',
+        updated_at: nowIso,
+      })
+      .eq('student_id', stu.id)
+      .eq('reset_token_hash', providedTokenHash)
+      .gt('reset_token_expires_at', nowIso)
+      .select('student_id');
+
+    if (claimErr || !claimedToken || claimedToken.length === 0) {
+      return jsonResponse({ error: 'Recovery session already used or expired. Verify again or contact your HOD.' }, 401);
     }
 
     const { error: updAuthErr } = await supabaseAdmin.auth.admin.updateUserById(stu.user_id, {
@@ -1015,15 +1255,7 @@ Deno.serve(async (req: Request) => {
       .update({ must_change_password: false })
       .eq('id', stu.user_id);
 
-    // Keep recovery_hash intact so original temporary password continues working until HOD reissues
-    await supabaseAdmin
-      .from('student_auth_recovery')
-      .update({
-        reset_token_hash: null,
-        reset_token_expires_at: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('student_id', stu.id);
+    await revokeUserSessions(supabaseAdmin, stu.user_id);
 
     const authClient = createClient(supabaseUrl, anonKey || serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
@@ -1033,6 +1265,7 @@ Deno.serve(async (req: Request) => {
       password: newPassword,
     });
 
+    await supabaseAdmin.rpc('student_auth_rl_clear', { p_bucket: idBucket });
     return jsonResponse({
       ok: true,
       session: signInData?.session

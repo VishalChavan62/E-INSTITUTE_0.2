@@ -27,6 +27,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
 import { matchesSemesterFilter, matchesYearFilter } from '../../lib/semesterHelpers';
 import PageHeader from '../../components/ui/PageHeader';
+import MfaEnrollmentPanel from '../../components/common/MfaEnrollmentPanel';
 import { NeonDonutCard, NeonVerticalBarChart } from '../../components/ui/NeonCharts';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import {
@@ -51,10 +52,40 @@ import {
   getCurrentHHMM,
   getLocalTodayIso,
   inferAcademicLevel,
+  isMissingRpcError,
   isSameCourseBranch,
   normKey,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
+
+interface AdminDashboardSummaryPayload {
+  metrics?: {
+    totalBranches?: number;
+    diplomaBranchesCount?: number;
+    degreeBranchesCount?: number;
+    totalStudents?: number;
+    diplomaStudents?: number;
+    degreeStudents?: number;
+    unassignedLevelStudents?: number;
+    totalFaculty?: number;
+    totalHods?: number;
+    activeHods?: number;
+    disabledHods?: number;
+    todayTotalLectures?: number;
+    todayTheoryCount?: number;
+    todayTheoryLogged?: number;
+    todayPracticalCount?: number;
+    ongoingSessions?: number;
+    upcomingSessions?: number;
+    unassignedBranchesCount?: number;
+  };
+  branch_counts?: Array<{
+    branch_id: string;
+    fac_count: number;
+    stu_count: number;
+    today_sessions: number;
+  }>;
+}
 
 const AdminDashboard: React.FC = () => {
   const { role } = React.useContext(AuthContext);
@@ -73,6 +104,7 @@ const AdminDashboard: React.FC = () => {
   const [theorySessions, setTheorySessions] = useState<AdminTheorySessionRow[]>([]);
   const [practicals, setPracticals] = useState<AdminPracticalRow[]>([]);
   const [timetables, setTimetables] = useState<AdminTimetableRow[]>([]);
+  const [serverSummary, setServerSummary] = useState<AdminDashboardSummaryPayload | null>(null);
 
   const [levelFilter, setLevelFilter] = useState<'ALL' | 'DIPLOMA' | 'DEGREE'>('ALL');
 
@@ -91,20 +123,67 @@ const AdminDashboard: React.FC = () => {
     const [
       instName,
       branchRes,
+      hodRes,
+      summaryRpcRes,
+    ] = await Promise.all([
+      fetchInstituteName(),
+      fetchBranchesSafe(),
+      fetchHodsSafe(),
+      supabase.rpc('get_admin_dashboard_summary', {
+        p_today: todayIso,
+        p_weekday: todayWeekday,
+        p_now_hhmm: nowHHMM,
+      }),
+    ]);
+
+    setInstituteName(instName);
+    setMigrationPending(branchRes.migrationPending);
+    setBranches(branchRes.data);
+    setHods(hodRes.data);
+
+    if (
+      !summaryRpcRes.error &&
+      summaryRpcRes.data &&
+      typeof summaryRpcRes.data === 'object'
+    ) {
+      setServerSummary(summaryRpcRes.data as AdminDashboardSummaryPayload);
+      setStudents([]);
+      setFaculty([]);
+      setFacultyBranchRows([]);
+      setTheorySessions([]);
+      setPracticals([]);
+      setTimetables([]);
+
+      const firstErr = branchRes.error || hodRes.error;
+      if (firstErr) setError(firstErr);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    setServerSummary(null);
+    const useLegacy =
+      !summaryRpcRes.error ||
+      isMissingRpcError(summaryRpcRes.error, 'get_admin_dashboard_summary') ||
+      Boolean(summaryRpcRes.error);
+
+    if (!useLegacy) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    const [
       stuRes,
       facRes,
       facBranchesRes,
-      hodRes,
       sessRes,
       pracRes,
       ttRes,
     ] = await Promise.all([
-      fetchInstituteName(),
-      fetchBranchesSafe(),
       fetchStudentsSafe(),
       fetchFacultySafe(),
       fetchFacultyBranchesSafe(),
-      fetchHodsSafe(),
       fetchAllPages<AdminTheorySessionRow>((from, to) =>
         supabase
           .from('theory_attendance_sessions')
@@ -131,9 +210,6 @@ const AdminDashboard: React.FC = () => {
       ),
     ]);
 
-    setInstituteName(instName);
-    setMigrationPending(branchRes.migrationPending);
-
     const firstErr =
       branchRes.error ||
       stuRes.error ||
@@ -145,18 +221,16 @@ const AdminDashboard: React.FC = () => {
 
     if (firstErr) setError(firstErr);
 
-    setBranches(branchRes.data);
     setStudents(stuRes.data);
     setFaculty(facRes.data);
     setFacultyBranchRows(facBranchesRes.data);
-    setHods(hodRes.data);
     setTheorySessions(sessRes.error ? [] : sessRes.data);
     setPracticals(pracRes.error ? [] : pracRes.data);
     setTimetables(ttRes.error ? [] : ttRes.data);
 
     setLoading(false);
     setRefreshing(false);
-  }, []);
+  }, [todayIso, todayWeekday, nowHHMM]);
 
   useEffect(() => {
     if (role === 'ADMIN') loadDashboard(false);
@@ -167,6 +241,35 @@ const AdminDashboard: React.FC = () => {
     const activeBranches = branches.filter((b) => b.status === 'ACTIVE');
     const diplomaBranches = branches.filter((b) => b.academic_level === 'DIPLOMA');
     const degreeBranches = branches.filter((b) => b.academic_level === 'DEGREE');
+    const activeHodsList = hods.filter((h) => (h.account_status ?? 'ACTIVE') === 'ACTIVE');
+    const disabledHodsList = hods.filter((h) => h.account_status === 'DISABLED');
+    const unassignedBranches = activeBranches.filter(
+      (b) => !activeHodsList.some((h) => h.branch_id === b.id || (!h.branch_id && normKey(h.department) === normKey(b.branch_name) && (h.academic_level === b.academic_level || !h.academic_level)))
+    );
+
+    if (serverSummary?.metrics) {
+      const m = serverSummary.metrics;
+      return {
+        totalBranches: branches.length || Number(m.totalBranches ?? 0),
+        activeBranchesCount: activeBranches.length,
+        diplomaBranchesCount: branches.length ? diplomaBranches.length : Number(m.diplomaBranchesCount ?? 0),
+        degreeBranchesCount: branches.length ? degreeBranches.length : Number(m.degreeBranchesCount ?? 0),
+        diplomaStudents: Number(m.diplomaStudents ?? 0),
+        degreeStudents: Number(m.degreeStudents ?? 0),
+        unassignedLevelStudents: Number(m.unassignedLevelStudents ?? 0),
+        totalStudents: Number(m.totalStudents ?? 0),
+        totalFaculty: Number(m.totalFaculty ?? 0),
+        totalHods: hods.length || Number(m.totalHods ?? 0),
+        activeHods: hods.length ? activeHodsList.length : Number(m.activeHods ?? 0),
+        disabledHods: hods.length ? disabledHodsList.length : Number(m.disabledHods ?? 0),
+        todayTotalLectures: Number(m.todayTotalLectures ?? 0),
+        todayTheoryCount: Number(m.todayTheoryCount ?? 0),
+        todayTheoryLogged: Number(m.todayTheoryLogged ?? 0),
+        todayPracticalCount: Number(m.todayPracticalCount ?? 0),
+        upcomingSessions: Number(m.upcomingSessions ?? 0),
+        unassignedBranchesCount: branches.length ? unassignedBranches.length : Number(m.unassignedBranchesCount ?? 0),
+      };
+    }
 
     let diplomaStudents = 0;
     let degreeStudents = 0;
@@ -181,9 +284,6 @@ const AdminDashboard: React.FC = () => {
       else if (lvl === 'DEGREE') degreeStudents += 1;
       else unassignedLevelStudents += 1;
     });
-
-    const activeHodsList = hods.filter((h) => (h.account_status ?? 'ACTIVE') === 'ACTIVE');
-    const disabledHodsList = hods.filter((h) => h.account_status === 'DISABLED');
 
     // Today's Theory Sessions (logged in theory_attendance_sessions)
     const todayTheory = theorySessions.filter((s) => s.lecture_date === todayIso);
@@ -226,10 +326,6 @@ const AdminDashboard: React.FC = () => {
     const futurePracticals = practicals.filter((p) => p.practical_date > todayIso);
     const upcomingCount = upcomingTodaySlots.length + futureTheory.length + futurePracticals.length;
 
-    const unassignedBranches = activeBranches.filter(
-      (b) => !activeHodsList.some((h) => h.branch_id === b.id || (!h.branch_id && normKey(h.department) === normKey(b.branch_name) && (h.academic_level === b.academic_level || !h.academic_level)))
-    );
-
     return {
       totalBranches: branches.length,
       activeBranchesCount: activeBranches.length,
@@ -250,45 +346,64 @@ const AdminDashboard: React.FC = () => {
       upcomingSessions: upcomingCount,
       unassignedBranchesCount: unassignedBranches.length,
     };
-  }, [branches, students, faculty, hods, theorySessions, practicals, timetables, todayIso, todayWeekday, nowHHMM]);
+  }, [serverSummary, branches, students, faculty, hods, theorySessions, practicals, timetables, todayIso, todayWeekday, nowHHMM]);
 
   // Single-pass O(F + S + T + P) Branch Comparison Matrix across Diploma & Degree
   const branchComparison = useMemo(() => {
-    const assignmentsMap = buildFacultyBranchAssignmentsMap(faculty, facultyBranchRows, branches);
-    const facCounts = new Map<string, number>();
-    faculty.forEach((f) => {
-      const assigned = assignmentsMap.get(f.id) ?? [];
-      assigned.forEach((matched) => {
-        facCounts.set(matched.id, (facCounts.get(matched.id) ?? 0) + 1);
+    const serverBranchMap = new Map<
+      string,
+      { fac_count: number; stu_count: number; today_sessions: number }
+    >();
+    if (serverSummary?.branch_counts) {
+      serverSummary.branch_counts.forEach((bc) => {
+        if (bc.branch_id) serverBranchMap.set(bc.branch_id, bc);
       });
-    });
+    }
 
+    const facCounts = new Map<string, number>();
     const stuCounts = new Map<string, number>();
-    students.forEach((s) => {
-      const matched = resolveRecordBranch(
-        { branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch },
-        branches
-      );
-      if (matched) stuCounts.set(matched.id, (stuCounts.get(matched.id) ?? 0) + 1);
-    });
-
     const todayCounts = new Map<string, number>();
-    theorySessions.forEach((s) => {
-      if (s.lecture_date !== todayIso) return;
-      const matched = resolveRecordBranch(
-        { branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch },
-        branches
-      );
-      if (matched) todayCounts.set(matched.id, (todayCounts.get(matched.id) ?? 0) + 1);
-    });
-    practicals.forEach((p) => {
-      if (p.practical_date !== todayIso) return;
-      const matched = resolveRecordBranch(
-        { branch_id: p.branch_id, academic_level: p.academic_level, branchName: p.branch },
-        branches
-      );
-      if (matched) todayCounts.set(matched.id, (todayCounts.get(matched.id) ?? 0) + 1);
-    });
+
+    if (serverSummary?.branch_counts) {
+      serverBranchMap.forEach((bc, bId) => {
+        facCounts.set(bId, Number(bc.fac_count ?? 0));
+        stuCounts.set(bId, Number(bc.stu_count ?? 0));
+        todayCounts.set(bId, Number(bc.today_sessions ?? 0));
+      });
+    } else {
+      const assignmentsMap = buildFacultyBranchAssignmentsMap(faculty, facultyBranchRows, branches);
+      faculty.forEach((f) => {
+        const assigned = assignmentsMap.get(f.id) ?? [];
+        assigned.forEach((matched) => {
+          facCounts.set(matched.id, (facCounts.get(matched.id) ?? 0) + 1);
+        });
+      });
+
+      students.forEach((s) => {
+        const matched = resolveRecordBranch(
+          { branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch },
+          branches
+        );
+        if (matched) stuCounts.set(matched.id, (stuCounts.get(matched.id) ?? 0) + 1);
+      });
+
+      theorySessions.forEach((s) => {
+        if (s.lecture_date !== todayIso) return;
+        const matched = resolveRecordBranch(
+          { branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch },
+          branches
+        );
+        if (matched) todayCounts.set(matched.id, (todayCounts.get(matched.id) ?? 0) + 1);
+      });
+      practicals.forEach((p) => {
+        if (p.practical_date !== todayIso) return;
+        const matched = resolveRecordBranch(
+          { branch_id: p.branch_id, academic_level: p.academic_level, branchName: p.branch },
+          branches
+        );
+        if (matched) todayCounts.set(matched.id, (todayCounts.get(matched.id) ?? 0) + 1);
+      });
+    }
 
     return branches
       .filter((b) => levelFilter === 'ALL' || b.academic_level === levelFilter)
@@ -310,7 +425,7 @@ const AdminDashboard: React.FC = () => {
           todayBranchSessions: todayCounts.get(branch.id) ?? 0,
         };
       });
-  }, [branches, levelFilter, faculty, facultyBranchRows, students, hods, theorySessions, practicals, todayIso]);
+  }, [serverSummary, branches, levelFilter, faculty, facultyBranchRows, students, hods, theorySessions, practicals, todayIso]);
 
   if (role !== 'ADMIN') {
     return <p role="alert" className="alert-error">Access denied. Admins only.</p>;
@@ -319,13 +434,12 @@ const AdminDashboard: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Institute Administration Control Center"
-        subtitle="Real-time institute-wide oversight across Diploma & Degree branches, HOD leadership, faculty, students, and daily academic sessions."
+        title="Admin Dashboard"
         badge={
           <>
             <span className="badge-amethyst max-w-full">
               <Building2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{instituteName} · Central Administration</span>
+              <span className="truncate">{instituteName}</span>
             </span>
             <span className="badge-neutral">
               {todayWeekday}, {formatDateShort(todayIso)}
@@ -353,7 +467,7 @@ const AdminDashboard: React.FC = () => {
 
       {migrationPending && (
         <div role="alert" className="alert-warn text-xs sm:text-sm">
-          <strong>Branch Master Setup Incomplete:</strong> Persistent branch master records and Diploma/Degree analytics tables are not initialized yet. Contact your system administrator.
+          <strong>Branch Setup Incomplete:</strong> Branch directory records are not initialized yet. Contact your administrator.
         </div>
       )}
 
@@ -434,10 +548,8 @@ const AdminDashboard: React.FC = () => {
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Total Students</div>
                 <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">{metrics.totalStudents}</span>
-                  {metrics.unassignedLevelStudents > 0 ? (
-                    <span className="badge-amber">{metrics.unassignedLevelStudents} untagged</span>
-                  ) : (
-                    <span className="badge-green">Verified</span>
+                  {metrics.unassignedLevelStudents > 0 && (
+                    <span className="badge-amber">{metrics.unassignedLevelStudents} unassigned</span>
                   )}
                 </div>
               </div>
@@ -641,12 +753,7 @@ const AdminDashboard: React.FC = () => {
 
           <section className="card-fintech space-y-4" aria-label="Branch enrollment and faculty bar chart">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-              <div>
-                <h2 className="section-title">Branch-Wise Student &amp; Faculty Load</h2>
-                <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                  Comparing real enrolled students across active Diploma and Degree branches (filtered by {levelFilter})
-                </p>
-              </div>
+              <h2 className="section-title">Branch Student &amp; Faculty Load</h2>
               <span className="badge-cyan">Top {Math.min(10, branchComparison.length)} Branches</span>
             </div>
             <NeonVerticalBarChart
@@ -671,12 +778,7 @@ const AdminDashboard: React.FC = () => {
           {/* Left 8 Cols: Branch Comparison Matrix */}
           <section className="xl:col-span-8 card-fintech space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4 dark:border-[#3B82F6]/20">
-              <div>
-                <h2 className="section-title">Diploma &amp; Degree Branch Matrix</h2>
-                <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                  Live faculty count, student enrollment, assigned HOD, and today&apos;s session load per branch
-                </p>
-              </div>
+              <h2 className="section-title">Diploma &amp; Degree Branches</h2>
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter branches by academic level">
                 {(['ALL', 'DIPLOMA', 'DEGREE'] as const).map((lvl) => (
                   <button
@@ -788,7 +890,7 @@ const AdminDashboard: React.FC = () => {
           {/* Right 4 Cols: Governance Alerts & Direct Navigation */}
           <div className="xl:col-span-4 space-y-6">
             <section className="card-fintech space-y-3">
-              <h2 className="section-title">Institute Governance Status</h2>
+              <h2 className="section-title">Institute Status</h2>
               {metrics.unassignedBranchesCount === 0 && metrics.disabledHods === 0 && metrics.unassignedLevelStudents === 0 ? (
                 <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-emerald-200">
                   <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -816,7 +918,7 @@ const AdminDashboard: React.FC = () => {
                       <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                       <div>
                         <div className="font-bold">{metrics.disabledHods} Disabled HOD Account(s)</div>
-                        <div>Historical records preserved; portal access restricted via RLS.</div>
+                        <div>Historical records preserved; portal access restricted.</div>
                       </div>
                     </Link>
                   )}
@@ -827,14 +929,16 @@ const AdminDashboard: React.FC = () => {
                     >
                       <Layers className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                       <div>
-                        <div className="font-bold">{metrics.unassignedLevelStudents} Legacy Student Record(s) Without Diploma/Degree Level</div>
-                        <div>Inspect Student Overview to review shared-name branch assignments.</div>
+                        <div className="font-bold">{metrics.unassignedLevelStudents} Unassigned Student Record(s)</div>
+                        <div>Review course level assignments in Student Overview.</div>
                       </div>
                     </Link>
                   )}
                 </div>
               )}
             </section>
+
+            <MfaEnrollmentPanel />
 
             <section className="card-fintech space-y-3">
               <h2 className="section-title">Administration Modules</h2>

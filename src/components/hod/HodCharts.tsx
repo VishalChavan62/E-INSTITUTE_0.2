@@ -46,10 +46,7 @@ export const AttendanceTrendChart: React.FC<{
       <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#CBD8F0] bg-[#F2F6FC] py-10 px-4 text-center dark:border-[#3B82F6]/25 dark:bg-[#080D24]">
         <TrendingUp className="h-7 w-7 text-[#2563EB] dark:text-[#00E5FF] mb-2" strokeWidth={1.75} />
         <p className="text-sm font-semibold text-[#0B132B] dark:text-[#F4F7FF]">
-          No lecture attendance records for this view
-        </p>
-        <p className="mt-1 max-w-sm text-xs text-[#3E4C6E] dark:text-[#B8C7E8]">
-          Attendance trends populate automatically once faculty submit theory attendance sessions.
+          No lecture attendance records
         </p>
       </div>
     );
@@ -286,9 +283,6 @@ export const SubjectPerformanceList: React.FC<{
         <BarChart3 className="h-6 w-6 text-[#2563EB] dark:text-[#00E5FF] mb-2" strokeWidth={1.75} />
         <p className="text-sm font-semibold text-[#0B132B] dark:text-[#F4F7FF]">
           No subject statistics available
-        </p>
-        <p className="mt-1 text-xs text-[#3E4C6E] dark:text-[#B8C7E8]">
-          Allocate subjects and conduct lectures or practicals to track per-subject metrics.
         </p>
       </div>
     );

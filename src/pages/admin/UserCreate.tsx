@@ -412,7 +412,6 @@ const UserCreate: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Create User"
-        subtitle="Provision a new institutional login with enforced password policy."
         backTo="/admin/users"
         backLabel="Back to Users"
       />
@@ -673,23 +672,11 @@ const UserCreate: React.FC = () => {
           <span>Require password change on first login</span>
         </label>
 
-        {(role === 'HOD' || role === 'FACULTY' || role === 'LAB_ASSISTANT' || role === 'STUDENT') && (
+        {role === 'STUDENT' && (
           <div className="flex items-start gap-2 rounded-xl border border-[#93C5FD] bg-[#EFF6FF]/65 p-3 text-xs text-[#1D4ED8] dark:border-[#00E5FF]/35 dark:bg-[#172554] dark:text-[#EAD8FC]">
             <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
-              {role === 'STUDENT' ? (
-                <>
-                  Note: Ensure a matching student record is registered under the <strong>HOD Portal</strong> or bulk Excel import so student academic dashboards load properly.
-                </>
-              ) : role === 'HOD' ? (
-                <>
-                  Creating an HOD here provisions confirmed Auth login, profile role <strong>HOD</strong>, and the branch-scoped HOD record simultaneously.
-                </>
-              ) : (
-                <>
-                  Creating a {ROLE_LABELS[role]} here provisions both their confirmed Auth login and their branch-scoped directory record.
-                </>
-              )}
+              Ensure a matching student record exists under Student Management or Excel import.
             </span>
           </div>
         )}

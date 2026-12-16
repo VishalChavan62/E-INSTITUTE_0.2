@@ -15,6 +15,7 @@ import {
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import ModalDialog from '../../components/ui/ModalDialog';
 import PageHeader from '../../components/ui/PageHeader';
 import { StatCard } from '../../components/ui/DashboardCard';
@@ -66,6 +67,7 @@ const BranchesPage: React.FC = () => {
   const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | BranchStatus>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
 
   // Create/Edit Modal
   const [formOpen, setFormOpen] = useState(false);
@@ -146,8 +148,8 @@ const BranchesPage: React.FC = () => {
       .filter((row) => {
         if (levelFilter !== 'ALL' && row.branch.academic_level !== levelFilter) return false;
         if (statusFilter !== 'ALL' && row.branch.status !== statusFilter) return false;
-        if (searchTerm.trim()) {
-          const q = searchTerm.trim().toLowerCase();
+        if (debouncedSearchTerm.trim()) {
+          const q = debouncedSearchTerm.trim().toLowerCase();
           const match =
             row.branch.branch_name.toLowerCase().includes(q) ||
             row.branch.branch_code.toLowerCase().includes(q) ||
@@ -156,7 +158,7 @@ const BranchesPage: React.FC = () => {
         }
         return true;
       });
-  }, [branches, faculty, students, hods, levelFilter, statusFilter, searchTerm]);
+  }, [branches, faculty, students, hods, levelFilter, statusFilter, debouncedSearchTerm]);
 
   const openCreateModal = () => {
     setEditingBranch(null);
@@ -358,7 +360,6 @@ const BranchesPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Branch Management"
-        subtitle="Manage separate Diploma & Degree branches, unique branch codes, HOD links, and safe deactivation."
         backTo="/admin"
         actions={
           <>
@@ -388,7 +389,7 @@ const BranchesPage: React.FC = () => {
 
       {migrationPending && (
         <div role="alert" className="alert-warn text-xs sm:text-sm">
-          Branch directory management is not initialized in the database yet. Contact your system administrator.
+          Branch directory is not initialized yet. Contact your administrator.
         </div>
       )}
 
@@ -562,8 +563,7 @@ const BranchesPage: React.FC = () => {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         preventClose={saving}
-        title={editingBranch ? 'Edit Branch' : 'Create New Branch'}
-        subtitle="Diploma Computer and Degree Computer remain completely separate branch records."
+        title={editingBranch ? 'Edit Branch' : 'Add Branch'}
         maxWidthClass="max-w-lg"
       >
         {formError && <p role="alert" className="alert-error text-xs">{formError}</p>}
@@ -668,8 +668,7 @@ const BranchesPage: React.FC = () => {
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
         preventClose={deleteProcessing}
-        title={`Manage Branch Lifecycle: ${deleteTarget?.branch_name ?? ''} (${deleteTarget?.academic_level ?? ''})`}
-        subtitle="Safety check prevents permanent deletion when academic records depend on this branch."
+        title={`Branch Lifecycle: ${deleteTarget?.branch_name ?? ''} (${deleteTarget?.academic_level ?? ''})`}
         maxWidthClass="max-w-lg"
       >
         {deleteModalError && <div role="alert" className="alert-error text-xs">{deleteModalError}</div>}

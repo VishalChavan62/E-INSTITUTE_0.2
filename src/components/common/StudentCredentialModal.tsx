@@ -76,6 +76,12 @@ const StudentCredentialModal: React.FC<StudentCredentialModalProps> = ({
         setCopied(false);
         copyTimerRef.current = null;
       }, 2000);
+      // Security hygiene: clear temporary student password from clipboard after 45s
+      window.setTimeout(() => {
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText('').catch(() => { });
+        }
+      }, 45_000);
     } catch {
       // Clipboard blocked in restricted browser contexts
     }
@@ -112,7 +118,7 @@ const StudentCredentialModal: React.FC<StudentCredentialModalProps> = ({
                 <div>
                   {isReissue
                     ? 'Issuing a new temporary credential permanently invalidates the previous temporary password and recovery credential, resets the login password, and forces a personal password setup on next login.'
-                    : 'This generates a unique Student ID and temporary password so the student can sign in cleanly without exposing plaintext passwords in the database.'}
+                    : 'Generates a Student ID and temporary password for student sign-in.'}
                 </div>
               </div>
               <div className="flex flex-wrap justify-end gap-2">
@@ -146,7 +152,7 @@ const StudentCredentialModal: React.FC<StudentCredentialModalProps> = ({
                   </div>
                 </div>
                 <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
-                  Save or share these credentials now. They are stored solely as salted cryptographic hashes and will not be shown again once you close this dialog.
+                  Save or share these credentials now. They cannot be viewed again after closing this dialog.
                 </p>
               </div>
 

@@ -1,8 +1,9 @@
 // src/pages/lab/LabAssistantDashboard.tsx
 import React, { useEffect, useMemo, useState } from 'react';
-import { BarChart3, FlaskConical } from 'lucide-react';
+import { BarChart3, FlaskConical, Monitor } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
+import { fetchLabComputerCountsByLabIds } from '../../lib/labInventoryHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
@@ -13,6 +14,7 @@ const LabAssistantDashboard: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
   const [assignedLabs, setAssignedLabs] = useState<any[]>([]);
   const [latestByLab, setLatestByLab] = useState<Record<string, any>>({});
+  const [pcCountsByLab, setPcCountsByLab] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,13 +37,18 @@ const LabAssistantDashboard: React.FC = () => {
       const assigned = allocRes.data ?? [];
       setAssignedLabs(assigned);
       const labIds = assigned.map((a: any) => a.lab?.id).filter(Boolean);
-      const statusRes = labIds.length > 0
-        ? await supabase
-            .from('lab_status_logs')
-            .select('lab_id,working_systems,non_working_systems,internet_status,live_status,updated_at')
-            .in('lab_id', labIds)
-            .order('updated_at', { ascending: false })
-        : { data: [], error: null };
+      const [statusRes, pcCountRes] = labIds.length > 0
+        ? await Promise.all([
+            supabase
+              .from('lab_status_logs')
+              .select('lab_id,working_systems,non_working_systems,internet_status,live_status,updated_at')
+              .in('lab_id', labIds)
+              .order('updated_at', { ascending: false }),
+            fetchLabComputerCountsByLabIds(labIds),
+          ])
+        : [{ data: [], error: null }, { counts: {}, migrationPending: false, error: null }];
+
+      setPcCountsByLab(pcCountRes.counts);
 
       if (statusRes.error) {
         setError(sanitizeErrorMessage(statusRes.error, 'Failed to load lab status logs.'));
@@ -146,7 +153,14 @@ const LabAssistantDashboard: React.FC = () => {
         </div>
       )}
 
-      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <ActionTile
+          title="Lab Systems / PC Management"
+          description="Register lab PCs and track system & internet status"
+          to="/lab-assistant/systems"
+          icon={Monitor}
+          accent="cyan"
+        />
         <ActionTile
           title="Update Live Lab Status"
           description="Update working systems, internet connectivity, and features"
@@ -159,7 +173,7 @@ const LabAssistantDashboard: React.FC = () => {
           description="Day, week, semester & lab-wise reports"
           to="/lab-assistant/reports"
           icon={BarChart3}
-          accent="cyan"
+          accent="purple"
         />
       </div>
 
@@ -188,8 +202,8 @@ const LabAssistantDashboard: React.FC = () => {
                           latest.live_status === 'OPERATIONAL' || latest.live_status === 'AVAILABLE'
                             ? 'badge-green'
                             : latest.live_status === 'MAINTENANCE' || latest.live_status === 'OCCUPIED'
-                            ? 'badge-amber'
-                            : 'badge-rose'
+                              ? 'badge-amber'
+                              : 'badge-rose'
                         }
                       >
                         {latest.live_status}
@@ -204,6 +218,11 @@ const LabAssistantDashboard: React.FC = () => {
                   <div className="text-sm text-[#475569] dark:text-[#B8C7E8]">
                     <span className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">Assigned Lab Assistant:</span>{' '}
                     {user?.email ?? '-'}
+                    {lab?.id && (
+                      <span className="ml-2 badge-neutral tabular-nums">
+                        {pcCountsByLab[lab.id] ?? 0} PCs registered
+                      </span>
+                    )}
                   </div>
                   {latest && (
                     <div className="border-t border-[#E2E8F0] dark:border-[#3B82F6]/20 pt-2.5 flex flex-wrap items-center gap-3 text-xs font-semibold text-[#2563EB] dark:text-[#00E5FF] tabular-nums">

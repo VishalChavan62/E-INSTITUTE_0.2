@@ -3,7 +3,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { AcademicLevel, fetchAllPages, fetchByIdsChunked } from '../../lib/adminHelpers';
+import {
+  AcademicLevel,
+  fetchAllPages,
+  fetchByIdsChunked,
+  isMissingRpcError,
+} from '../../lib/adminHelpers';
 import { getCurrentFacultyContext } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import { downloadTableExcel } from '../../lib/exportUtils';
@@ -71,7 +76,7 @@ const FacultyDefaultersPage: React.FC = () => {
       ].filter(Boolean))
     );
 
-    const [studRes, sessRes, actRes, semRes] = await Promise.all([
+    const [studRes, tallyRpcRes, actRes, semRes] = await Promise.all([
       fetchAllPages<any>((from, to) => {
         let q = supabase
           .from('students')
@@ -88,7 +93,7 @@ const FacultyDefaultersPage: React.FC = () => {
         }
         return q;
       }),
-      supabase.from('theory_attendance_sessions').select('id').eq('faculty_id', ctx.facultyId),
+      supabase.rpc('get_faculty_defaulter_tally'),
       supabase
         .from('defaulter_activities')
         .select('id,activity_title,description,due_date,status,created_at,student:student_id(roll_no,name,year,branch,semester,class_name)')
@@ -100,26 +105,41 @@ const FacultyDefaultersPage: React.FC = () => {
     if (studRes.error || actRes.error || semRes.error) {
       setError(semRes.error || sanitizeErrorMessage(studRes.error || actRes.error, 'Failed to load defaulters.'));
     } else {
-      const sessIds = (sessRes.data ?? []).map((s: any) => s.id);
-      const recRes = sessIds.length > 0
-        ? await fetchByIdsChunked<{ student_id: string; status: string }>(
-          sessIds,
-          (ids, from, to) =>
-            supabase
-              .from('theory_attendance_records')
-              .select('student_id,status')
-              .in('session_id', ids)
-              .range(from, to)
-        )
-        : { data: [], error: null };
-
       const tallyMap = new Map<string, { present: number; total: number }>();
-      (recRes.data ?? []).forEach((r) => {
-        const cur = tallyMap.get(r.student_id) ?? { present: 0, total: 0 };
-        cur.total += 1;
-        if (r.status === 'PRESENT') cur.present += 1;
-        tallyMap.set(r.student_id, cur);
-      });
+      if (!tallyRpcRes.error && Array.isArray(tallyRpcRes.data)) {
+        tallyRpcRes.data.forEach((r: any) => {
+          if (r?.student_id) {
+            tallyMap.set(String(r.student_id), {
+              present: Number(r.present_count ?? 0),
+              total: Number(r.total_count ?? 0),
+            });
+          }
+        });
+      } else if (isMissingRpcError(tallyRpcRes.error, 'get_faculty_defaulter_tally') || tallyRpcRes.error) {
+        const sessRes = await supabase
+          .from('theory_attendance_sessions')
+          .select('id')
+          .eq('faculty_id', ctx.facultyId);
+        const sessIds = (sessRes.data ?? []).map((s: any) => s.id);
+        const recRes = sessIds.length > 0
+          ? await fetchByIdsChunked<{ student_id: string; status: string }>(
+            sessIds,
+            (ids, from, to) =>
+              supabase
+                .from('theory_attendance_records')
+                .select('student_id,status')
+                .in('session_id', ids)
+                .range(from, to)
+          )
+          : { data: [], error: null };
+
+        (recRes.data ?? []).forEach((r) => {
+          const cur = tallyMap.get(r.student_id) ?? { present: 0, total: 0 };
+          cur.total += 1;
+          if (r.status === 'PRESENT') cur.present += 1;
+          tallyMap.set(r.student_id, cur);
+        });
+      }
 
       const list = (studRes.data ?? [])
         .map((st: any) => {

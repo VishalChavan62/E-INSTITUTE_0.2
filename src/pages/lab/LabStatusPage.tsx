@@ -1,5 +1,5 @@
 // src/pages/lab/LabStatusPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -52,6 +52,7 @@ const LabStatusPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -127,7 +128,7 @@ const LabStatusPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (submitLockRef.current || saving) return;
     if (!user?.id || !labId) {
       setError('Please select an assigned lab.');
       return;
@@ -161,31 +162,35 @@ const LabStatusPage: React.FC = () => {
       return;
     }
 
+    submitLockRef.current = true;
     setSaving(true);
     setError(null);
     setSuccess(null);
+    try {
+      const { error: insErr } = await supabase.from('lab_status_logs').insert({
+        lab_id: labId,
+        updated_by: user.id,
+        working_systems: working,
+        non_working_systems: nonWorking,
+        internet_status: internetStatus,
+        system_info: systemInfo.trim() || null,
+        system_features: systemFeatures.trim() || null,
+        live_status: liveStatus,
+        semester: semCheck.value,
+        status_date: getLocalTodayIso(), // YYYY-MM-DD for day-wise filtering
+      });
 
-    const { error: insErr } = await supabase.from('lab_status_logs').insert({
-      lab_id: labId,
-      updated_by: user.id,
-      working_systems: working,
-      non_working_systems: nonWorking,
-      internet_status: internetStatus,
-      system_info: systemInfo.trim() || null,
-      system_features: systemFeatures.trim() || null,
-      live_status: liveStatus,
-      semester: semCheck.value,
-      status_date: getLocalTodayIso(), // YYYY-MM-DD for day-wise filtering
-    });
+      if (insErr) {
+        setError(sanitizeErrorMessage(insErr, 'Failed to update live lab status.'));
+        return;
+      }
 
-    setSaving(false);
-    if (insErr) {
-      setError(sanitizeErrorMessage(insErr, 'Failed to update live lab status.'));
-      return;
+      setSuccess('Live lab status updated successfully.');
+      await loadData();
+    } finally {
+      submitLockRef.current = false;
+      setSaving(false);
     }
-
-    setSuccess('Live lab status updated successfully.');
-    await loadData();
   };
 
   if (role !== 'LAB_ASSISTANT') return <p className="alert-error">Access denied.</p>;

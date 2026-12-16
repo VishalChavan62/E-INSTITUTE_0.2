@@ -183,8 +183,7 @@ const HodFacultyReportsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Faculty Reports & Defaulter Lists"
-        subtitle="Generate faculty reports and track faculty defaulter entries."
+        title="Faculty Reports"
         backTo="/hod"
         backLabel="Back to Dashboard"
         actions={

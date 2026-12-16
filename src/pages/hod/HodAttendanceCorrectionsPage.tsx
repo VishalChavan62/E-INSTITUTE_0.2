@@ -4,7 +4,7 @@ import { ClipboardCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { sanitizeErrorMessage } from '../../lib/security';
-import { fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
+import { fetchAllPages, fetchBranchesSafe, fetchKeysetPage, KeysetCursor } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
@@ -28,6 +28,10 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
   const [modalError, setModalError] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<KeysetCursor | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [keysetActive, setKeysetActive] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -39,6 +43,8 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
     if (bRes.error) {
       setError(bRes.error);
       setRequests([]);
+      setNextCursor(null);
+      setHasMore(false);
       setLoading(false);
       return;
     }
@@ -49,6 +55,28 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
     if (scope.invalid || !scope.branchName) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setRequests([]);
+      setNextCursor(null);
+      setHasMore(false);
+      setLoading(false);
+      return;
+    }
+
+    const ksRes = await fetchKeysetPage<any>({
+      kind: 'attendance_corrections',
+      limit: 100,
+      branchId: scope.branchId ?? null,
+      academicLevel: scope.academicLevel ?? null,
+    });
+
+    if (!ksRes.error && !ksRes.rpcMissing) {
+      const scoped = ksRes.items.filter((r: any) => {
+        const ref = r.session ?? r.student ?? r.faculty;
+        return ref ? matchesHodRecordScope(ref, scope, branches) : false;
+      });
+      setRequests(scoped);
+      setNextCursor(ksRes.nextCursor);
+      setHasMore(ksRes.hasMore);
+      setKeysetActive(true);
       setLoading(false);
       return;
     }
@@ -72,9 +100,68 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
         return ref ? matchesHodRecordScope(ref, scope, branches) : false;
       });
       setRequests(scoped);
+      setNextCursor(null);
+      setHasMore(false);
+      setKeysetActive(false);
     }
     setLoading(false);
   }, []);
+
+  const loadMoreRequests = useCallback(async () => {
+    if (!hodScope || loadingMore || !nextCursor || !keysetActive) return;
+    setLoadingMore(true);
+    const bRes = await fetchBranchesSafe();
+    const ksRes = await fetchKeysetPage<any>({
+      kind: 'attendance_corrections',
+      limit: 100,
+      cursor: nextCursor,
+      branchId: hodScope.branchId ?? null,
+      academicLevel: hodScope.academicLevel ?? null,
+    });
+    if (ksRes.error) {
+      setError(sanitizeErrorMessage(ksRes.error, 'Failed to load older correction requests.'));
+    } else {
+      const scoped = ksRes.items.filter((r: any) => {
+        const ref = r.session ?? r.student ?? r.faculty;
+        return ref ? matchesHodRecordScope(ref, hodScope, bRes.data) : false;
+      });
+      setRequests((prev) => {
+        const seen = new Set(prev.map((x: any) => x.id));
+        return [...prev, ...scoped.filter((x: any) => !seen.has(x.id))];
+      });
+      setNextCursor(ksRes.nextCursor);
+      setHasMore(ksRes.hasMore);
+    }
+    setLoadingMore(false);
+  }, [hodScope, loadingMore, nextCursor, keysetActive]);
+
+  const loadAllRequestsForExport = useCallback(async () => {
+    if (!hodScope || loadingMore) return;
+    setLoadingMore(true);
+    const bRes = await fetchBranchesSafe();
+    const { data, error: fetchErr } = await fetchAllPages<any>((from, to) =>
+      supabase
+        .from('attendance_correction_requests')
+        .select(
+          'id,original_status,requested_status,reason,status,rejection_remarks,reviewed_at,created_at,faculty:faculty_id(name,department,branch_id,academic_level),student:student_id(roll_no,branch,branch_id,academic_level),reviewer:reviewed_by(email),session:session_id(year,branch,branch_id,academic_level,semester,class_name,subject_name,lecture_date,start_time,end_time)'
+        )
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, to)
+    );
+    if (fetchErr) {
+      setError(sanitizeErrorMessage(fetchErr, 'Failed to load full correction history.'));
+    } else {
+      const scoped = (data ?? []).filter((r: any) => {
+        const ref = r.session ?? r.student ?? r.faculty;
+        return ref ? matchesHodRecordScope(ref, hodScope, bRes.data) : false;
+      });
+      setRequests(scoped);
+      setNextCursor(null);
+      setHasMore(false);
+    }
+    setLoadingMore(false);
+  }, [hodScope, loadingMore]);
 
   useEffect(() => {
     if (role === 'HOD') loadRequests();
@@ -151,11 +238,11 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Attendance Correction Requests"
+        title="Attendance Corrections"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch scope: ${formatHodScopeLabel(hodScope)} · Review, approve, or reject faculty attendance correction requests.`
-            : 'Review, approve, or reject faculty attendance correction requests.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         backTo="/hod"
         backLabel="Back to Dashboard"
@@ -393,6 +480,31 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {hasMore && (
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] px-4 py-3 text-xs dark:border-[#3B82F6]/20">
+              <span className="text-[#475569] dark:text-[#B8C7E8]">
+                Showing {requests.length} most recent correction requests.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadMoreRequests}
+                  className="btn-fintech-secondary text-xs"
+                >
+                  {loadingMore ? 'Loading...' : 'Load Next 100'}
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadAllRequestsForExport}
+                  className="btn-fintech text-xs"
+                >
+                  Load All History
+                </button>
+              </div>
+            </div>
+          )}
         </>
       )}
 

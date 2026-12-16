@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
-  Bot,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -16,7 +15,7 @@ import {
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase, supabaseConfigDiagnostic } from '../lib/supabaseClient';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { AuthContext, normalizeInstitutionalRole, Role } from '../context/AuthContext';
 import PasswordStrengthMeter from '../components/common/PasswordStrengthMeter';
 import BrandLogo from '../components/common/BrandLogo';
@@ -61,7 +60,9 @@ const Login: React.FC = () => {
     session: activeSession,
     role: activeRole,
     mustChangePassword: activeMustChangePassword,
+    mfaRequired: activeMfaRequired,
     loading: authLoading,
+    refreshAccessState,
   } = React.useContext(AuthContext);
 
   type AuthLoginMode = 'EMAIL' | 'STUDENT_ID' | 'STUDENT_RECOVERY';
@@ -70,6 +71,12 @@ const Login: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<{
+    factorId: string;
+    destination: string;
+    mustChangePassword: boolean;
+  } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
 
   // Student ID login & original-temp-password recovery state
   const [studentIdInput, setStudentIdInput] = useState('');
@@ -139,14 +146,31 @@ const Login: React.FC = () => {
     if (authLoading || loading) return;
     if (!activeSession || !isSessionTokenValid(activeSession) || !activeRole) return;
 
+    const requestedPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+    const safeReturnPath = sanitizeInternalReturnPath(requestedPath);
+    const destination = safeReturnPath || ROLE_REDIRECTS[activeRole] || '/dashboard';
+
+    if (activeMfaRequired) {
+      if (!mfaChallenge) {
+        void supabase.auth.mfa.listFactors().then(({ data }) => {
+          const verifiedFactor = (data?.totp ?? []).find((f) => f.status === 'verified');
+          if (verifiedFactor) {
+            setMfaChallenge({
+              factorId: verifiedFactor.id,
+              destination,
+              mustChangePassword: Boolean(activeMustChangePassword),
+            });
+          }
+        });
+      }
+      return;
+    }
+
     if (activeMustChangePassword) {
       navigate('/change-password', { replace: true });
       return;
     }
 
-    const requestedPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
-    const safeReturnPath = sanitizeInternalReturnPath(requestedPath);
-    const destination = safeReturnPath || ROLE_REDIRECTS[activeRole] || '/dashboard';
     navigate(destination, { replace: true });
   }, [
     authLoading,
@@ -154,6 +178,8 @@ const Login: React.FC = () => {
     activeSession,
     activeRole,
     activeMustChangePassword,
+    activeMfaRequired,
+    mfaChallenge,
     location.state,
     navigate,
   ]);
@@ -178,11 +204,7 @@ const Login: React.FC = () => {
     setError(null);
 
     if (!isSupabaseConfigured) {
-      setError(
-        supabaseConfigDiagnostic
-          ? `Authentication service is not properly configured (${supabaseConfigDiagnostic}). Contact your administrator.`
-          : 'Authentication service is not properly configured. Contact your administrator.'
-      );
+      setError('Authentication service is not properly configured. Contact your administrator.');
       return;
     }
 
@@ -195,7 +217,7 @@ const Login: React.FC = () => {
     // 1. Anti-Bot Honeypot Check
     if (honeypot.trim().length > 0) {
       regenerateChallenge();
-      setError('Automated submission blocked by security shield.');
+      setError('Submission blocked. Please try again.');
       return;
     }
 
@@ -203,7 +225,7 @@ const Login: React.FC = () => {
     const elapsedMs = Date.now() - mountedAtRef.current;
     if (!interactedRef.current || elapsedMs < MIN_HUMAN_SUBMIT_MS) {
       regenerateChallenge();
-      setError('Please wait a moment and complete the human verification check before signing in.');
+      setError('Please wait a moment and complete the verification check.');
       return;
     }
 
@@ -269,7 +291,7 @@ const Login: React.FC = () => {
       if (!data.user || !isSessionTokenValid(data.session)) {
         setPassword('');
         regenerateChallenge();
-        setError('Security token verification failed. Please sign in again.');
+        setError('Session expired. Please sign in again.');
         return;
       }
 
@@ -335,14 +357,32 @@ const Login: React.FC = () => {
 
       void supabase.rpc('record_my_login').then(undefined, () => { });
 
+      const requestedPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+      const safeReturnPath = sanitizeInternalReturnPath(requestedPath);
+      const destination = safeReturnPath || ROLE_REDIRECTS[verifiedRole] || '/dashboard';
+
+      const { data: aalData } = await supabase.auth.mfa
+        .getAuthenticatorAssuranceLevel()
+        .catch(() => ({ data: null }));
+      if (aalData && aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
+        const { data: factorsData } = await supabase.auth.mfa.listFactors();
+        const verifiedFactor = (factorsData?.totp ?? []).find((f) => f.status === 'verified');
+        if (verifiedFactor) {
+          setMfaChallenge({
+            factorId: verifiedFactor.id,
+            destination,
+            mustChangePassword: Boolean(profile.must_change_password),
+          });
+          setMfaCode('');
+          return;
+        }
+      }
+
       if (profile.must_change_password) {
         navigate('/change-password', { replace: true });
         return;
       }
 
-      const requestedPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
-      const safeReturnPath = sanitizeInternalReturnPath(requestedPath);
-      const destination = safeReturnPath || ROLE_REDIRECTS[verifiedRole] || '/dashboard';
       navigate(destination, { replace: true });
     } catch (err: unknown) {
       regenerateChallenge();
@@ -350,6 +390,49 @@ const Login: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleMfaVerifySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallenge || loading) return;
+    setError(null);
+
+    const cleanCode = mfaCode.replace(/\s+/g, '');
+    if (!/^[0-9]{6}$/.test(cleanCode)) {
+      setError('Enter the 6-digit numeric code from your authenticator app.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { error: verifyErr } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: mfaChallenge.factorId,
+        code: cleanCode,
+      });
+      if (verifyErr) {
+        setMfaCode('');
+        setError(sanitizeErrorMessage(verifyErr, 'Invalid or expired authenticator code.'));
+        return;
+      }
+      const nextTarget = mfaChallenge.mustChangePassword
+        ? '/change-password'
+        : mfaChallenge.destination;
+      setMfaChallenge(null);
+      setMfaCode('');
+      await refreshAccessState();
+      navigate(nextTarget, { replace: true });
+    } catch (err) {
+      setError(sanitizeErrorMessage(err, 'Two-factor verification failed.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMfaCancel = async () => {
+    await supabase.auth.signOut().catch(() => { });
+    setMfaChallenge(null);
+    setMfaCode('');
+    setError(null);
   };
 
   const switchAuthMode = (nextMode: AuthLoginMode) => {
@@ -375,7 +458,7 @@ const Login: React.FC = () => {
       return false;
     }
     if (Date.now() - mountedAtRef.current < MIN_HUMAN_SUBMIT_MS || !interactedRef.current) {
-      setError('Security verification check failed. Please interact with the form normally and try again.');
+      setError('Verification failed. Please interact with the form and try again.');
       regenerateChallenge();
       return false;
     }
@@ -418,11 +501,7 @@ const Login: React.FC = () => {
     setRecoveryNotice(null);
 
     if (!isSupabaseConfigured) {
-      setError(
-        supabaseConfigDiagnostic
-          ? `Authentication service is unavailable (${supabaseConfigDiagnostic}). Please contact your Administrator.`
-          : 'Authentication service is unavailable. Please contact your Administrator.'
-      );
+      setError('Authentication service is unavailable. Contact your administrator.');
       return;
     }
 
@@ -518,11 +597,7 @@ const Login: React.FC = () => {
     setRecoveryNotice(null);
 
     if (!isSupabaseConfigured) {
-      setError(
-        supabaseConfigDiagnostic
-          ? `Authentication service is unavailable (${supabaseConfigDiagnostic}). Please contact your Administrator.`
-          : 'Authentication service is unavailable. Please contact your Administrator.'
-      );
+      setError('Authentication service is unavailable. Contact your administrator.');
       return;
     }
 
@@ -644,13 +719,56 @@ const Login: React.FC = () => {
                 ? 'Student Portal Sign In'
                 : 'Institutional Sign In'}
           </h1>
-          <p className="mt-1 text-xs font-medium text-[#475569] dark:text-[#B8C7E8]">
-            {authMode === 'STUDENT_RECOVERY'
-              ? 'Recover access using your initial temporary password'
-              : 'Protected Single Sign-On for E\u2011Institute'}
-          </p>
+          {authMode === 'STUDENT_RECOVERY' && (
+            <p className="mt-1 text-xs font-medium text-[#475569] dark:text-[#B8C7E8]">
+              Recover access with initial temporary password
+            </p>
+          )}
         </div>
 
+        {mfaChallenge ? (
+          <form onSubmit={handleMfaVerifySubmit} className="space-y-4" noValidate>
+            <div className="rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-3.5 text-xs text-[#1E3A8A] dark:border-[#00E5FF]/35 dark:bg-[#111B40] dark:text-[#D5E7FF]">
+              <div className="flex items-center gap-2 font-bold">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
+                <span>Two-Factor Authentication</span>
+              </div>
+              <p className="mt-1">
+                Enter the 6-digit code from your authenticator app.
+              </p>
+            </div>
+            <div>
+              <label htmlFor="mfa_totp_code" className="form-label">
+                Authenticator Code <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+              </label>
+              <input
+                id="mfa_totp_code"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="one-time-code"
+                placeholder="000000"
+                className="w-full text-center font-mono text-lg font-bold tracking-[0.4em]"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+              />
+            </div>
+            <div className="space-y-2">
+              <button type="submit" disabled={loading} className="btn-fintech w-full py-2.5">
+                {loading ? 'Verifying Code…' : 'Verify & Continue'}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleMfaCancel()}
+                className="btn-fintech-secondary w-full py-2 text-xs"
+              >
+                Cancel &amp; Sign Out
+              </button>
+            </div>
+          </form>
+        ) : (
+        <>
         {/* Login Role Mode Tabs */}
         <div
           role="group"
@@ -847,19 +965,17 @@ const Login: React.FC = () => {
             {/* Interactive Anti-Bot Human Verification */}
             <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-[#00E5FF]">
-                  <Bot className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-                  <span>Human Verification</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-[#00E5FF]">
+                  Verification Check
                 </span>
                 <button
                   type="button"
                   onClick={regenerateChallenge}
                   disabled={lockoutRemaining > 0}
                   className="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#111B40]"
-                  title="Refresh verification prompt"
                 >
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                  <span>New Prompt</span>
+                  <span>Refresh</span>
                 </button>
               </div>
               <div className="flex items-center gap-3">
@@ -901,8 +1017,10 @@ const Login: React.FC = () => {
             </button>
           </form>
         )}
+        </>
+        )}
 
-        {authMode === 'STUDENT_ID' && (
+        {!mfaChallenge && authMode === 'STUDENT_ID' && (
           <form onSubmit={handleStudentIdSubmit} className="space-y-4" noValidate>
             <div
               aria-hidden="true"
@@ -1007,10 +1125,9 @@ const Login: React.FC = () => {
 
             <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#3C2D54] dark:text-[#E7DAF8]">
-                  <Bot className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-                  <span>Human Verification</span>
-                </div>
+                <span className="text-xs font-semibold text-[#3C2D54] dark:text-[#E7DAF8]">
+                  Verification Check
+                </span>
                 <button
                   type="button"
                   onClick={regenerateChallenge}
@@ -1018,7 +1135,7 @@ const Login: React.FC = () => {
                   aria-label="Refresh verification question"
                 >
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                  <span>New question</span>
+                  <span>Refresh</span>
                 </button>
               </div>
               <div className="grid grid-cols-[auto_1fr] items-center gap-3">
@@ -1075,17 +1192,16 @@ const Login: React.FC = () => {
                 className="inline-flex min-h-[44px] items-center justify-center gap-1.5 px-2 text-xs font-semibold text-[#2563EB] hover:underline dark:text-[#00E5FF]"
               >
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Forgot changed password? Recover with initial temporary password</span>
+                <span>Forgot password? Recover with initial password</span>
               </button>
             </div>
           </form>
         )}
 
-        {authMode === 'STUDENT_RECOVERY' && (
+        {!mfaChallenge && authMode === 'STUDENT_RECOVERY' && (
           <div className="space-y-4">
             <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3 text-xs text-[#475569] dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80 dark:text-[#B8C7E8]">
-              Enter your <strong>Student ID</strong> and the <strong>initial temporary password</strong> issued to you
-              during enrollment to regain access and set a new personal password immediately.
+              Enter your <strong>Student ID</strong> and <strong>initial temporary password</strong> to set a new password.
             </div>
 
             {recoveryStep === 'VERIFY' ? (
@@ -1193,10 +1309,9 @@ const Login: React.FC = () => {
 
                 <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#3C2D54] dark:text-[#E7DAF8]">
-                      <Bot className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-                      <span>Human Verification</span>
-                    </div>
+                    <span className="text-xs font-semibold text-[#3C2D54] dark:text-[#E7DAF8]">
+                      Verification Check
+                    </span>
                     <button
                       type="button"
                       onClick={regenerateChallenge}
@@ -1204,7 +1319,7 @@ const Login: React.FC = () => {
                       aria-label="Refresh verification question"
                     >
                       <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                      <span>New question</span>
+                      <span>Refresh</span>
                     </button>
                   </div>
                   <div className="grid grid-cols-[auto_1fr] items-center gap-3">
@@ -1347,20 +1462,13 @@ const Login: React.FC = () => {
           </div>
         )}
 
-        {/* High-Level Security Badge Footer */}
-        <div className="mt-6 border-t border-[#E2E8F0] pt-4 text-center space-y-2 dark:border-[#3B82F6]/20">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#64748B] dark:text-[#B8C7E8]">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-            <span>PKCE Token Auth • Anti-Bot Shield • Role-Based Access</span>
-          </div>
-          <div>
-            <Link
-              to="/privacy"
-              className="inline-flex min-h-[44px] items-center justify-center px-3 text-xs font-semibold text-[#2563EB] hover:underline dark:text-[#00E5FF]"
-            >
-              Privacy &amp; Data Safety Policy
-            </Link>
-          </div>
+        <div className="mt-6 border-t border-[#E2E8F0] pt-4 text-center dark:border-[#3B82F6]/20">
+          <Link
+            to="/privacy"
+            className="inline-flex min-h-[44px] items-center justify-center px-3 text-xs font-semibold text-[#2563EB] hover:underline dark:text-[#00E5FF]"
+          >
+            Privacy &amp; Data Safety Policy
+          </Link>
         </div>
       </div>
     </div>

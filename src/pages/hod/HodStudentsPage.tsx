@@ -1,5 +1,5 @@
 // src/pages/hod/HodStudentsPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRound, Users } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -75,6 +75,7 @@ const HodStudentsPage: React.FC = () => {
   // Manual Add/Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const saveLockRef = useRef(false);
   const [deleteTarget, setDeleteTarget] = useState<StudentRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -222,7 +223,7 @@ const HodStudentsPage: React.FC = () => {
 
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saveLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
 
@@ -272,44 +273,49 @@ const HodStudentsPage: React.FC = () => {
       return;
     }
 
+    saveLockRef.current = true;
     setSaving(true);
-    let insertedStudent: CredentialTargetStudent | null = null;
-    const { error: saveError } = await mutateWithOptionalScope(
-      payload,
-      { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
-      async (finalPayload) => {
-        if (editingId) {
-          return await supabase.from('students').update(finalPayload).eq('id', editingId);
+    try {
+      let insertedStudent: CredentialTargetStudent | null = null;
+      const { error: saveError } = await mutateWithOptionalScope(
+        payload,
+        { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+        async (finalPayload) => {
+          if (editingId) {
+            return await supabase.from('students').update(finalPayload).eq('id', editingId);
+          }
+          const ins = await supabase
+            .from('students')
+            .insert(finalPayload)
+            .select('id,roll_no,name,branch,class_name,year,semester')
+            .single();
+          if (!ins.error && ins.data) {
+            insertedStudent = ins.data as CredentialTargetStudent;
+          }
+          return ins;
         }
-        const ins = await supabase
-          .from('students')
-          .insert(finalPayload)
-          .select('id,roll_no,name,branch,class_name,year,semester')
-          .single();
-        if (!ins.error && ins.data) {
-          insertedStudent = ins.data as CredentialTargetStudent;
+      );
+
+      if (saveError) {
+        if (saveError.message.includes('row-level security')) {
+          setError(`Your HOD profile is only authorized to save students in ${targetBranch}.`);
+        } else {
+          setError(sanitizeErrorMessage(saveError, 'Failed to save student record.'));
         }
-        return ins;
+        return;
       }
-    );
-    setSaving(false);
 
-    if (saveError) {
-      if (saveError.message.includes('row-level security')) {
-        setError(`Your HOD profile is only authorized to save students in ${targetBranch}.`);
-      } else {
-        setError(sanitizeErrorMessage(saveError, 'Failed to save student record.'));
+      setSuccess(editingId ? 'Student updated.' : 'Student added. Issue login credentials from the modal or table action.');
+      setEditingId(null);
+      setForm({ roll_no: '', name: '', email: '', year: '', branch: hodDept || '', semester: '', class_name: '' });
+      if (insertedStudent) {
+        setCredTarget(insertedStudent);
       }
-      return;
+      fetchStudents();
+    } finally {
+      saveLockRef.current = false;
+      setSaving(false);
     }
-
-    setSuccess(editingId ? 'Student updated.' : 'Student added. Issue login credentials from the modal or table action.');
-    setEditingId(null);
-    setForm({ roll_no: '', name: '', email: '', year: '', branch: hodDept || '', semester: '', class_name: '' });
-    if (insertedStudent) {
-      setCredTarget(insertedStudent);
-    }
-    fetchStudents();
   };
 
   const handleEdit = (s: StudentRecord) => {
@@ -352,7 +358,9 @@ const HodStudentsPage: React.FC = () => {
       <PageHeader
         title="Student Management"
         subtitle={
-          hodDept ? `Showing students for branch: ${hodDept}` : 'All students (department not assigned to HOD)'
+          hodScope && !hodScope.invalid
+            ? formatHodScopeLabel(hodScope)
+            : hodDept || 'Department not assigned'
         }
         badge={
           <span className="badge-amethyst tabular-nums">
@@ -372,9 +380,8 @@ const HodStudentsPage: React.FC = () => {
 
       {!hodDept && (
         <div role="alert" className="alert-error">
-          <strong>Department Not Assigned:</strong> Your HOD profile does not currently have an assigned department in the database.
-          Supabase Row-Level Security (RLS) blocks adding or importing students until your department is assigned.
-          Please ask an Admin to assign your department in <strong>Admin &gt; HODs</strong>, or run the provided database SQL.
+          <strong>Department Not Assigned:</strong> Your HOD profile has no assigned department.
+          Ask an Admin to assign your department before adding or importing students.
         </div>
       )}
 

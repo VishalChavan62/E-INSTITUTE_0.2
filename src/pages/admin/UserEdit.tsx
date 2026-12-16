@@ -97,24 +97,44 @@ const UserEdit: React.FC = () => {
     setSaving(true);
     setError(null);
 
-    const { error: updateError } = await supabase
-      .from('profiles')
-      .update({ email: emailCheck.value, role })
-      .eq('id', id);
+    try {
+      const { data: fnData, error: fnErr } = await supabase.functions.invoke('admin-hod-manager', {
+        body: {
+          action: 'update_user_account',
+          targetUserId: id,
+          email: emailCheck.value,
+          role,
+        },
+      });
 
-    setSaving(false);
-    if (updateError) {
-      setError(sanitizeErrorMessage(updateError, 'Failed to update user profile.'));
-      return;
+      const payloadErr = (fnData as { error?: string } | null)?.error;
+      if (fnErr || payloadErr) {
+        let message = payloadErr || sanitizeErrorMessage(fnErr, 'Failed to update user account.');
+        const ctxResp = (fnErr as { context?: Response } | null)?.context;
+        if (ctxResp && typeof ctxResp.clone === 'function') {
+          try {
+            const parsed = await ctxResp.clone().json();
+            if (parsed?.error) message = sanitizeErrorMessage(String(parsed.error), message);
+          } catch {
+            // Keep default sanitized error
+          }
+        }
+        setError(message);
+        return;
+      }
+
+      navigate('/admin/users');
+    } catch (err) {
+      setError(sanitizeErrorMessage(err, 'Failed to communicate with user management service.'));
+    } finally {
+      setSaving(false);
     }
-    navigate('/admin/users');
   };
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Edit User"
-        subtitle="Update user institutional email and assigned role."
         backTo="/admin/users"
         backLabel="Back to Users"
       />

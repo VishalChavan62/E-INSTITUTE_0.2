@@ -375,8 +375,8 @@ const HodTimetablePage: React.FC = () => {
         title="Timetable Management"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch scope: ${formatHodScopeLabel(hodScope)} · Schedule lectures using allocated classes, subjects, faculty, and classrooms.`
-            : 'Schedule lectures using allocated classes, subjects, faculty, and classrooms with conflict checks.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         backTo="/hod"
         backLabel="Back to Dashboard"
@@ -419,7 +419,7 @@ const HodTimetablePage: React.FC = () => {
           <h2 className="section-title">Schedule Lecture Slot</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
-              <label htmlFor="hod-tt-year" className="form-label">1. Academic Year *</label>
+              <label htmlFor="hod-tt-year" className="form-label">Academic Year *</label>
               <select
                 id="hod-tt-year"
                 required
@@ -446,10 +446,10 @@ const HodTimetablePage: React.FC = () => {
 
             <div>
               {hodScope ? (
-                <LockedHodBranchField id="hod-tt-branch" scope={hodScope} label="2. Branch *" />
+                <LockedHodBranchField id="hod-tt-branch" scope={hodScope} label="Branch *" />
               ) : (
                 <>
-                  <label htmlFor="hod-tt-branch" className="form-label">2. Branch *</label>
+                  <label htmlFor="hod-tt-branch" className="form-label">Branch *</label>
                   <select
                     id="hod-tt-branch"
                     required
@@ -477,7 +477,7 @@ const HodTimetablePage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="hod-tt-sem" className="form-label">3. Semester *</label>
+              <label htmlFor="hod-tt-sem" className="form-label">Semester *</label>
               <select
                 id="hod-tt-sem"
                 required
@@ -502,7 +502,7 @@ const HodTimetablePage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="hod-tt-class" className="form-label">4. Class *</label>
+              <label htmlFor="hod-tt-class" className="form-label">Class *</label>
               <select
                 id="hod-tt-class"
                 required
@@ -531,7 +531,7 @@ const HodTimetablePage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="hod-tt-subject" className="form-label">5. Subject *</label>
+              <label htmlFor="hod-tt-subject" className="form-label">Subject *</label>
               <select
                 id="hod-tt-subject"
                 required
@@ -563,7 +563,7 @@ const HodTimetablePage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="hod-tt-faculty" className="form-label">6. Allocated Faculty *</label>
+              <label htmlFor="hod-tt-faculty" className="form-label">Allocated Faculty *</label>
               <select
                 id="hod-tt-faculty"
                 required
@@ -580,7 +580,7 @@ const HodTimetablePage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="hod-tt-classroom" className="form-label">7. Classroom *</label>
+              <label htmlFor="hod-tt-classroom" className="form-label">Classroom *</label>
               <select
                 id="hod-tt-classroom"
                 required

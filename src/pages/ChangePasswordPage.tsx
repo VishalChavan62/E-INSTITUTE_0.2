@@ -91,7 +91,7 @@ const ChangePasswordPage: React.FC = () => {
             <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
               {mustChangePassword
                 ? 'First-login security requirement: replace your temporary administrator password.'
-                : 'Update your account password securely.'}
+                : 'Update your account password.'}
             </p>
           </div>
         </div>

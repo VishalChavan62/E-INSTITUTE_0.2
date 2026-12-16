@@ -12,6 +12,7 @@ import {
 } from '../../lib/hodHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { BranchRow, fetchBranchesSafe, isMissingColumnError, normKey } from '../../lib/adminHelpers';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import { fetchSubjectMasterSafe, SubjectMasterRow } from '../../lib/subjectHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -51,6 +52,7 @@ const HodSubjectsPage: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
   const [filterSemester, setFilterSemester] = useState('');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
 
@@ -309,7 +311,7 @@ const HodSubjectsPage: React.FC = () => {
   const existingSemesterValues = useMemo(() => subjects.map((s) => s.semester), [subjects]);
 
   const filtered = useMemo(() => {
-    const q = normKey(searchTerm);
+    const q = normKey(debouncedSearchTerm);
     return subjects.filter((s) => {
       if (filterSemester && !matchesSemesterFilter(s.semester, filterSemester)) return false;
       if (filterStatus !== 'ALL' && s.status !== filterStatus) return false;
@@ -320,7 +322,7 @@ const HodSubjectsPage: React.FC = () => {
       }
       return true;
     });
-  }, [subjects, filterSemester, filterStatus, searchTerm]);
+  }, [subjects, filterSemester, filterStatus, debouncedSearchTerm]);
 
   const hasFilters = Boolean(searchTerm.trim() || filterSemester || filterStatus !== 'ALL');
 
@@ -332,8 +334,8 @@ const HodSubjectsPage: React.FC = () => {
         title="Subject Management"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch Subject Master for ${formatHodScopeLabel(hodScope)}. Duplicate codes are blocked within the same Course Type, Branch, and Semester.`
-            : 'Manage subjects strictly within your assigned Course Type and Branch.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         badge={<span className="badge-amethyst tabular-nums">{subjects.length} subjects</span>}
         backTo="/hod"
@@ -414,7 +416,7 @@ const HodSubjectsPage: React.FC = () => {
               <LockedHodBranchField id="hod-sub-branch" scope={hodScope} label="Branch *" />
             ) : (
               <div>
-                <label htmlFor="hod-sub-branch" className="form-label">4. Branch (Read-Only) *</label>
+                <label htmlFor="hod-sub-branch" className="form-label">Branch *</label>
                 <select id="hod-sub-branch" disabled className="w-full opacity-75">
                   <option value="">Loading...</option>
                 </select>
@@ -442,7 +444,7 @@ const HodSubjectsPage: React.FC = () => {
           </div>
 
           <div>
-            <label htmlFor="hod-sub-year" className="form-label">Academic Year (Auto-Derived)</label>
+            <label htmlFor="hod-sub-year" className="form-label">Academic Year</label>
             <input
               id="hod-sub-year"
               type="text"
@@ -451,7 +453,7 @@ const HodSubjectsPage: React.FC = () => {
               value={
                 derivedAcademicYear
                   ? formatAcademicYearLabel(derivedAcademicYear, 'full')
-                  : 'Select Semester first (auto-derived)'
+                  : 'Select semester first'
               }
               className="w-full bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF] cursor-not-allowed opacity-90"
             />

@@ -39,8 +39,8 @@ const Dashboard: React.FC = () => {
         </h1>
         <p className="page-subtitle">
           {role === 'PARENT'
-            ? 'The Parent Portal module is not implemented yet in this release. Please contact institute administration for student progress details.'
-            : 'Your account role assignment is pending. Please contact your system administrator.'}
+            ? 'Parent Portal access is not active. Contact institute administration for student progress details.'
+            : 'No role is assigned yet. Contact your administrator.'}
         </p>
         <button
           type="button"

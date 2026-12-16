@@ -35,7 +35,8 @@ import {
   matchesHodRecordScope,
 } from '../../lib/hodHelpers';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
-import { BranchRow, fetchBranchesSafe } from '../../lib/adminHelpers';
+import { BranchRow, fetchBranchesSafe, fetchCampusSettingsSafe, isMissingRpcError } from '../../lib/adminHelpers';
+import MfaEnrollmentPanel from '../../components/common/MfaEnrollmentPanel';
 import { fetchActiveSubjectAllocationsSafe } from '../../lib/subjectHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import { AcademicYearSelect, SemesterMigrationNotice, SemesterSelect } from '../../components/common/SemesterSelect';
@@ -401,7 +402,38 @@ const HodDashboard: React.FC = () => {
   const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
   const [activities, setActivities] = useState<ActivityRow[]>([]);
   const [labLogs, setLabLogs] = useState<LabStatusRow[]>([]);
+interface HodServerMetrics {
+  total_marked_records: number;
+  total_present_records: number;
+  attendance_pct: number | null;
+  trend_points: Array<{
+    date: string;
+    sessions_count: number;
+    present_count: number;
+    total_count: number;
+  }>;
+  subject_counts: Array<{
+    subject_name: string;
+    present_count: number;
+    total_count: number;
+  }>;
+  student_counts: Array<{
+    student_id: string;
+    present_count: number;
+    total_count: number;
+  }>;
+  student_subject_counts: Array<{
+    student_id: string;
+    subject_name: string;
+    latest_date: string;
+    present_count: number;
+    total_count: number;
+  }>;
+}
+
   const [facultyDefaulters, setFacultyDefaulters] = useState<FacultyDefaulterRow[]>([]);
+  const [serverMetricsMode, setServerMetricsMode] = useState(false);
+  const [serverAgg, setServerAgg] = useState<HodServerMetrics | null>(null);
 
   // Common Filters
   const [yearFilter, setYearFilter] = useState('');
@@ -447,9 +479,9 @@ const HodDashboard: React.FC = () => {
     const branchList = bRes.data;
     setBranches(branchList);
 
-    const [scope, settingsRes, semRes] = await Promise.all([
+    const [scope, campusCfg, semRes] = await Promise.all([
       getCurrentHodScope(branchList),
-      supabase.from('campus_settings').select('*').limit(1).maybeSingle(),
+      fetchCampusSettingsSafe(),
       fetchSemestersSafe(),
     ]);
     setSemesters(semRes.data);
@@ -463,13 +495,7 @@ const HodDashboard: React.FC = () => {
     const resolvedName = scope.hodName?.trim() || metaName || null;
     const resolvedDept = !scope.invalid ? scope.branchName : null;
 
-    const rawThreshold = Number(
-      (settingsRes?.data as { attendance_threshold?: unknown } | null)?.attendance_threshold
-    );
-    const resolvedThreshold =
-      !settingsRes?.error && Number.isFinite(rawThreshold) && rawThreshold > 0 && rawThreshold <= 100
-        ? rawThreshold
-        : 75;
+    const resolvedThreshold = campusCfg.attendanceThreshold;
 
     setHodName(resolvedName);
     setAttendanceThreshold(resolvedThreshold);
@@ -619,18 +645,16 @@ const HodDashboard: React.FC = () => {
     const deptSessionIds = scopedLectures.map((l) => l.id);
     const deptLabIds = scopedLabs.map((l: any) => l.id);
 
-    const [recRes, labLogRes] = await Promise.all([
-      lecRes.error
-        ? Promise.resolve({ data: [] as LectureRecordRow[], error: lecRes.error })
-        : fetchByIdsChunked<LectureRecordRow>(deptSessionIds, (chunk, from, to) =>
-          supabase
-            .from('theory_attendance_records')
-            .select('session_id,student_id,status')
-            .in('session_id', chunk)
-            .order('session_id')
-            .order('student_id')
-            .range(from, to)
-        ),
+    const [metricsRpcRes, labLogRes] = await Promise.all([
+      supabase.rpc('get_hod_dashboard_metrics', {
+        p_branch_id: scope.branchId ?? null,
+        p_academic_level: scope.academicLevel ?? null,
+        p_year: yearFilter || null,
+        p_semester: semesterFilter || null,
+        p_class: classFilter || null,
+        p_date_from: startDate || null,
+        p_date_to: endDate || null,
+      }),
       labRes.error
         ? Promise.resolve({ data: [] as LabStatusRow[], error: labRes.error })
         : resolvedDept
@@ -658,6 +682,32 @@ const HodDashboard: React.FC = () => {
               .range(from, to)
           ),
     ]);
+
+    let recRes: { data: LectureRecordRow[]; error: PostgrestErrorLike | null } = {
+      data: [],
+      error: null,
+    };
+
+    if (!metricsRpcRes.error && metricsRpcRes.data && typeof metricsRpcRes.data === 'object') {
+      setServerMetricsMode(true);
+      setServerAgg(metricsRpcRes.data as HodServerMetrics);
+    } else if (lecRes.error) {
+      setServerMetricsMode(false);
+      setServerAgg(null);
+      recRes = { data: [], error: lecRes.error };
+    } else if (isMissingRpcError(metricsRpcRes.error, 'get_hod_dashboard_metrics') || metricsRpcRes.error) {
+      setServerMetricsMode(false);
+      setServerAgg(null);
+      recRes = await fetchByIdsChunked<LectureRecordRow>(deptSessionIds, (chunk, from, to) =>
+        supabase
+          .from('theory_attendance_records')
+          .select('session_id,student_id,status')
+          .in('session_id', chunk)
+          .order('session_id')
+          .order('student_id')
+          .range(from, to)
+      );
+    }
 
     const nextErrors: Partial<Record<QueryKey, string>> = {};
     const recordError = (key: QueryKey, err: PostgrestErrorLike | string | null) => {
@@ -688,7 +738,7 @@ const HodDashboard: React.FC = () => {
 
     const coreKeys: QueryKey[] = ['students', 'faculty', 'lectures', 'records', 'practicals'];
     if (coreKeys.every((k) => Boolean(nextErrors[k]))) {
-      setError(nextErrors.students ?? 'Unable to load department analytics from Supabase.');
+      setError(nextErrors.students ?? 'Unable to load department analytics.');
     }
 
     setClassrooms(crRes.error ? [] : crRes.data.filter((c: any) => matchesHodRecordScope(c, scope, branchList)));
@@ -756,6 +806,29 @@ const HodDashboard: React.FC = () => {
   useEffect(() => {
     if (role === 'HOD') loadAnalytics(false);
   }, [role, loadAnalytics]);
+
+  useEffect(() => {
+    if (role !== 'HOD' || !serverMetricsMode) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('get_hod_dashboard_metrics', {
+        p_branch_id: hodScope?.branchId ?? null,
+        p_academic_level: hodScope?.academicLevel ?? null,
+        p_year: yearFilter || null,
+        p_semester: semesterFilter || null,
+        p_class: classFilter || null,
+        p_date_from: startDate || null,
+        p_date_to: endDate || null,
+      });
+      if (active && !rpcErr && rpcData && typeof rpcData === 'object') {
+        setServerAgg(rpcData as HodServerMetrics);
+      }
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [role, serverMetricsMode, hodScope?.branchId, hodScope?.academicLevel, yearFilter, semesterFilter, classFilter, startDate, endDate]);
 
   // Filter options derived strictly from live database rows
   const yearOptions = useMemo(
@@ -1024,22 +1097,33 @@ const HodDashboard: React.FC = () => {
     if (queryErrors.lectures || queryErrors.records || queryErrors.students) {
       return { pct: null as number | null, subtitle: 'Attendance data unavailable' };
     }
-    const sessionIds = new Set(filteredLectures.map((l) => l.id));
-    const filteredStudentIds = new Set(filteredStudents.map((s) => s.id));
-    let present = 0;
-    let total = 0;
-    lectureRecords.forEach((rec) => {
-      if (sessionIds.has(rec.session_id) && filteredStudentIds.has(rec.student_id)) {
-        total += 1;
-        if (rec.status === 'PRESENT') present += 1;
+    if (serverMetricsMode && serverAgg) {
+      const total = Number(serverAgg.total_marked_records ?? 0);
+      const present = Number(serverAgg.total_present_records ?? 0);
+      if (total > 0) {
+        return {
+          pct: Math.round((present / total) * 1000) / 10,
+          subtitle: `${present}/${total} marked records`,
+        };
       }
-    });
+    } else {
+      const sessionIds = new Set(filteredLectures.map((l) => l.id));
+      const filteredStudentIds = new Set(filteredStudents.map((s) => s.id));
+      let present = 0;
+      let total = 0;
+      lectureRecords.forEach((rec) => {
+        if (sessionIds.has(rec.session_id) && filteredStudentIds.has(rec.student_id)) {
+          total += 1;
+          if (rec.status === 'PRESENT') present += 1;
+        }
+      });
 
-    if (total > 0) {
-      return {
-        pct: Math.round((present / total) * 1000) / 10,
-        subtitle: `${present}/${total} marked records`,
-      };
+      if (total > 0) {
+        return {
+          pct: Math.round((present / total) * 1000) / 10,
+          subtitle: `${present}/${total} marked records`,
+        };
+      }
     }
 
     if (startDate || endDate) {
@@ -1064,6 +1148,8 @@ const HodDashboard: React.FC = () => {
     queryErrors.lectures,
     queryErrors.records,
     queryErrors.students,
+    serverMetricsMode,
+    serverAgg,
     filteredLectures,
     filteredStudents,
     lectureRecords,
@@ -1073,6 +1159,27 @@ const HodDashboard: React.FC = () => {
 
   // Attendance Trend Chart Points (grouped by active lecture date, sorted chronologically, last 12 active dates)
   const trendPoints: AttendanceTrendPoint[] = useMemo(() => {
+    if (serverMetricsMode && serverAgg) {
+      return (serverAgg.trend_points ?? [])
+        .filter((v) => Number(v.total_count) > 0)
+        .map((v) => {
+          const d = new Date(`${v.date}T00:00:00`);
+          const label = Number.isNaN(d.getTime())
+            ? v.date
+            : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+          const total = Number(v.total_count);
+          const present = Number(v.present_count);
+          return {
+            date: v.date,
+            label,
+            attendancePct: Math.round((present / total) * 1000) / 10,
+            sessionsCount: Number(v.sessions_count),
+            presentCount: present,
+            totalCount: total,
+          };
+        });
+    }
+
     const studentSet = new Set(filteredStudents.map((s) => s.id));
     const sessById = new Map(filteredLectures.map((l) => [l.id, l]));
     const dateAgg = new Map<
@@ -1117,7 +1224,7 @@ const HodDashboard: React.FC = () => {
           totalCount: v.total,
         };
       });
-  }, [filteredLectures, filteredStudents, lectureRecords]);
+  }, [serverMetricsMode, serverAgg, filteredLectures, filteredStudents, lectureRecords]);
 
   // Subject-wise Performance Statistics (case/whitespace normalized across allocations, lectures, practicals)
   const subjectMetrics: SubjectMetricRow[] = useMemo(() => {
@@ -1175,15 +1282,23 @@ const HodDashboard: React.FC = () => {
       }
     });
 
-    lectureRecords.forEach((rec) => {
-      if (!studentSet.has(rec.student_id)) return;
-      const subjKey = sessSubjKeyMap.get(rec.session_id);
-      if (!subjKey) return;
-      const cur = map.get(subjKey);
-      if (!cur) return;
-      cur.total += 1;
-      if (rec.status === 'PRESENT') cur.present += 1;
-    });
+    if (serverMetricsMode && serverAgg) {
+      (serverAgg.subject_counts ?? []).forEach((sc) => {
+        const cur = ensure(sc.subject_name);
+        cur.total += Number(sc.total_count ?? 0);
+        cur.present += Number(sc.present_count ?? 0);
+      });
+    } else {
+      lectureRecords.forEach((rec) => {
+        if (!studentSet.has(rec.student_id)) return;
+        const subjKey = sessSubjKeyMap.get(rec.session_id);
+        if (!subjKey) return;
+        const cur = map.get(subjKey);
+        if (!cur) return;
+        cur.total += 1;
+        if (rec.status === 'PRESENT') cur.present += 1;
+      });
+    }
 
     return Array.from(map.values())
       .map((data) => ({
@@ -1247,9 +1362,21 @@ const HodDashboard: React.FC = () => {
 
   // Per-student overall attendance aggregated from real marked session records in current filters
   const studentAttendanceById = useMemo(() => {
+    const totals = new Map<string, { present: number; total: number }>();
+    if (serverMetricsMode && serverAgg) {
+      (serverAgg.student_counts ?? []).forEach((sc) => {
+        if (sc.student_id) {
+          totals.set(sc.student_id, {
+            present: Number(sc.present_count ?? 0),
+            total: Number(sc.total_count ?? 0),
+          });
+        }
+      });
+      return totals;
+    }
+
     const sessionIds = new Set(filteredLectures.map((l) => l.id));
     const studentIds = new Set(filteredStudents.map((s) => s.id));
-    const totals = new Map<string, { present: number; total: number }>();
     lectureRecords.forEach((rec) => {
       if (!sessionIds.has(rec.session_id) || !studentIds.has(rec.student_id)) return;
       const cur = totals.get(rec.student_id) ?? { present: 0, total: 0 };
@@ -1258,7 +1385,7 @@ const HodDashboard: React.FC = () => {
       totals.set(rec.student_id, cur);
     });
     return totals;
-  }, [filteredLectures, filteredStudents, lectureRecords]);
+  }, [serverMetricsMode, serverAgg, filteredLectures, filteredStudents, lectureRecords]);
 
   // Defaulter Students & Breakdown (synced with live theory_attendance_records + campus_settings threshold)
   const defaulterStudents = useMemo(() => {
@@ -1291,24 +1418,40 @@ const HodDashboard: React.FC = () => {
       }
     >();
 
-    lectureRecords.forEach((rec) => {
-      const sess = filteredSessionMap.get(rec.session_id);
-      const stu = studentMap.get(rec.student_id);
-      if (!sess || !stu) return;
-      const subjDisplay = sess.subject_name.trim() || 'Unspecified';
-      const key = `${stu.id}::${normalizeKey(subjDisplay)}`;
-      const cur = agg.get(key) ?? {
-        student: stu,
-        subject: subjDisplay,
-        present: 0,
-        total: 0,
-        latestDate: sess.lecture_date,
-      };
-      cur.total += 1;
-      if (rec.status === 'PRESENT') cur.present += 1;
-      if (sess.lecture_date > cur.latestDate) cur.latestDate = sess.lecture_date;
-      agg.set(key, cur);
-    });
+    if (serverMetricsMode && serverAgg) {
+      (serverAgg.student_subject_counts ?? []).forEach((ssc) => {
+        const stu = studentMap.get(ssc.student_id);
+        if (!stu) return;
+        const subjDisplay = ssc.subject_name.trim() || 'Unspecified';
+        const key = `${stu.id}::${normalizeKey(subjDisplay)}`;
+        agg.set(key, {
+          student: stu,
+          subject: subjDisplay,
+          present: Number(ssc.present_count ?? 0),
+          total: Number(ssc.total_count ?? 0),
+          latestDate: ssc.latest_date,
+        });
+      });
+    } else {
+      lectureRecords.forEach((rec) => {
+        const sess = filteredSessionMap.get(rec.session_id);
+        const stu = studentMap.get(rec.student_id);
+        if (!sess || !stu) return;
+        const subjDisplay = sess.subject_name.trim() || 'Unspecified';
+        const key = `${stu.id}::${normalizeKey(subjDisplay)}`;
+        const cur = agg.get(key) ?? {
+          student: stu,
+          subject: subjDisplay,
+          present: 0,
+          total: 0,
+          latestDate: sess.lecture_date,
+        };
+        cur.total += 1;
+        if (rec.status === 'PRESENT') cur.present += 1;
+        if (sess.lecture_date > cur.latestDate) cur.latestDate = sess.lecture_date;
+        agg.set(key, cur);
+      });
+    }
 
     const subjectRows: {
       studentId: string;
@@ -1565,14 +1708,9 @@ const HodDashboard: React.FC = () => {
               </span>
             </div>
 
-            <div>
-              <h1 className="page-title">
-                {hodName ? `Welcome, ${hodName}` : 'HOD Executive Dashboard'}
-              </h1>
-              <p className="page-subtitle">
-                Departmental attendance health, timetable compliance, pending approvals, and faculty &amp; student overview.
-              </p>
-            </div>
+            <h1 className="page-title">
+              {hodName ? `Welcome, ${hodName}` : 'HOD Dashboard'}
+            </h1>
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2.5 shrink-0">
@@ -1717,7 +1855,7 @@ const HodDashboard: React.FC = () => {
 
       {!loading && !error && partialFeedErrorCount > 0 && (
         <p role="alert" className="alert-warn">
-          Some database analytics feeds ({Object.keys(queryErrors).join(', ')}) failed to load. Affected figures show as unavailable.
+          Some department metrics are temporarily unavailable.
         </p>
       )}
 
@@ -2386,12 +2524,7 @@ const HodDashboard: React.FC = () => {
             {/* D. Pending Actions */}
             <section id="hod-pending-actions" className="card-fintech space-y-4" aria-label="Pending Actions">
               <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-                <div>
-                  <h2 className="section-title">Pending Actions</h2>
-                  <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                    Items awaiting HOD review or attention
-                  </p>
-                </div>
+                <h2 className="section-title">Pending Actions</h2>
                 <span className={notificationItems.length > 0 ? 'badge-amber tabular-nums' : 'badge-green tabular-nums'}>
                   {notificationItems.length} queue
                 </span>
@@ -2601,6 +2734,8 @@ const HodDashboard: React.FC = () => {
                 })}
               </div>
             </section>
+
+            <MfaEnrollmentPanel />
           </div>
         </div>
       )}
@@ -2611,12 +2746,7 @@ const HodDashboard: React.FC = () => {
           {/* Recent Activities Timeline */}
           <section className="card-fintech space-y-4" aria-label="Recent Department Activities">
             <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-              <div>
-                <h2 className="section-title">Recent Activities &amp; Sessions</h2>
-                <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                  Latest events, lectures, and practicals in scope
-                </p>
-              </div>
+              <h2 className="section-title">Recent Activities &amp; Sessions</h2>
               <Link
                 to="/hod/allocations"
                 className="no-print btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#111B40]"
@@ -2673,12 +2803,7 @@ const HodDashboard: React.FC = () => {
           {/* Department Notices */}
           <section className="card-fintech space-y-4" aria-label="Department Notices">
             <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-              <div>
-                <h2 className="section-title">Department Notices</h2>
-                <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                  Published faculty and departmental announcements
-                </p>
-              </div>
+              <h2 className="section-title">Department Notices</h2>
               <span className="badge-cyan tabular-nums">
                 {queryErrors.announcements ? 'Unavailable' : `${filteredAnnouncements.length} published`}
               </span>

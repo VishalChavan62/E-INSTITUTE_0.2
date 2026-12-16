@@ -4,7 +4,7 @@ import { FlaskConical } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
-import { fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
+import { fetchAllPages, fetchBranchesSafe, fetchKeysetPage, KeysetCursor } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
@@ -54,6 +54,10 @@ const HodPracticalAttendancePage: React.FC = () => {
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semMigrationPending, setSemMigrationPending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<KeysetCursor | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [keysetActive, setKeysetActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [yearFilter, setYearFilter] = useState('');
@@ -73,23 +77,49 @@ const HodPracticalAttendancePage: React.FC = () => {
     if (scope.invalid || !scope.branchName) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setRows([]);
+      setNextCursor(null);
+      setHasMore(false);
       setLoading(false);
       return;
     }
 
-    const [attRes, semRes] = await Promise.all([
-      fetchAllPages<PracticalAttendanceRow>((from, to) =>
-        supabase
-          .from('practical_attendance')
-          .select(
-            'id,status,recorded_at,practical:practical_id(title,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date,practical_time),student:student_id(roll_no,name)'
-          )
-          .order('recorded_at', { ascending: false })
-          .order('id')
-          .range(from, to)
-      ),
+    const [ksRes, semRes] = await Promise.all([
+      fetchKeysetPage<PracticalAttendanceRow>({
+        kind: 'practical_attendance',
+        limit: 100,
+        branchId: scope.branchId ?? null,
+        academicLevel: scope.academicLevel ?? null,
+      }),
       fetchSemestersSafe(),
     ]);
+
+    if (!ksRes.error && !ksRes.rpcMissing) {
+      if (semRes.error) {
+        setError(semRes.error);
+      } else {
+        setRows(
+          ksRes.items.filter((r) => r.practical && matchesHodRecordScope(r.practical, scope, branches))
+        );
+        setNextCursor(ksRes.nextCursor);
+        setHasMore(ksRes.hasMore);
+        setKeysetActive(true);
+        setSemesters(semRes.data);
+        setSemMigrationPending(semRes.migrationPending);
+      }
+      setLoading(false);
+      return;
+    }
+
+    const attRes = await fetchAllPages<PracticalAttendanceRow>((from, to) =>
+      supabase
+        .from('practical_attendance')
+        .select(
+          'id,status,recorded_at,practical:practical_id(title,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date,practical_time),student:student_id(roll_no,name)'
+        )
+        .order('recorded_at', { ascending: false })
+        .order('id')
+        .range(from, to)
+    );
 
     if (attRes.error || semRes.error) {
       setError(semRes.error || sanitizeErrorMessage(attRes.error, 'Failed to load practical attendance.'));
@@ -97,11 +127,67 @@ const HodPracticalAttendancePage: React.FC = () => {
       setRows(
         (attRes.data ?? []).filter((r) => r.practical && matchesHodRecordScope(r.practical, scope, branches))
       );
+      setNextCursor(null);
+      setHasMore(false);
+      setKeysetActive(false);
       setSemesters(semRes.data);
       setSemMigrationPending(semRes.migrationPending);
     }
     setLoading(false);
   }, []);
+
+  const loadMoreAttendance = useCallback(async () => {
+    if (!hodScope || loadingMore || !nextCursor || !keysetActive) return;
+    setLoadingMore(true);
+    const bRes = await fetchBranchesSafe();
+    const ksRes = await fetchKeysetPage<PracticalAttendanceRow>({
+      kind: 'practical_attendance',
+      limit: 100,
+      cursor: nextCursor,
+      branchId: hodScope.branchId ?? null,
+      academicLevel: hodScope.academicLevel ?? null,
+    });
+    if (ksRes.error) {
+      setError(sanitizeErrorMessage(ksRes.error, 'Failed to load more practical attendance rows.'));
+    } else {
+      const scoped = ksRes.items.filter(
+        (r) => r.practical && matchesHodRecordScope(r.practical, hodScope, bRes.data)
+      );
+      setRows((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...scoped.filter((x) => !seen.has(x.id))];
+      });
+      setNextCursor(ksRes.nextCursor);
+      setHasMore(ksRes.hasMore);
+    }
+    setLoadingMore(false);
+  }, [hodScope, loadingMore, nextCursor, keysetActive]);
+
+  const loadAllForExport = useCallback(async () => {
+    if (!hodScope || loadingMore) return;
+    setLoadingMore(true);
+    const bRes = await fetchBranchesSafe();
+    const attRes = await fetchAllPages<PracticalAttendanceRow>((from, to) =>
+      supabase
+        .from('practical_attendance')
+        .select(
+          'id,status,recorded_at,practical:practical_id(title,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date,practical_time),student:student_id(roll_no,name)'
+        )
+        .order('recorded_at', { ascending: false })
+        .order('id')
+        .range(from, to)
+    );
+    if (attRes.error) {
+      setError(sanitizeErrorMessage(attRes.error, 'Failed to load full practical attendance list.'));
+    } else {
+      setRows(
+        (attRes.data ?? []).filter((r) => r.practical && matchesHodRecordScope(r.practical, hodScope, bRes.data))
+      );
+      setHasMore(false);
+      setNextCursor(null);
+    }
+    setLoadingMore(false);
+  }, [hodScope, loadingMore]);
 
   useEffect(() => {
     if (role === 'HOD') loadAttendance();
@@ -175,8 +261,8 @@ const HodPracticalAttendancePage: React.FC = () => {
         title="Practical Attendance"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch scope: ${formatHodScopeLabel(hodScope)} · Monitor student practical attendance.`
-            : 'Monitor student practical attendance across branch classes.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         badge={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -368,6 +454,31 @@ const HodPracticalAttendancePage: React.FC = () => {
               ))}
             </tbody>
           </table>
+          {hasMore && (
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] px-4 py-3 text-xs dark:border-[#3B82F6]/20">
+              <span className="text-[#475569] dark:text-[#B8C7E8]">
+                Showing first {rows.length} recent records for fast load.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadMoreAttendance}
+                  className="btn-fintech-secondary text-xs"
+                >
+                  {loadingMore ? 'Loading...' : 'Load Next 100'}
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadAllForExport}
+                  className="btn-fintech text-xs"
+                >
+                  Load All for Report
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

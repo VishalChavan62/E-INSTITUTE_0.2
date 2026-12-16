@@ -15,7 +15,7 @@ import {
   ALLOWED_SPREADSHEET_EXTENSIONS,
   MAX_SPREADSHEET_SIZE_BYTES,
   sanitizeErrorMessage,
-  validateUploadFile,
+  validateUploadFileAsync,
 } from '../../lib/security';
 import { SemesterRow } from '../../lib/semesterHelpers';
 import {
@@ -64,6 +64,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
   const [execError, setExecError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<ImportBatchExecutionResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importLockRef = useRef(false);
 
   useEffect(() => {
     if (!fileBuffer || !fileName) {
@@ -109,7 +110,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
     setExecError(null);
     setImportResult(null);
 
-    const check = validateUploadFile(file, {
+    const check = await validateUploadFileAsync(file, {
       allowedExtensions: ALLOWED_SPREADSHEET_EXTENSIONS,
       maxSizeBytes: MAX_SPREADSHEET_SIZE_BYTES,
     });
@@ -124,6 +125,10 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
       if (mode === 'ADMIN') {
         const XLSX = await import('xlsx');
         const wb = XLSX.read(buf, { type: 'array', bookSheets: true });
+        if ((wb.SheetNames?.length ?? 0) > 25) {
+          setFileError('Workbook exceeds maximum supported limit of 25 sheets.');
+          return;
+        }
         const inferred = inferCourseTypeFromWorkbook(file.name, wb.SheetNames ?? []);
         if (inferred) setCourseType(inferred);
       }
@@ -145,7 +150,8 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
   };
 
   const handleConfirmImport = async () => {
-    if (!parsed || !parsed.canImport || importing) return;
+    if (!parsed || !parsed.canImport || importing || importLockRef.current) return;
+    importLockRef.current = true;
     setExecError(null);
     setImportProgress({ processed: 0, total: parsed.readyRows.length, imported: 0, skipped: 0, failed: 0 });
     setImporting(true);
@@ -171,6 +177,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
     } finally {
       setImporting(false);
       setImportProgress(null);
+      importLockRef.current = false;
     }
   };
 
@@ -182,15 +189,12 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
         <div>
           <h2 className="section-title flex items-center gap-2">
             <FileSpreadsheet className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-            Multi-Sheet Student Excel Import &amp; Account Provisioning
+            Student Excel Import
           </h2>
           <p className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
-            Upload <strong>Diploma_Students_Template.xlsx</strong> or <strong>Degree_Students_Template.xlsx</strong> using{' '}
-            <code className="font-mono">Branch_Class</code> sheet names (e.g. <code className="font-mono">Computer_A</code>,{' '}
-            <code className="font-mono">CS-IOT_A</code>) and columns{' '}
-            <code className="font-mono">ROLL_NO | NAME | SEMESTER | EMAIL | PASSWORD | ID</code>. Leave{' '}
-            <code className="font-mono">PASSWORD</code> and <code className="font-mono">ID</code> empty — unique Student IDs
-            and temporary recovery credentials are generated automatically.
+            Sheets: <code className="font-mono">Branch_Class</code> (e.g. <code className="font-mono">Computer_A</code>). Columns:{' '}
+            <code className="font-mono">ROLL_NO | NAME | SEMESTER | EMAIL | PASSWORD | ID</code> (leave{' '}
+            <code className="font-mono">PASSWORD</code> and <code className="font-mono">ID</code> blank).
           </p>
         </div>
         {fileBuffer && (
@@ -345,11 +349,11 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <span className="text-xs text-[#475569] dark:text-[#B8C7E8]">
               {parsed.canImport
-                ? 'All sheets validated cleanly. Click confirm to create student records, unique Student IDs, and temporary passwords.'
+                ? 'Ready to import students and generate credentials.'
                 : parsed.validationErrors.length > 0
-                ? 'Import blocked until all sheet/row errors are resolved.'
+                ? 'Fix errors before importing.'
                 : parsed.skippedExistingRows.length > 0
-                ? 'All non-empty student rows already exist in the database.'
+                ? 'All rows already exist.'
                 : 'No valid rows available.'}
             </span>
             <button
@@ -361,8 +365,8 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
               <Upload className="h-4 w-4" aria-hidden="true" />
               {importing
                 ? importProgress
-                  ? `Provisioning ${importProgress.processed}/${importProgress.total} Student(s)...`
-                  : 'Provisioning Students & Auth Accounts...'
+                  ? `Importing ${importProgress.processed}/${importProgress.total}…`
+                  : 'Importing students…'
                 : `Confirm & Import ${parsed.readyRows.length} Student(s)`}
             </button>
           </div>
@@ -382,7 +386,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
               </div>
               <p className="text-xs text-emerald-800 dark:text-emerald-300">
                 <KeyRound className="inline h-3.5 w-3.5 mr-1" aria-hidden="true" />
-                <strong>One-Time Initial Credentials:</strong> Temporary passwords are displayed only once and stored ONLY as salted cryptographic recovery hashes. Download the CSV now before leaving this page.
+                <strong>One-Time Passwords:</strong> Shown once only. Download CSV before leaving this page.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -445,7 +449,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
 
           {importResult.results.some((r) => r.status === 'FAILED') && (
             <div className="rounded-lg border border-rose-200 bg-rose-50/80 p-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
-              <strong>Failed Provisioning Rows:</strong>
+              <strong>Failed Rows:</strong>
               <ul className="list-disc pl-5 mt-1 space-y-0.5 max-h-32 overflow-y-auto">
                 {importResult.results
                   .filter((r) => r.status === 'FAILED')

@@ -82,164 +82,177 @@ export async function provisionAdminHodAccount(
   const employeeId = input.employeeId?.trim() || null;
   const branchId = input.branchId || null;
 
-  const [{ data: existingProf }, { data: existingHod }] = await Promise.all([
-    client.from('profiles').select('id').ilike('email', email).limit(1).maybeSingle(),
-    client.from('hods').select('id').ilike('email', email).limit(1).maybeSingle(),
-  ]);
-
-  if (existingProf?.id || existingHod?.id) {
+  if (inFlightAdminEmails.has(email)) {
     return {
       ok: false,
-      error: `An institutional account with email "${email}" already exists.`,
+      errorCategory: 'duplicate',
+      error: `An HOD creation request for "${email}" is already in progress. Please wait for it to finish.`,
     };
   }
 
-  const { data: currentAuth } = await client.auth.getSession();
-  if (!isSessionTokenValid(currentAuth.session)) {
-    return {
-      ok: false,
-      error: 'Your administrator session expired. Please sign in again.',
-    };
-  }
-
-  // Primary Path: Privileged Edge Function
+  inFlightAdminEmails.add(email);
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
-      body: {
-        action: 'create_hod',
-        name,
-        email,
-        employeeId,
-        branchId,
-        password: input.password,
-        accountStatus: input.accountStatus,
-        replaceExisting: input.replaceExisting,
-        mustChangePassword: input.mustChangePassword,
+    const [{ data: existingProf }, { data: existingHod }] = await Promise.all([
+      client.from('profiles').select('id').ilike('email', email).limit(1).maybeSingle(),
+      client.from('hods').select('id').ilike('email', email).limit(1).maybeSingle(),
+    ]);
+
+    if (existingProf?.id || existingHod?.id) {
+      return {
+        ok: false,
+        error: `An institutional account with email "${email}" already exists.`,
+      };
+    }
+
+    const { data: currentAuth } = await client.auth.getSession();
+    if (!isSessionTokenValid(currentAuth.session)) {
+      return {
+        ok: false,
+        error: 'Your administrator session expired. Please sign in again.',
+      };
+    }
+
+    // Primary Path: Privileged Edge Function
+    try {
+      const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
+        body: {
+          action: 'create_hod',
+          name,
+          email,
+          employeeId,
+          branchId,
+          password: input.password,
+          accountStatus: input.accountStatus,
+          replaceExisting: input.replaceExisting,
+          mustChangePassword: input.mustChangePassword,
+        },
+      });
+
+      const payloadErr = (fnData as { error?: string } | null)?.error;
+      if (!fnErr && !payloadErr) {
+        return {
+          ok: true,
+          method: 'edge',
+          userId: (fnData as { userId?: string } | null)?.userId,
+          hodId: (fnData as { hodId?: string } | null)?.hodId,
+        };
+      }
+
+      const inspected = await inspectEdgeInvokeFailure(
+        fnData,
+        fnErr,
+        'Unable to provision HOD account.'
+      );
+      if (!inspected.fallbackAllowed) {
+        return { ok: false, error: inspected.errorMessage };
+      }
+    } catch {
+      // Edge Function unavailable -> continue with isolated ephemeral client + SQL RPC
+    }
+
+    // Fallback Path: Isolated non-persisted Auth signUp (preserves Admin's browser session)
+    const ephemeralAuth = makeEphemeral();
+    const { data: signUpData, error: signUpErr } = await ephemeralAuth.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: {
+          role: 'HOD',
+          name,
+          department: input.branchName ?? undefined,
+          must_change_password: input.mustChangePassword,
+        },
       },
     });
 
-    const payloadErr = (fnData as { error?: string } | null)?.error;
-    if (!fnErr && !payloadErr) {
+    if (signUpErr) {
       return {
-        ok: true,
-        method: 'edge',
-        userId: (fnData as { userId?: string } | null)?.userId,
-        hodId: (fnData as { hodId?: string } | null)?.hodId,
+        ok: false,
+        error: sanitizeErrorMessage(signUpErr, 'Unable to create HOD authentication account.'),
       };
     }
 
-    const inspected = await inspectEdgeInvokeFailure(
-      fnData,
-      fnErr,
-      'Unable to provision HOD account.'
+    const newUserId = signUpData?.user?.id;
+    const hasIdentities =
+      Array.isArray(signUpData?.user?.identities) && signUpData.user.identities.length > 0;
+
+    if (!isValidUuid(newUserId) || !hasIdentities) {
+      return {
+        ok: false,
+        error: `An authentication account with email "${email}" already exists. Use a unique institutional email.`,
+      };
+    }
+
+    const { data: registeredHodId, error: regErr } = await client.rpc('admin_register_hod_profile', {
+      p_user_id: newUserId,
+      p_name: name,
+      p_email: email,
+      p_employee_id: employeeId,
+      p_branch_id: branchId,
+      p_status: input.accountStatus,
+      p_replace_existing: input.replaceExisting,
+      p_must_change_password: input.mustChangePassword,
+    });
+
+    if (regErr) {
+      return {
+        ok: false,
+        error: sanitizeErrorMessage(regErr, 'Auth user created, but HOD profile/branch assignment failed.'),
+      };
+    }
+
+    // Confirm email confirmation status cleanly via migration 025 RPC
+    const { data: confirmData, error: confirmErr } = await client.rpc(
+      'admin_confirm_provisioned_user',
+      { p_user_id: newUserId, p_email: email }
     );
-    if (!inspected.fallbackAllowed) {
-      return { ok: false, error: inspected.errorMessage };
-    }
-  } catch {
-    // Edge Function unavailable -> continue with isolated ephemeral client + SQL RPC
-  }
 
-  // Fallback Path: Isolated non-persisted Auth signUp (preserves Admin's browser session)
-  const ephemeralAuth = makeEphemeral();
-  const { data: signUpData, error: signUpErr } = await ephemeralAuth.auth.signUp({
-    email,
-    password: input.password,
-    options: {
-      data: {
-        role: 'HOD',
-        name,
-        department: input.branchName ?? undefined,
-        must_change_password: input.mustChangePassword,
-      },
-    },
-  });
-
-  if (signUpErr) {
-    return {
-      ok: false,
-      error: sanitizeErrorMessage(signUpErr, 'Unable to create HOD authentication account.'),
-    };
-  }
-
-  const newUserId = signUpData?.user?.id;
-  const hasIdentities =
-    Array.isArray(signUpData?.user?.identities) && signUpData.user.identities.length > 0;
-
-  if (!isValidUuid(newUserId) || !hasIdentities) {
-    return {
-      ok: false,
-      error: `An authentication account with email "${email}" already exists. Use a unique institutional email.`,
-    };
-  }
-
-  const { data: registeredHodId, error: regErr } = await client.rpc('admin_register_hod_profile', {
-    p_user_id: newUserId,
-    p_name: name,
-    p_email: email,
-    p_employee_id: employeeId,
-    p_branch_id: branchId,
-    p_status: input.accountStatus,
-    p_replace_existing: input.replaceExisting,
-    p_must_change_password: input.mustChangePassword,
-  });
-
-  if (regErr) {
-    return {
-      ok: false,
-      error: sanitizeErrorMessage(regErr, 'Auth user created, but HOD profile/branch assignment failed.'),
-    };
-  }
-
-  // Confirm email confirmation status cleanly via migration 025 RPC
-  const { data: confirmData, error: confirmErr } = await client.rpc(
-    'admin_confirm_provisioned_user',
-    { p_user_id: newUserId, p_email: email }
-  );
-
-  const confirmRpcMissing = isRpcMissingError(confirmErr, 'admin_confirm_provisioned_user');
-  if (confirmErr && !confirmRpcMissing) {
-    return {
-      ok: false,
-      error: sanitizeErrorMessage(
-        confirmErr,
-        'HOD profile created, but email confirmation check failed.'
-      ),
-    };
-  }
-
-  if (confirmRpcMissing) {
-    if (signUpData.user?.email_confirmed_at) {
+    const confirmRpcMissing = isRpcMissingError(confirmErr, 'admin_confirm_provisioned_user');
+    if (confirmErr && !confirmRpcMissing) {
       return {
-        ok: true,
-        method: 'autoconfirm',
-        userId: newUserId,
-        hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
+        ok: false,
+        error: sanitizeErrorMessage(
+          confirmErr,
+          'HOD profile created, but email confirmation check failed.'
+        ),
       };
     }
-    return {
-      ok: false,
-      clearPasswords: true,
-      error:
-        'HOD record created, but email confirmation is pending because the administrative provisioning service has not been activated yet. Contact your system administrator before HOD sign-in.',
-    };
-  }
 
-  const confirmed = Boolean((confirmData as { confirmed?: boolean } | null)?.confirmed);
-  if (!confirmed && !signUpData.user?.email_confirmed_at) {
-    return {
-      ok: false,
-      clearPasswords: true,
-      error: 'HOD account created, but email confirmation could not be verified.',
-    };
-  }
+    if (confirmRpcMissing) {
+      if (signUpData.user?.email_confirmed_at) {
+        return {
+          ok: true,
+          method: 'autoconfirm',
+          userId: newUserId,
+          hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
+        };
+      }
+      return {
+        ok: false,
+        clearPasswords: true,
+        error:
+          'HOD record created, but email confirmation is pending because the administrative provisioning service has not been activated yet. Contact your system administrator before HOD sign-in.',
+      };
+    }
 
-  return {
-    ok: true,
-    method: 'rpc',
-    userId: newUserId,
-    hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
-  };
+    const confirmed = Boolean((confirmData as { confirmed?: boolean } | null)?.confirmed);
+    if (!confirmed && !signUpData.user?.email_confirmed_at) {
+      return {
+        ok: false,
+        clearPasswords: true,
+        error: 'HOD account created, but email confirmation could not be verified.',
+      };
+    }
+
+    return {
+      ok: true,
+      method: 'rpc',
+      userId: newUserId,
+      hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
+    };
+  } finally {
+    inFlightAdminEmails.delete(email);
+  }
 }
 
 /**

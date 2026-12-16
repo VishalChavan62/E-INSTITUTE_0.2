@@ -239,7 +239,9 @@ export function parseStudentImportWorkbookWithXlsx(
   }
 ): ParsedWorkbookResult {
   const { buffer, fileName, selectedCourseType, branches, semesters, existingStudents, hodScope } = params;
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const MAX_XLSX_SHEETS = 25;
+  const MAX_XLSX_RAW_ROWS_PER_SHEET = 6000;
+  const workbook = XLSX.read(buffer, { type: 'array', sheetRows: MAX_XLSX_RAW_ROWS_PER_SHEET });
   const sheetNames = workbook.SheetNames ?? [];
   const inferredCourseType = inferCourseTypeFromWorkbook(fileName, sheetNames);
 
@@ -247,6 +249,27 @@ export function parseStudentImportWorkbookWithXlsx(
   const readyRows: ParsedImportStudentRow[] = [];
   const skippedExistingRows: SkippedImportRow[] = [];
   const sheetSummaries: SheetSummary[] = [];
+
+  if (sheetNames.length > MAX_XLSX_SHEETS) {
+    validationErrors.push({
+      sheetName: 'Workbook',
+      rowNumber: 0,
+      roll_no: '',
+      message: `Workbook has ${sheetNames.length} sheets; maximum supported per import is ${MAX_XLSX_SHEETS}.`,
+    });
+    return {
+      courseType: selectedCourseType,
+      inferredCourseType,
+      sheets: [],
+      readyRows: [],
+      skippedExistingRows: [],
+      validationErrors,
+      totalRecords: 0,
+      missingOptionalEmailCount: 0,
+      duplicateWorkbookCount: 0,
+      canImport: false,
+    };
+  }
 
   if (sheetNames.length === 0) {
     validationErrors.push({
@@ -316,7 +339,20 @@ export function parseStudentImportWorkbookWithXlsx(
   let duplicateWorkbookCount = 0;
 
   for (const sheetName of sheetNames) {
-    const rawRowsAll = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[sheetName], {
+    const worksheet = workbook.Sheets[sheetName];
+    if (worksheet?.['!ref']) {
+      const range = XLSX.utils.decode_range(worksheet['!ref']);
+      if (range.e.r - range.s.r + 1 > MAX_XLSX_RAW_ROWS_PER_SHEET) {
+        validationErrors.push({
+          sheetName,
+          rowNumber: 0,
+          roll_no: '',
+          message: `Sheet exceeds safe parser ceiling of ${MAX_XLSX_RAW_ROWS_PER_SHEET} rows.`,
+        });
+        break;
+      }
+    }
+    const rawRowsAll = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
       defval: '',
     });
     const indexedNonEmpty = rawRowsAll

@@ -1,5 +1,5 @@
 // src/pages/student/StudentPracticalsPage.tsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -25,6 +25,7 @@ const StudentPracticalsPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -103,7 +104,7 @@ const StudentPracticalsPage: React.FC = () => {
 
   const handlePerformPractical = async (e: React.FormEvent, practical: any) => {
     e.preventDefault();
-    if (!student || submitting) return;
+    if (!student || submitLockRef.current || submitting) return;
     setError(null);
     setSuccess(null);
 
@@ -120,10 +121,12 @@ const StudentPracticalsPage: React.FC = () => {
     }
 
     // 2. Geofencing verification
+    submitLockRef.current = true;
     setSubmitting(true);
     const geo = await verifyCampusLocation();
     if (!geo.allowed || geo.lat === undefined || geo.lng === undefined) {
       setError(geo.reason ?? 'Geofencing verification failed. You must be inside campus.');
+      submitLockRef.current = false;
       setSubmitting(false);
       return;
     }
@@ -187,6 +190,7 @@ const StudentPracticalsPage: React.FC = () => {
       }
       setError(sanitizeErrorMessage(err, 'Failed to submit practical.'));
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };

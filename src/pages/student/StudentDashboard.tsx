@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { getCurrentStudentProfile, StudentProfile } from '../../lib/studentHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
+import { isMissingRpcError } from '../../lib/adminHelpers';
 import {
   fetchSemestersSafe,
   formatAcademicYearLabel,
@@ -84,7 +85,7 @@ const StudentDashboard: React.FC = () => {
         return q;
       };
 
-      const [annRes, defRes, ttRes, thRecRes] = await Promise.all([
+      const [annRes, defRes, ttRes, summaryRpcRes] = await Promise.all([
         runAnnQuery(),
         supabase
           .from('defaulter_activities')
@@ -108,12 +109,44 @@ const StudentDashboard: React.FC = () => {
           }
           return q;
         })(),
-        supabase
+        supabase.rpc('get_student_attendance_summary'),
+      ]);
+
+      let fallbackPresent: number | null = null;
+      let fallbackAbsent: number | null = null;
+      let fallbackTotal: number | null = null;
+      let fallbackPct: number | null = null;
+
+      if (!summaryRpcRes.error && summaryRpcRes.data && typeof summaryRpcRes.data === 'object') {
+        const s = summaryRpcRes.data as {
+          total_records?: number;
+          present_count?: number;
+          absent_count?: number;
+          attendance_percentage?: number;
+        };
+        fallbackTotal = Number(s.total_records ?? 0);
+        fallbackPresent = Number(s.present_count ?? 0);
+        fallbackAbsent = Number(s.absent_count ?? Math.max(0, fallbackTotal - fallbackPresent));
+        fallbackPct =
+          fallbackTotal > 0 ? Number(((fallbackPresent / fallbackTotal) * 100).toFixed(1)) : null;
+      } else if (!summaryRpcRes.error || isMissingRpcError(summaryRpcRes.error, 'get_student_attendance_summary') || summaryRpcRes.error) {
+        const thRecRes = await supabase
           .from('theory_attendance_records')
           .select('status')
           .eq('student_id', stu.id)
-          .range(0, 4999),
-      ]);
+          .range(0, 4999);
+        const records = thRecRes.data ?? [];
+        if (records.length > 0) {
+          fallbackTotal = records.length;
+          fallbackPresent = records.filter((r: any) => r.status === 'PRESENT').length;
+          fallbackAbsent = Math.max(0, fallbackTotal - fallbackPresent);
+          fallbackPct = Number(((fallbackPresent / fallbackTotal) * 100).toFixed(1));
+        } else {
+          fallbackTotal = 0;
+          fallbackPresent = 0;
+          fallbackAbsent = 0;
+        }
+      }
 
       if (annRes.error || defRes.error || ttRes.error) {
         setError(
@@ -140,15 +173,15 @@ const StudentDashboard: React.FC = () => {
         setAnnouncements(scopedAnns);
         setDefaulterActivities(defRes.data ?? []);
 
-        const records = thRecRes.data ?? [];
-        if (records.length > 0) {
-          const present = records.filter((r: any) => r.status === 'PRESENT').length;
-          const absent = Math.max(0, records.length - present);
-          const pct = (present / records.length) * 100;
-          setLiveAttendancePct(Number(pct.toFixed(1)));
-          setLiveAttendanceLabel(`${pct.toFixed(1)}%`);
-          setAttendanceCounts({ present, absent, total: records.length });
-          setLiveAttendanceLow(pct < 75);
+        if ((fallbackTotal ?? 0) > 0 && fallbackPct !== null) {
+          setLiveAttendancePct(fallbackPct);
+          setLiveAttendanceLabel(`${fallbackPct.toFixed(1)}%`);
+          setAttendanceCounts({
+            present: fallbackPresent ?? 0,
+            absent: fallbackAbsent ?? 0,
+            total: fallbackTotal ?? 0,
+          });
+          setLiveAttendanceLow(fallbackPct < 75);
         } else if (stu.attendance_percentage != null && Number(stu.attendance_percentage) < 100) {
           const pct = Number(stu.attendance_percentage);
           setLiveAttendancePct(Number(pct.toFixed(1)));

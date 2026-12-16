@@ -648,8 +648,7 @@ const InstituteSessionsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Institute Academic Sessions"
-        subtitle="Unified monitoring of Diploma & Degree theory lectures, practicals, attendance turnout, and today's schedule."
+        title="Academic Sessions"
         backTo="/admin"
         actions={
           <>

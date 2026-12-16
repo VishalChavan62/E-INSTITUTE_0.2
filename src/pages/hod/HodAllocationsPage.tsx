@@ -601,8 +601,8 @@ const HodAllocationsPage: React.FC = () => {
         title="Academic Allocation"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch scope: ${formatHodScopeLabel(hodScope)} · Manage seating, class, subject, lab assistant, and activity allocations.`
-            : 'Manage seating, class, subject, lab assistant, and activity allocations.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         backTo="/hod"
         backLabel="Back to Dashboard"
@@ -1162,7 +1162,7 @@ const HodAllocationsPage: React.FC = () => {
                                   .
                                 </>
                               ) : (
-                                'All eligible subjects for this Branch, Semester, and Class are currently allocated. Use Reassign below to change faculty or add more subjects under Subject Management.'
+                                'All eligible subjects are already allocated for this class.'
                               )}
                             </p>
                           )}

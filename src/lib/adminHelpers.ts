@@ -608,20 +608,39 @@ export async function fetchStudentsSafe(): Promise<{ data: AdminStudentRow[]; er
   return { data: [], error: sanitizeErrorMessage(withAuthCols.error, 'Unable to load student records.') };
 }
 
-const instituteNameCache = createTimedResource<string>(5 * 60 * 1000);
+const campusSettingsCache = createTimedResource<{
+  campusName: string;
+  attendanceThreshold: number;
+}>(5 * 60 * 1000);
 
 export function invalidateInstituteNameCache(): void {
-  instituteNameCache.invalidate();
+  campusSettingsCache.invalidate();
+}
+
+export async function fetchCampusSettingsSafe(
+  forceRefresh = false
+): Promise<{ campusName: string; attendanceThreshold: number }> {
+  return campusSettingsCache.get(
+    async () => {
+      const { data, error } = await supabase
+        .from('campus_settings')
+        .select('*')
+        .limit(1)
+        .maybeSingle();
+      const row = !error && data ? (data as { campus_name?: unknown; attendance_threshold?: unknown }) : null;
+      const campusName = String(row?.campus_name ?? '').trim() || 'E-Institute';
+      const rawThresh = Number(row?.attendance_threshold);
+      const attendanceThreshold =
+        Number.isFinite(rawThresh) && rawThresh > 0 && rawThresh <= 100 ? rawThresh : 75;
+      return { campusName, attendanceThreshold };
+    },
+    { force: forceRefresh, swr: true }
+  );
 }
 
 export async function fetchInstituteName(forceRefresh = false): Promise<string> {
-  return instituteNameCache.get(
-    async () => {
-      const { data } = await supabase.from('campus_settings').select('campus_name').limit(1).maybeSingle();
-      return (data?.campus_name ?? '').trim() || 'E-Institute';
-    },
-    { force: forceRefresh }
-  );
+  const cfg = await fetchCampusSettingsSafe(forceRefresh);
+  return cfg.campusName;
 }
 
 interface BranchIndex {
@@ -752,4 +771,85 @@ export function formatDateTimeShort(iso?: string | null): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export type KeysetResourceKind =
+  | 'theory_sessions'
+  | 'practicals'
+  | 'attendance_corrections'
+  | 'practical_attendance';
+
+export interface KeysetCursor {
+  cursor_date: string;
+  cursor_id: string;
+}
+
+export interface KeysetPageResult<T> {
+  items: T[];
+  hasMore: boolean;
+  nextCursor: KeysetCursor | null;
+  rpcMissing: boolean;
+  error: PostgrestErrorLike | null;
+}
+
+/** Checks whether an error indicates an un-applied Postgres RPC function (PGRST202 / 42883). */
+export function isMissingRpcError(err: PostgrestErrorLike | null | undefined, fnName?: string): boolean {
+  if (!err) return false;
+  const code = String(err.code ?? '').trim().toUpperCase();
+  const msg = String(err.message ?? '').toLowerCase();
+  if (code === 'PGRST202' || code === '42883') return true;
+  if (fnName && msg.includes(fnName.toLowerCase()) && (msg.includes('not found') || msg.includes('does not exist'))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Keyset cursor pagination helper backed by public.get_sessions_keyset_page (migration 038).
+ * Reports `rpcMissing: true` when 038 has not been applied so pages fall back cleanly.
+ */
+export async function fetchKeysetPage<T>(params: {
+  kind: KeysetResourceKind;
+  limit?: number;
+  cursor?: KeysetCursor | null;
+  branchId?: string | null;
+  academicLevel?: AcademicLevel | null;
+  semester?: string | null;
+  status?: string | null;
+  search?: string | null;
+}): Promise<KeysetPageResult<T>> {
+  const { data, error } = await supabase.rpc('get_sessions_keyset_page', {
+    p_kind: params.kind,
+    p_limit: params.limit ?? 50,
+    p_cursor_date: params.cursor?.cursor_date ?? null,
+    p_cursor_id: params.cursor?.cursor_id ?? null,
+    p_branch_id: params.branchId ?? null,
+    p_academic_level: params.academicLevel ?? null,
+    p_semester: params.semester ?? null,
+    p_status: params.status ?? null,
+    p_search: params.search ?? null,
+  });
+
+  if (error) {
+    return {
+      items: [],
+      hasMore: false,
+      nextCursor: null,
+      rpcMissing: isMissingRpcError(error, 'get_sessions_keyset_page'),
+      error,
+    };
+  }
+
+  const payload = (data ?? {}) as {
+    items?: T[];
+    has_more?: boolean;
+    next_cursor?: KeysetCursor | null;
+  };
+  return {
+    items: Array.isArray(payload.items) ? payload.items : [],
+    hasMore: Boolean(payload.has_more),
+    nextCursor: payload.next_cursor ?? null,
+    rpcMissing: false,
+    error: null,
+  };
 }

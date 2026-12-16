@@ -145,6 +145,7 @@ const FacultyAttendancePage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const saveLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -156,6 +157,7 @@ const FacultyAttendancePage: React.FC = () => {
   const [corrReason, setCorrReason] = useState('');
   const [corrFilter, setCorrFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [submittingCorr, setSubmittingCorr] = useState(false);
+  const corrLockRef = useRef(false);
 
   const loadFacultyAndReports = useCallback(async () => {
     setLoading(true);
@@ -397,7 +399,7 @@ const FacultyAttendancePage: React.FC = () => {
 
   const handleSaveAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saveLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
 
@@ -421,7 +423,9 @@ const FacultyAttendancePage: React.FC = () => {
       return;
     }
 
+    saveLockRef.current = true;
     setSaving(true);
+    try {
 
     // 1. Campus Geofencing verification
     const geo = await verifyCampusLocation();
@@ -547,11 +551,15 @@ const FacultyAttendancePage: React.FC = () => {
     }
     setSaving(false);
 
-    setSuccess(
-      `Attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
-    );
-    setSelectedSessionId(sessionRow.id);
-    await loadFacultyAndReports();
+      setSuccess(
+        `Attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
+      );
+      setSelectedSessionId(sessionRow.id);
+      await loadFacultyAndReports();
+    } finally {
+      saveLockRef.current = false;
+      setSaving(false);
+    }
   };
 
   // Report computations
@@ -763,6 +771,7 @@ const FacultyAttendancePage: React.FC = () => {
 
   const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (corrLockRef.current || submittingCorr) return;
     setError(null);
     setSuccess(null);
 
@@ -787,28 +796,33 @@ const FacultyAttendancePage: React.FC = () => {
       return;
     }
 
+    corrLockRef.current = true;
     setSubmittingCorr(true);
-    const { error: insErr } = await supabase.from('attendance_correction_requests').insert({
-      session_id: corrSessionId,
-      record_id: selectedCorrRecord.id,
-      faculty_id: facultyId,
-      student_id: selectedCorrRecord.student_id,
-      original_status: selectedCorrRecord.status,
-      requested_status: corrRequestedStatus,
-      reason: corrReason.trim(),
-      status: 'PENDING',
-    });
-    setSubmittingCorr(false);
+    try {
+      const { error: insErr } = await supabase.from('attendance_correction_requests').insert({
+        session_id: corrSessionId,
+        record_id: selectedCorrRecord.id,
+        faculty_id: facultyId,
+        student_id: selectedCorrRecord.student_id,
+        original_status: selectedCorrRecord.status,
+        requested_status: corrRequestedStatus,
+        reason: corrReason.trim(),
+        status: 'PENDING',
+      });
 
-    if (insErr) {
-      setError(sanitizeErrorMessage(insErr, 'Failed to submit attendance correction request.'));
-      return;
+      if (insErr) {
+        setError(sanitizeErrorMessage(insErr, 'Failed to submit attendance correction request.'));
+        return;
+      }
+
+      setSuccess('Attendance correction request submitted to HOD for approval.');
+      setCorrRecordId('');
+      setCorrReason('');
+      await loadFacultyAndReports();
+    } finally {
+      corrLockRef.current = false;
+      setSubmittingCorr(false);
     }
-
-    setSuccess('Attendance correction request submitted to HOD for approval.');
-    setCorrRecordId('');
-    setCorrReason('');
-    await loadFacultyAndReports();
   };
 
   if (role !== 'FACULTY') return <p className="alert-error">Access denied.</p>;

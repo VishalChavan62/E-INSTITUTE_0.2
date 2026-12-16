@@ -1,6 +1,7 @@
 // src/pages/admin/FacultyPage.tsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import {
   BookOpen,
   Edit2,
@@ -78,6 +79,7 @@ export const FacultyList: React.FC = () => {
 
   const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<AdminFacultyRow | null>(null);
@@ -189,8 +191,8 @@ export const FacultyList: React.FC = () => {
         if (!matchesLvl) return false;
       }
 
-      if (searchTerm.trim()) {
-        const q = searchTerm.trim().toLowerCase();
+      if (debouncedSearchTerm.trim()) {
+        const q = debouncedSearchTerm.trim().toLowerCase();
         const subjList = Array.from(subjectsByFacultyId.get(f.id) ?? []).join(' ').toLowerCase();
         const branchSearch = assigned.map((b) => `${b.academic_level} ${b.branch_name} ${b.branch_code}`).join(' ').toLowerCase();
         const hit =
@@ -205,7 +207,7 @@ export const FacultyList: React.FC = () => {
       }
       return true;
     });
-  }, [faculty, facultyBranchesMap, branches, selectedBranchId, levelFilter, searchTerm, subjectsByFacultyId]);
+  }, [faculty, facultyBranchesMap, branches, selectedBranchId, levelFilter, debouncedSearchTerm, subjectsByFacultyId]);
 
   const handleConfirmDeleteFaculty = async () => {
     if (deleting || !deleteTarget) return;
@@ -247,8 +249,7 @@ export const FacultyList: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Branch-Wise Faculty Management"
-        subtitle="Accurate deduplicated faculty counts across Diploma & Degree branches with subject allocation breakdown."
+        title="Faculty Management"
         backTo="/admin"
         actions={
           <>
@@ -272,18 +273,13 @@ export const FacultyList: React.FC = () => {
         <StatCard label="Unique Institute Faculty" value={faculty.length} icon={Users} />
         <StatCard label="Diploma Wing Faculty" value={diplomaFacCount} icon={Layers} />
         <StatCard label="Degree Wing Faculty" value={degreeFacCount} icon={BookOpen} />
-        <StatCard label="Untagged / Shared Level" value={unassignedFaculty.length} accent="amber" icon={GraduationCap} />
+        <StatCard label="Unassigned Level" value={unassignedFaculty.length} accent="amber" icon={GraduationCap} />
       </div>
 
       {/* Branch-Wise Faculty Count Table */}
       <section className="card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
-          <div>
-            <h2 className="section-title">Faculty Count by Academic Level &amp; Branch</h2>
-            <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-              Select any branch row below to inspect its dedicated faculty details and subject load.
-            </p>
-          </div>
+          <h2 className="section-title">Branch Faculty Counts</h2>
           <div className="no-print flex flex-wrap gap-1.5" role="group" aria-label="Filter faculty counts by level">
             {(['ALL', 'DIPLOMA', 'DEGREE'] as const).map((lvl) => (
               <button
@@ -364,7 +360,7 @@ export const FacultyList: React.FC = () => {
                     <td>
                       <span className="badge-amber">UNASSIGNED</span>
                     </td>
-                    <td className="font-bold">Legacy / Shared Name (Needs Diploma or Degree Tag)</td>
+                    <td className="font-bold">Unassigned Branch Level</td>
                     <td className="font-mono text-xs">—</td>
                     <td className="tabular-nums text-base font-extrabold text-amber-700 dark:text-amber-300">
                       {unassignedFaculty.length}
@@ -1081,8 +1077,7 @@ export const FacultyForm: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={isEditing ? 'Edit Faculty Member' : isLinkingExistingFaculty ? 'Assign Branches to Existing Faculty' : 'Add Faculty Member'}
-        subtitle="Assign one Faculty login cleanly across one or multiple Diploma and Degree branches."
+        title={isEditing ? 'Edit Faculty Member' : isLinkingExistingFaculty ? 'Assign Branches to Faculty' : 'Add Faculty Member'}
         backTo="/admin/faculty"
         backLabel="Back to Faculty"
       />
@@ -1207,7 +1202,7 @@ export const FacultyForm: React.FC = () => {
                   Branch Assignments ({selectedBranchIds.length} selected)
                 </h3>
                 <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                  Check all Diploma and Degree branches this Faculty teaches. One login works across all checked branches.
+                  Select all branches assigned to this faculty member.
                 </p>
               </div>
               {selectedBranchIds.length > 1 && (

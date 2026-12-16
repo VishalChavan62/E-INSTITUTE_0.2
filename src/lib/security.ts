@@ -278,24 +278,69 @@ const FORBIDDEN_TEMPLATE_TAGS = new Set([
   'frame',
   'frameset',
   'noscript',
+  'svg',
+  'math',
+  'meta',
+  'link',
+  'template',
+  'form',
 ]);
 
-const URI_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'data']);
+const URI_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'data', 'cite', 'background']);
+
+const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=]+$/i;
+const DANGEROUS_CSS_RE = /(@import\b|expression\s*\(|-moz-binding\b|behavior\s*:|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|data\s*:\s*image\/svg\+xml)/i;
+
+const sanitizeStyleText = (rawStyle: string): string => {
+  if (!rawStyle) return '';
+  if (DANGEROUS_CSS_RE.test(rawStyle.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\\+/g, ''))) {
+    return rawStyle
+      .replace(/@import[^;]*;?/gi, '')
+      .replace(/url\s*\([^)]*(?:javascript|vbscript|data\s*:\s*(?:text\/html|image\/svg\+xml))[^)]*\)/gi, 'none')
+      .replace(/expression\s*\([^)]*\)/gi, 'none')
+      .replace(/behavior\s*:[^;]*;?/gi, '')
+      .replace(/-moz-binding\s*:[^;]*;?/gi, '');
+  }
+  return rawStyle;
+};
+
+const isUnsafeUriValue = (attrName: string, rawValue: string): boolean => {
+  const decoded = rawValue
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+    .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCharCode(parseInt(dec, 10) || 0));
+  const compact = decoded.trim().toLowerCase().replace(/[\s\u0000-\u001f]+/g, '');
+  if (!compact) return false;
+  if (
+    compact.startsWith('javascript:') ||
+    compact.startsWith('vbscript:') ||
+    compact.startsWith('file:') ||
+    compact.startsWith('data:text/html') ||
+    compact.startsWith('data:image/svg+xml')
+  ) {
+    return true;
+  }
+  if (compact.startsWith('data:')) {
+    return !(attrName === 'src' && SAFE_RASTER_DATA_IMAGE_RE.test(rawValue.trim()));
+  }
+  return false;
+};
 
 export const sanitizeReportHtmlTemplate = (rawHtml: string): string => {
+  if (!rawHtml) return '';
+
   if (typeof DOMParser !== 'undefined') {
     const parser = new DOMParser();
     const doc = parser.parseFromString(rawHtml, 'text/html');
 
     doc
-      .querySelectorAll('script,iframe,object,embed,applet,base,frame,frameset,meta[http-equiv]')
+      .querySelectorAll('script,iframe,object,embed,applet,base,frame,frameset,noscript,svg,math,meta,link,template,form')
       .forEach((node) => {
-        if (node.tagName.toLowerCase() === 'meta') {
-          const equiv = (node.getAttribute('http-equiv') ?? '').trim().toLowerCase();
-          if (equiv !== 'refresh') return;
-        }
         node.remove();
       });
+
+    doc.querySelectorAll('style').forEach((styleEl) => {
+      styleEl.textContent = sanitizeStyleText(styleEl.textContent ?? '');
+    });
 
     const walker = doc.createTreeWalker(doc.documentElement, NodeFilter.SHOW_ELEMENT);
     const elements: Element[] = [];
@@ -312,13 +357,16 @@ export const sanitizeReportHtmlTemplate = (rawHtml: string): string => {
       }
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
-        const val = attr.value.trim().toLowerCase().replace(/[\s\u0000-\u001f]+/g, '');
-        if (name.startsWith('on') || name === 'srcdoc') {
+        if (name.startsWith('on') || name === 'srcdoc' || name === 'xmlns') {
           el.removeAttribute(attr.name);
-        } else if (
-          URI_ATTRS.has(name) &&
-          (val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html'))
-        ) {
+        } else if (name === 'style') {
+          const safeStyle = sanitizeStyleText(attr.value);
+          if (DANGEROUS_CSS_RE.test(safeStyle)) {
+            el.removeAttribute(attr.name);
+          } else {
+            el.setAttribute(attr.name, safeStyle);
+          }
+        } else if (URI_ATTRS.has(name) && isUnsafeUriValue(name, attr.value)) {
           el.setAttribute(attr.name, '#');
         }
       }
@@ -339,12 +387,13 @@ export const sanitizeReportHtmlTemplate = (rawHtml: string): string => {
     sanitized = sanitized
       .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
       .replace(/<script\b[^>]*\/?>/gi, '')
-      .replace(/<(iframe|object|embed|applet|base)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-      .replace(/<(iframe|object|embed|applet|base|frame|frameset)\b[^>]*\/?>/gi, '')
-      .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)[^>]*>/gi, '')
-      .replace(/\s+(?:on[a-z]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/(href|src|action|formaction|xlink:href)\s*=\s*(['"])\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^'"]*\2/gi, '$1=$2#$2')
-      .replace(/(href|src|action|formaction|xlink:href)\s*=\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^\s>]+/gi, '$1="#"');
+      .replace(/<(iframe|object|embed|applet|base|svg|math|template|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<(iframe|object|embed|applet|base|frame|frameset|svg|math|meta|link|template|form)\b[^>]*\/?>/gi, '')
+      .replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (_, attrs, css) => `<style${attrs}>${sanitizeStyleText(css)}</style>`)
+      .replace(/\s+(?:on[a-z0-9_-]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+style\s*=\s*(['"])([\s\S]*?)\1/gi, (_, q, css) => ` style=${q}${sanitizeStyleText(css)}${q}`)
+      .replace(/(href|src|action|formaction|xlink:href|cite|background)\s*=\s*(['"])\s*(?:javascript|vbscript|file|data\s*:\s*(?:text\/html|image\/svg\+xml))[^'"]*\2/gi, '$1=$2#$2')
+      .replace(/(href|src|action|formaction|xlink:href|cite|background)\s*=\s*(?:javascript|vbscript|file|data\s*:\s*(?:text\/html|image\/svg\+xml))[^\s>]+/gi, '$1="#"');
   }
   return sanitized;
 };
@@ -438,6 +487,109 @@ export const validateUploadFile = (
   return { valid: true };
 };
 
+const EXTENSION_ALLOWED_MIMES: Record<string, readonly string[]> = {
+  pdf: ['application/pdf'],
+  png: ['image/png'],
+  jpg: ['image/jpeg'],
+  jpeg: ['image/jpeg'],
+  webp: ['image/webp'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip', 'application/octet-stream'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream'],
+  pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip', 'application/octet-stream'],
+  xls: ['application/vnd.ms-excel', 'application/octet-stream', 'text/html', 'application/xml'],
+  doc: ['application/msword', 'application/octet-stream'],
+  ppt: ['application/vnd.ms-powerpoint', 'application/octet-stream'],
+  csv: ['text/csv', 'application/vnd.ms-excel', 'text/plain', 'application/octet-stream'],
+  txt: ['text/plain', 'application/octet-stream'],
+  json: ['application/json', 'text/plain', 'application/octet-stream'],
+};
+
+const matchesPrefix = (bytes: Uint8Array, prefix: number[]): boolean =>
+  bytes.length >= prefix.length && prefix.every((b, idx) => bytes[idx] === b);
+
+/**
+ * Performs deep file validation beyond filename extension: verifies declared MIME type
+ * and inspects binary magic headers (blocking polyglot / disguised executables or HTML payloads).
+ */
+export const validateUploadFileAsync = async (
+  file: File,
+  options?: {
+    allowedExtensions?: readonly string[];
+    maxSizeBytes?: number;
+  }
+): Promise<{ valid: boolean; error?: string }> => {
+  const syncCheck = validateUploadFile(file, options);
+  if (!syncCheck.valid) return syncCheck;
+
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  const declaredMime = String(file.type ?? '').split(';')[0].trim().toLowerCase();
+  const allowedMimes = EXTENSION_ALLOWED_MIMES[ext];
+  if (declaredMime && allowedMimes && !allowedMimes.includes(declaredMime)) {
+    return {
+      valid: false,
+      error: `File MIME type (${declaredMime}) does not match the .${ext} extension.`,
+    };
+  }
+
+  let headBytes: Uint8Array;
+  try {
+    const sliceLen = Math.min(file.size, 512);
+    const buffer =
+      typeof file.slice === 'function'
+        ? await file.slice(0, sliceLen).arrayBuffer()
+        : await file.arrayBuffer();
+    headBytes = new Uint8Array(buffer.slice(0, sliceLen));
+  } catch {
+    return { valid: false, error: 'Unable to inspect uploaded file bytes safely.' };
+  }
+
+  if (ext === 'pdf' && !matchesPrefix(headBytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) {
+    return { valid: false, error: 'Uploaded PDF file has an invalid binary signature.' };
+  }
+  if (ext === 'png' && !matchesPrefix(headBytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return { valid: false, error: 'Uploaded PNG image has an invalid binary signature.' };
+  }
+  if ((ext === 'jpg' || ext === 'jpeg') && !matchesPrefix(headBytes, [0xff, 0xd8, 0xff])) {
+    return { valid: false, error: 'Uploaded JPEG image has an invalid binary signature.' };
+  }
+  if (
+    ext === 'webp' &&
+    (!matchesPrefix(headBytes, [0x52, 0x49, 0x46, 0x46]) ||
+      headBytes.length < 12 ||
+      headBytes[8] !== 0x57 ||
+      headBytes[9] !== 0x45 ||
+      headBytes[10] !== 0x42 ||
+      headBytes[11] !== 0x50)
+  ) {
+    return { valid: false, error: 'Uploaded WebP image has an invalid binary signature.' };
+  }
+  if (
+    (ext === 'xlsx' || ext === 'docx' || ext === 'pptx') &&
+    !matchesPrefix(headBytes, [0x50, 0x4b, 0x03, 0x04]) &&
+    !matchesPrefix(headBytes, [0x50, 0x4b, 0x05, 0x06])
+  ) {
+    return { valid: false, error: `Uploaded .${ext} archive header is invalid or corrupted.` };
+  }
+  if (
+    (ext === 'doc' || ext === 'ppt') &&
+    !matchesPrefix(headBytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) &&
+    !matchesPrefix(headBytes, [0x50, 0x4b, 0x03, 0x04])
+  ) {
+    return { valid: false, error: `Uploaded .${ext} document signature is invalid.` };
+  }
+  if (ext === 'csv' || ext === 'txt' || ext === 'json') {
+    if (headBytes.includes(0x00)) {
+      return { valid: false, error: `Binary null bytes are not permitted in .${ext} uploads.` };
+    }
+    const previewText = new TextDecoder('utf-8', { fatal: false }).decode(headBytes).toLowerCase();
+    if (/^\s*(?:<!doctype|<html|<script|<svg)/i.test(previewText)) {
+      return { valid: false, error: `Executable HTML/script markup is blocked inside .${ext} files.` };
+    }
+  }
+
+  return { valid: true };
+};
+
 /**
  * Validates internal SPA return paths so backslashes, control characters (`\t`, `\r`, `\n`),
  * or protocol-relative `//host` URLs can never trigger an open redirect.
@@ -518,14 +670,12 @@ export const clearTransientAuthStorage = (): void => {
 };
 
 export const generateSecureToken = (byteLength = 16): string => {
-  const bytes = new Uint8Array(byteLength);
-  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-    window.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('Cryptographically secure random generator is unavailable.');
   }
+  const bytes = new Uint8Array(byteLength);
+  cryptoObj.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 };
 
@@ -744,12 +894,19 @@ export interface BotChallenge {
 }
 
 const randomInt = (min: number, max: number): number => {
-  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-    const arr = new Uint32Array(1);
-    window.crypto.getRandomValues(arr);
-    return min + (arr[0] % (max - min + 1));
+  const cryptoObj = globalThis.crypto;
+  if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+    throw new Error('Cryptographically secure random generator is unavailable.');
   }
-  return min + Math.floor(Math.random() * (max - min + 1));
+  const span = max - min + 1;
+  const maxValid = Math.floor(0xffffffff / span) * span;
+  const arr = new Uint32Array(1);
+  let val = 0;
+  do {
+    cryptoObj.getRandomValues(arr);
+    val = arr[0];
+  } while (val >= maxValid);
+  return min + (val % span);
 };
 
 export const createBotChallenge = (): BotChallenge => {
@@ -893,7 +1050,7 @@ export const sanitizeErrorMessage = (
     return 'Server is temporarily unavailable. Please wait a moment and try again.';
   }
 
-  // Strip potentially sensitive PostgreSQL schema/table/constraint internals from fallback messages
+  // Strip potentially sensitive PostgreSQL schema/table/constraint/runtime internals from fallback messages
   if (
     /relation\s+"[^"]+"/i.test(rawMsg) ||
     /constraint\s+"[^"]+"/i.test(rawMsg) ||
@@ -901,12 +1058,15 @@ export const sanitizeErrorMessage = (
     /column\s+"[^"]+"/i.test(rawMsg) ||
     /Key\s+\([^)]+\)=/i.test(rawMsg) ||
     /\bpg_[a-z0-9_]+/i.test(rawMsg) ||
-    /\bSQLSTATE\b/i.test(rawMsg)
+    /\b(?:SQLSTATE|pgrst|postgres|postgrest|supabase\.co|stack|syntaxerror|typeerror|referenceerror|at\s+[a-z0-9_$]+\s*\()\b/i.test(rawMsg) ||
+    /https?:\/\/[^\s]+/i.test(rawMsg)
   ) {
     return fallback;
   }
 
-  // Truncate excessive length messages
+  if (rawMsg.includes('\n')) {
+    return fallback;
+  }
   return rawMsg.length > 220 ? `${rawMsg.slice(0, 217)}...` : rawMsg;
 };
 

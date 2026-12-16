@@ -93,7 +93,7 @@ export const verifyCampusLocation = async (): Promise<GeofenceResult> => {
     if (config.campusLat === null || config.campusLng === null) {
       return {
         allowed: false,
-        reason: 'Campus geofence coordinates are not configured in campus_settings.',
+        reason: 'Campus location not configured. Contact admin.',
       };
     }
 

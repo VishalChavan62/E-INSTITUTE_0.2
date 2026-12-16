@@ -189,11 +189,11 @@ const HodStudentReportsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Student Reports & Defaulter Lists"
+        title="Student Reports"
         subtitle={
           hodScope && !hodScope.invalid
-            ? `Branch scope: ${formatHodScopeLabel(hodScope)} · Filter attendance records and export custom report templates.`
-            : 'Filter attendance records and export custom report templates.'
+            ? formatHodScopeLabel(hodScope)
+            : undefined
         }
         backTo="/hod"
         backLabel="Back to Dashboard"

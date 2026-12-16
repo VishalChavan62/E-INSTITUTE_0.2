@@ -22,7 +22,7 @@ const ROLE_DASHBOARDS: Record<Role, string> = {
 };
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { session, role, mustChangePassword, loading, refreshAccessState } = useContext(AuthContext);
+  const { session, role, mustChangePassword, mfaRequired, loading, refreshAccessState } = useContext(AuthContext);
   const location = useLocation();
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
@@ -48,7 +48,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
         <BrandLogo size="md" />
         <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-[#2563EB] border-t-transparent dark:border-[#00E5FF] dark:border-t-transparent" />
         <p className="text-sm font-medium text-[#475569] dark:text-[#B8C7E8]">
-          Verifying security credentials &amp; institutional role…
+          Checking access…
         </p>
       </div>
     );
@@ -67,7 +67,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
           </div>
           <h1 className="text-xl font-bold text-[#0B122C] dark:text-[#F4F7FF]">You Are Offline</h1>
           <p className="text-sm text-[#475569] dark:text-[#B8C7E8]">
-            An active internet connection is required to verify your institutional session and load live workspace records.
+            Connect to the internet to verify your session and load records.
           </p>
           <button
             type="button"
@@ -88,9 +88,9 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-300">
             <ShieldAlert className="h-6 w-6" aria-hidden="true" />
           </div>
-          <h1 className="text-xl font-bold text-[#0B122C] dark:text-[#F4F7FF]">Role Verification Pending</h1>
+          <h1 className="text-xl font-bold text-[#0B122C] dark:text-[#F4F7FF]">Role Not Assigned</h1>
           <p className="text-sm text-[#475569] dark:text-[#B8C7E8]">
-            Your login identity is verified, but no institutional role is assigned to your profile yet. Please contact your institution administrator.
+            No role is assigned to your account. Contact your administrator.
           </p>
           <button
             type="button"
@@ -102,6 +102,10 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowe
         </div>
       </div>
     );
+  }
+
+  if (mfaRequired) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   if (mustChangePassword && location.pathname !== '/change-password') {

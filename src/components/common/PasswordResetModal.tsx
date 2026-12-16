@@ -97,6 +97,12 @@ const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
         setCopied(false);
         copyTimerRef.current = null;
       }, 2200);
+      // Security hygiene: auto-clear copied temporary password from system clipboard after 45s
+      window.setTimeout(() => {
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText('').catch(() => { });
+        }
+      }, 45_000);
     } catch {
       setError('Clipboard access is blocked by the browser. Copy the temporary password manually.');
     }
@@ -159,7 +165,7 @@ const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
       onClose={handleClose}
       preventClose={submitting}
       title={target ? `Password Management — ${target.name}` : 'Password Management'}
-      subtitle="Set or generate a temporary login password. Existing passwords are never stored or visible."
+      subtitle="Set a temporary password. Existing passwords cannot be viewed."
       maxWidthClass="max-w-lg"
     >
       {target && (
@@ -193,8 +199,7 @@ const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
               <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <div>
-                  Resetting replaces the account’s authentication password immediately and enforces a
-                  mandatory personal password change at the user’s next login.
+                  Resets the user’s password immediately.
                 </div>
               </div>
 
@@ -300,7 +305,7 @@ const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
                 <div>
                   <div className="font-bold">Password Reset Completed</div>
                   <p className="mt-0.5">
-                    Updated securely via {completed.method === 'edge' ? 'Auth Admin Service' : 'Verified Security RPC'}. First-login personal password change is enabled, and the action has been logged.
+                    Password reset complete. User must set a personal password on next sign-in.
                   </p>
                 </div>
               </div>

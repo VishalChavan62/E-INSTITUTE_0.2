@@ -136,7 +136,7 @@ export const BranchSelect: React.FC<BranchSelectProps> = ({
       <option value="">{emptyMsg}</option>
       {hasLegacyValue && (
         <option value={value}>
-          {legacyLabel ? `${legacyLabel} (Legacy)` : `${value} (Legacy)`}
+          {legacyLabel ? `${legacyLabel} (Archived)` : `${value} (Archived)`}
         </option>
       )}
       {options.map((b) => (
@@ -162,7 +162,7 @@ interface LockedHodBranchFieldProps {
 export const LockedHodBranchField: React.FC<LockedHodBranchFieldProps> = ({
   id,
   scope,
-  label = 'Course & Branch (Auto-Mapped)',
+  label = 'Assigned Course & Branch',
 }) => {
   const display = scope.invalid
     ? scope.error || 'Branch not assigned'
@@ -193,7 +193,7 @@ export const SubjectMasterMigrationNotice: React.FC<{ show: boolean }> = ({ show
   if (!show) return null;
   return (
     <div role="status" className="alert-warn">
-      <strong>Subject Master Setup Incomplete:</strong> Course-scoped Subject Master and strict unique faculty allocation database constraints are not enabled yet. Contact your system administrator to finish backend setup.
+      <strong>Subject Setup Incomplete:</strong> Subject configuration is pending. Contact your system administrator.
     </div>
   );
 };
@@ -300,7 +300,7 @@ export const SubjectSelect: React.FC<SubjectSelectProps> = ({
         </option>
         {legacySelected && (
           <option value={value}>
-            {legacyLabel ? `${legacyLabel} (Saved / Legacy)` : `${value} (Saved / Legacy)`}
+            {legacyLabel ? `${legacyLabel} (Saved)` : `${value} (Saved)`}
           </option>
         )}
         {options.map((opt) => {

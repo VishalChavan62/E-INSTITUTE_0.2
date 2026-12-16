@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AcademicLevel } from './adminHelpers';
-import { inspectEdgeInvokeFailure } from './edgeInvokeHelper';
+import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 import { sanitizeErrorMessage, sanitizeSpreadsheetCell, isSessionTokenValid } from './security';
 import { supabase } from './supabaseClient';
 import type { ParsedImportStudentRow } from './studentImportParser';
@@ -125,6 +125,11 @@ export async function executeStudentBulkProvision(
   let totalFailed = 0;
   let usedMethod: 'edge' | 'rpc' = 'edge';
 
+  const batchKey =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
   const chunkSize = 20;
   for (let offset = 0; offset < rows.length; offset += chunkSize) {
     const chunk = rows.slice(offset, offset + chunkSize).map((r) => ({
@@ -136,15 +141,22 @@ export async function executeStudentBulkProvision(
       semester: r.semester,
     }));
 
+    const chunkIdempotencyKey = `stu-import-${batchKey}-${offset}`;
     let useFallback = false;
     try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('student-auth-manager', {
-        body: {
-          action: 'import_students',
-          courseType,
-          rows: chunk,
-        },
-      });
+      const { data: fnData, error: fnErr } = await invokeEdgeWithResilience<any>(
+        (_signal, headers) =>
+          client.functions.invoke('student-auth-manager', {
+            body: {
+              action: 'import_students',
+              courseType,
+              rows: chunk,
+              idempotencyKey: chunkIdempotencyKey,
+            },
+            headers,
+          }),
+        { timeoutMs: 30_000, maxAttempts: 3, retryable: true, idempotencyKey: chunkIdempotencyKey }
+      );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
       if (!fnErr && !payloadErr && fnData) {
@@ -260,9 +272,14 @@ export async function reissueStudentCredential(
   let useFallback = false;
 
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('student-auth-manager', {
-      body: { action: 'reissue_credential', studentId },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience<any>(
+      (_signal, headers) =>
+        client.functions.invoke('student-auth-manager', {
+          body: { action: 'reissue_credential', studentId },
+          headers,
+        }),
+      { timeoutMs: 12_000, retryable: false }
+    );
     const payloadErr = (fnData as { error?: string } | null)?.error;
     if (!fnErr && !payloadErr && fnData) {
       return { ok: true, credential: fnData as ReissueCredentialResult['credential'] };
@@ -309,9 +326,14 @@ export async function signInStudentWithId(
 
   let useFallback = false;
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('student-auth-manager', {
-      body: { action: 'login_student', studentId: cleanId, password },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience<any>(
+      (_signal, headers) =>
+        client.functions.invoke('student-auth-manager', {
+          body: { action: 'login_student', studentId: cleanId, password },
+          headers,
+        }),
+      { timeoutMs: 12_000, retryable: false }
+    );
     const obj = fnData as {
       ok?: boolean;
       error?: string;
@@ -392,9 +414,14 @@ export async function verifyStudentRecoveryCredential(
 
   let useFallback = false;
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('student-auth-manager', {
-      body: { action: 'verify_recovery', studentId: cleanId, recoveryPassword },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience<any>(
+      (_signal, headers) =>
+        client.functions.invoke('student-auth-manager', {
+          body: { action: 'verify_recovery', studentId: cleanId, recoveryPassword },
+          headers,
+        }),
+      { timeoutMs: 12_000, retryable: false }
+    );
     const obj = fnData as { ok?: boolean; recoveryToken?: string; lockedSeconds?: number; error?: string } | null;
     if (!fnErr && obj?.ok && obj.recoveryToken) {
       return { ok: true, recoveryToken: obj.recoveryToken };
@@ -450,9 +477,14 @@ export async function completeStudentPasswordRecovery(
 
   let useFallback = false;
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('student-auth-manager', {
-      body: { action: 'complete_recovery', studentId: cleanId, recoveryToken, newPassword },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience<any>(
+      (_signal, headers) =>
+        client.functions.invoke('student-auth-manager', {
+          body: { action: 'complete_recovery', studentId: cleanId, recoveryToken, newPassword },
+          headers,
+        }),
+      { timeoutMs: 12_000, retryable: false }
+    );
     const obj = fnData as {
       ok?: boolean;
       error?: string;

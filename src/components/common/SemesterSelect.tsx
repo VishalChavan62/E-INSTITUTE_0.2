@@ -72,7 +72,7 @@ export const AcademicYearSelect: React.FC<AcademicYearSelectProps> = ({
         <option value={normalizedValue} disabled>
           {academicLevel === 'DIPLOMA' && normalizedValue === 'Final Year'
             ? `${value} (Degree only — select FY, SY, or TY)`
-            : `${value} (Legacy — select a valid Academic Year)`}
+            : `${value} (Invalid — select a valid Academic Year)`}
         </option>
       )}
       {options.map((opt) => (
@@ -157,7 +157,7 @@ export const SemesterSelect: React.FC<SemesterSelectProps> = ({
               ? `${value} (Select Semester 1 to 6)`
               : academicLevel === 'DEGREE'
                 ? `${value} (Select Semester 1 to 8)`
-                : `${value} (Legacy — select a valid semester)`}
+                : `${value} (Invalid — select a valid semester)`}
         </option>
       )}
       {options.map((opt) => (
@@ -177,13 +177,13 @@ export const SemesterMigrationNotice: React.FC<{
   if (show) {
     return (
       <div role="alert" className="no-print alert-warn text-xs sm:text-sm">
-        <strong>Semester Configuration Incomplete:</strong> Course-wise semester records (Diploma 1–6 / Degree 1–8) are not initialized in the database yet. Contact your system administrator.
+        <strong>Semester Setup Incomplete:</strong> Semester records are not configured yet. Contact your system administrator.
       </div>
     );
   }
   return (
     <div role="status" className="no-print alert-warn text-xs sm:text-sm">
-      <strong>Degree Final-Year Semesters Pending:</strong> Database support for Degree Semesters 7 &amp; 8 (Final Year) is not active yet. Contact your system administrator.
+      <strong>Degree Final-Year Semesters Unavailable:</strong> Semesters 7 &amp; 8 (Final Year) are not configured yet. Contact your system administrator.
     </div>
   );
 };

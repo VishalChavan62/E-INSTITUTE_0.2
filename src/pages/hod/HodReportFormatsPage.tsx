@@ -6,7 +6,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { fetchBranchesSafe, isMissingColumnError } from '../../lib/adminHelpers';
 import { getCurrentHodScope, HodBranchScope, matchesHodRecordScope, mutateWithOptionalScope } from '../../lib/hodHelpers';
 import { ReportTemplateRecord } from '../../lib/reportGenerator';
-import { sanitizeErrorMessage, sanitizeReportHtmlTemplate, validateUploadFile } from '../../lib/security';
+import { sanitizeErrorMessage, sanitizeReportHtmlTemplate, validateUploadFileAsync } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -98,17 +98,18 @@ const HodReportFormatsPage: React.FC = () => {
       setError(hodScope?.error || 'Your HOD profile lacks a valid branch assignment.');
       return;
     }
+    if (uploading) return;
     if (!file || !name.trim()) {
       setError('Template name and file are required.');
       return;
     }
 
-    const uploadCheck = validateUploadFile(file, {
-      allowedExtensions: ['xlsx', 'csv', 'html', 'json'],
+    const uploadCheck = await validateUploadFileAsync(file, {
+      allowedExtensions: ['xlsx', 'csv', 'json'],
       maxSizeBytes: MAX_TEMPLATE_BYTES,
     });
     if (!uploadCheck.valid) {
-      setError(uploadCheck.error || 'Supported template formats: .xlsx, .csv, .html, .json');
+      setError(uploadCheck.error || 'Supported template formats: .xlsx, .csv, .json');
       return;
     }
 
@@ -124,7 +125,7 @@ const HodReportFormatsPage: React.FC = () => {
       if (ext === 'xlsx' || ext === 'csv') {
         const XLSX = await import('xlsx');
         const buffer = await file.arrayBuffer();
-        const wb = XLSX.read(buffer, { type: 'array' });
+        const wb = XLSX.read(buffer, { type: 'array', sheetRows: 100 });
         const sheetName = wb.SheetNames[0];
         if (!sheetName) throw new Error('Template workbook has no sheets.');
         const aoa = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sheetName], { header: 1 });
@@ -221,7 +222,7 @@ const HodReportFormatsPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Report Format Management"
-        subtitle="Upload and manage custom report templates (.xlsx, .csv, .html, .json)."
+        subtitle="Upload report templates (.xlsx, .csv, .json)."
         badge={<span className="badge-amethyst tabular-nums">{templates.length} templates</span>}
         backTo="/hod"
         backLabel="Back to Dashboard"
@@ -265,7 +266,7 @@ const HodReportFormatsPage: React.FC = () => {
               id="hod-rf-file"
               type="file"
               required
-              accept=".xlsx,.csv,.html,.json"
+              accept=".xlsx,.csv,.json"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="w-full"
             />
@@ -288,7 +289,7 @@ const HodReportFormatsPage: React.FC = () => {
         <EmptyState
           icon={FileSpreadsheet}
           title="No report templates yet"
-          message="Upload an Excel, CSV, HTML, or JSON template above to generate formatted reports."
+          message="Upload an Excel, CSV, or JSON template above to generate formatted reports."
         />
       ) : (
         <div tabIndex={0} role="region" aria-label="Uploaded report formats" className="table-shell">

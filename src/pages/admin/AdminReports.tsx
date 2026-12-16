@@ -802,8 +802,7 @@ const AdminReports: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Institute Reports & Exports"
-        subtitle="Generate 17 live institute reports across Diploma & Degree branches with PDF, Excel, CSV, and Print support."
+        title="Institute Reports"
         backTo="/admin"
         actions={
           <>
@@ -831,7 +830,7 @@ const AdminReports: React.FC = () => {
       <div className="no-print card-fintech !p-5 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div className="flex-1 max-w-xl">
-            <label htmlFor="report-select" className="form-label">Select Institute Report (17 Reports Available)</label>
+            <label htmlFor="report-select" className="form-label">Select Report</label>
             <select
               id="report-select"
               value={reportKey}

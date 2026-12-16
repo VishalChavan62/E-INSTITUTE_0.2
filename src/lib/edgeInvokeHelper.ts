@@ -91,3 +91,80 @@ export async function inspectEdgeInvokeFailure(
     status,
   };
 }
+
+export interface ResilientEdgeInvokeOptions {
+  timeoutMs?: number;
+  maxAttempts?: number;
+  retryable?: boolean;
+  idempotencyKey?: string;
+}
+
+const sleepWithJitter = (baseMs: number) =>
+  new Promise<void>((resolve) => {
+    const jitter = Math.floor(Math.random() * 140);
+    setTimeout(resolve, baseMs + jitter);
+  });
+
+/**
+ * Invokes a Supabase Edge Function with an AbortController timeout guard and bounded
+ * exponential backoff strictly for retryable reads or idempotency-keyed writes.
+ */
+export async function invokeEdgeWithResilience<T = unknown>(
+  invokeFn: (signal?: AbortSignal, headers?: Record<string, string>) => Promise<{ data: T | null; error: unknown }>,
+  options: ResilientEdgeInvokeOptions = {}
+): Promise<{ data: T | null; error: unknown; timedOut: boolean }> {
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const maxAttempts = options.retryable ? Math.max(1, options.maxAttempts ?? 3) : 1;
+  const headers: Record<string, string> | undefined = options.idempotencyKey
+    ? { 'x-idempotency-key': options.idempotencyKey }
+    : undefined;
+
+  let lastData: T | null = null;
+  let lastError: unknown = null;
+  let timedOut = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await Promise.race([
+        invokeFn(controller?.signal, headers),
+        new Promise<{ data: null; error: Error }>((_, reject) => {
+          if (!controller) return;
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new Error('Edge function request timed out.')),
+            { once: true }
+          );
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+
+      lastData = res.data;
+      lastError = res.error;
+      if (!res.error) {
+        return { data: res.data, error: null, timedOut: false };
+      }
+
+      const status = (res.error as { status?: number; context?: { status?: number } } | null)?.context?.status ??
+        (res.error as { status?: number } | null)?.status;
+      const transient = status === 429 || status === 502 || status === 503 || status === 504;
+      if (attempt < maxAttempts && transient) {
+        await sleepWithJitter(attempt === 1 ? 300 : 800);
+        continue;
+      }
+      return { data: res.data, error: res.error, timedOut: false };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const isAbort = err instanceof Error && (err.name === 'AbortError' || err.message.includes('timed out'));
+      timedOut = isAbort;
+      lastError = err;
+      if (attempt < maxAttempts && options.retryable && !isAbort) {
+        await sleepWithJitter(attempt === 1 ? 300 : 800);
+        continue;
+      }
+      return { data: lastData, error: lastError, timedOut };
+    }
+  }
+  return { data: lastData, error: lastError, timedOut };
+}

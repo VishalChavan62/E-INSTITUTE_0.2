@@ -59,6 +59,7 @@ const StudentAssignmentsPage = lazy(() => import('./pages/student/StudentAssignm
 const StudentEventsPage = lazy(() => import('./pages/student/StudentEventsPage'));
 
 const LabAssistantDashboard = lazy(() => import('./pages/lab/LabAssistantDashboard'));
+const LabSystemsPage = lazy(() => import('./pages/lab/LabSystemsPage'));
 const LabStatusPage = lazy(() => import('./pages/lab/LabStatusPage'));
 const LabReportsPage = lazy(() => import('./pages/lab/LabReportsPage'));
 
@@ -75,7 +76,7 @@ const RouteFallback: React.FC = () => (
   <div className="flex min-h-[50vh] flex-col items-center justify-center space-y-3 text-[#3E4C6E] dark:text-[#B8C7E8]" role="status">
     <BrandLogo size="md" />
     <div className="h-7 w-7 animate-spin rounded-full border-[3px] border-[#2563EB] border-t-transparent dark:border-[#00E5FF] dark:border-t-transparent" />
-    <p className="text-xs font-medium">Loading view…</p>
+    <p className="text-xs font-medium">Loading…</p>
   </div>
 );
 
@@ -88,7 +89,7 @@ const App: React.FC = () => {
         <div className="flex min-h-[60vh] flex-col items-center justify-center space-y-3 text-[#3E4C6E] dark:text-[#B8C7E8]" role="status">
           <BrandLogo size="lg" highRes />
           <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-[#2563EB] border-t-transparent dark:border-[#00E5FF] dark:border-t-transparent" />
-          <p className="text-sm font-medium">Verifying institutional session…</p>
+          <p className="text-sm font-medium">Loading session…</p>
         </div>
       </Layout>
     );
@@ -517,6 +518,14 @@ const App: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['LAB_ASSISTANT']}>
               <LabAssistantDashboard />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/lab-assistant/systems"
+          element={
+            <ProtectedRoute allowedRoles={['LAB_ASSISTANT']}>
+              <LabSystemsPage />
             </ProtectedRoute>
           }
         />

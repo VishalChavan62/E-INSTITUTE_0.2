@@ -137,7 +137,6 @@ const CampusSettingsPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Campus Settings (Geofencing)"
-        subtitle="Configure institutional GPS coordinates and attendance radius bounds."
         backTo="/admin"
       />
 

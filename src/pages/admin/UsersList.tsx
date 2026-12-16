@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Edit2, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { formatPostgrestFilterValue, sanitizeErrorMessage } from '../../lib/security';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import { fetchAllPages, isMissingColumnError } from '../../lib/adminHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -35,6 +36,7 @@ const UsersList: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -72,13 +74,13 @@ const UsersList: React.FC = () => {
   const roleOptions = useMemo(() => [...new Set(users.map((u) => u.role).filter(Boolean))].sort(), [users]);
 
   const filteredUsers = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = debouncedSearchTerm.trim().toLowerCase();
     return users.filter((u) => {
       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
       if (q && !u.email.toLowerCase().includes(q) && !u.role.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [users, searchTerm, roleFilter]);
+  }, [users, debouncedSearchTerm, roleFilter]);
 
   const handleRequestDelete = (target: UserProfile) => {
     setError(null);
@@ -159,7 +161,6 @@ const UsersList: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="User Management"
-        subtitle="Manage institutional portal profiles and role assignments."
         backTo="/admin"
         actions={
           <>

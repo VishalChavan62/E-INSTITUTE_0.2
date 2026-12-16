@@ -6,35 +6,64 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.2';
 
-function getCorsHeaders(req?: Request): Record<string, string> {
-  const allowedRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? '').trim();
+function getCorsHeaders(req?: Request): { headers: Record<string, string>; originAllowed: boolean } {
+  const allowedRaw = (Deno.env.get('ALLOWED_ORIGINS') ?? Deno.env.get('SITE_URL') ?? '').trim();
   const origin = (req?.headers.get('Origin') ?? '').trim();
-  let allowOrigin = '*';
   const baseHeaders: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-idempotency-key',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
   };
+
+  if (!origin) {
+    return { headers: baseHeaders, originAllowed: true };
+  }
+
   if (allowedRaw) {
     const allowed = allowedRaw
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    allowOrigin = origin && allowed.includes(origin) ? origin : 'null';
-    baseHeaders['Vary'] = 'Origin';
+    if (allowed.includes(origin)) {
+      return { headers: { ...baseHeaders, 'Access-Control-Allow-Origin': origin }, originAllowed: true };
+    }
+    return { headers: baseHeaders, originAllowed: false };
   }
-  return { ...baseHeaders, 'Access-Control-Allow-Origin': allowOrigin };
+
+  const isTrustedDefaultOrigin =
+    /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  if (isTrustedDefaultOrigin) {
+    return { headers: { ...baseHeaders, 'Access-Control-Allow-Origin': origin }, originAllowed: true };
+  }
+  return { headers: baseHeaders, originAllowed: false };
 }
 
 function buildJsonResponse(body: Record<string, unknown>, status = 200, req?: Request): Response {
+  const { headers } = getCorsHeaders(req);
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...getCorsHeaders(req),
+      ...headers,
       'Content-Type': 'application/json',
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
     },
   });
+}
+
+async function revokeUserSessions(supabaseAdmin: any, userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  try {
+    await supabaseAdmin.auth.admin.signOut(userId, 'global');
+  } catch {
+    // Continue to RPC cleanup
+  }
+  try {
+    await supabaseAdmin.rpc('admin_revoke_user_sessions', { p_user_id: userId });
+  } catch {
+    // Non-blocking prior to 036 SQL execution
+  }
 }
 
 function classifyServerError(err: unknown, fallback: string, defaultStatus = 500): { status: number; message: string } {
@@ -120,7 +149,11 @@ Deno.serve(async (req: Request) => {
   const jsonResponse = (body: Record<string, unknown>, status = 200) => buildJsonResponse(body, status, req);
 
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: getCorsHeaders(req) });
+    const cors = getCorsHeaders(req);
+    return new Response(cors.originAllowed ? 'ok' : 'Origin not allowed', {
+      status: cors.originAllowed ? 200 : 403,
+      headers: cors.headers,
+    });
   }
 
   if (req.method !== 'POST') {
@@ -164,7 +197,7 @@ Deno.serve(async (req: Request) => {
     profErr ||
     !callerProfile ||
     String(callerProfile.role ?? '').trim().toUpperCase() !== 'ADMIN' ||
-    String(callerProfile.account_status ?? 'ACTIVE').trim().toUpperCase() === 'DISABLED'
+    ['DISABLED', 'INACTIVE'].includes(String(callerProfile.account_status ?? 'ACTIVE').trim().toUpperCase())
   ) {
     return jsonResponse({ error: 'Forbidden: active Administrator role is required.' }, 403);
   }
@@ -260,6 +293,7 @@ Deno.serve(async (req: Request) => {
       email,
       password,
       email_confirm: true,
+      app_metadata: { trusted_role: 'HOD' },
       user_metadata: {
         role: 'HOD',
         name,
@@ -435,6 +469,9 @@ Deno.serve(async (req: Request) => {
       });
       if (authUpdErr) {
         return jsonResponse({ error: sanitizeServerError(authUpdErr, 'Failed to sync authentication account status.') }, 500);
+      }
+      if (status === 'DISABLED') {
+        await revokeUserSessions(supabaseAdmin, targetHod.user_id);
       }
     }
 
@@ -701,6 +738,7 @@ Deno.serve(async (req: Request) => {
       email,
       password,
       email_confirm: true,
+      app_metadata: { trusted_role: userRole },
       user_metadata: {
         role: userRole,
         name: staffName || undefined,
@@ -841,13 +879,21 @@ Deno.serve(async (req: Request) => {
     }
 
     try {
-      const { data: rlSec } = await supabaseAdmin.rpc('password_reset_rl_check_and_bump', {
+      const { data: rlSec, error: rlErr } = await supabaseAdmin.rpc('password_reset_rl_check_and_bump', {
         p_bucket: `reset_actor:${caller.id}`,
         p_max_attempts: 10,
         p_window_seconds: 300,
         p_lock_seconds: 300,
       });
-      if (typeof rlSec === 'number' && rlSec > 0) {
+      if (rlErr) {
+        const missing =
+          rlErr.code === 'PGRST202' ||
+          rlErr.code === '42883' ||
+          String(rlErr.message ?? '').toLowerCase().includes('password_reset_rl_check_and_bump');
+        if (!missing) {
+          return jsonResponse({ error: 'Security rate-limit guard unavailable. Please retry shortly.' }, 503);
+        }
+      } else if (typeof rlSec === 'number' && rlSec > 0) {
         await recordAudit({ status: 'DENIED', reason: `Rate limited (${rlSec}s)` });
         return jsonResponse(
           { error: `Too many password reset attempts. Please try again in ${rlSec} seconds.` },
@@ -855,7 +901,7 @@ Deno.serve(async (req: Request) => {
         );
       }
     } catch {
-      // Optional rate limit RPC before 030 is applied
+      return jsonResponse({ error: 'Security rate-limit guard unavailable. Please retry shortly.' }, 503);
     }
 
     const { data: targetHod, error: targetHodErr } = await supabaseAdmin
@@ -980,6 +1026,8 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Password updated, but profile security flag could not be saved.' }, 500);
     }
 
+    await revokeUserSessions(supabaseAdmin, targetProfile.id);
+
     if (!targetHod.user_id) {
       await supabaseAdmin.from('hods').update({ user_id: targetProfile.id }).eq('id', targetHod.id);
     }
@@ -1016,6 +1064,104 @@ Deno.serve(async (req: Request) => {
       },
       200
     );
+  }
+
+  // --------------------------------------------------------------------------
+  // ACTION 5: ATOMIC ADMIN ACCOUNT UPDATE (EMAIL + ROLE + SESSION REVOCATION)
+  // --------------------------------------------------------------------------
+  if (action === 'update_user_account') {
+    const targetUserId = String(payload.targetUserId ?? '').trim();
+    const newEmail = String(payload.email ?? '').trim().toLowerCase();
+    const newRole = String(payload.role ?? '').trim().toUpperCase();
+
+    const ALLOWED_EDIT_ROLES = [
+      'ADMIN',
+      'HOD',
+      'FACULTY',
+      'LAB_ASSISTANT',
+      'STUDENT',
+      'ACTIVITY_COORDINATOR',
+      'TIME_TABLE_COORDINATOR',
+    ];
+
+    if (!targetUserId || !UUID_RE.test(targetUserId)) {
+      return jsonResponse({ error: 'Valid user identifier is required.' }, 400);
+    }
+    if (newEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
+    }
+    if (!ALLOWED_EDIT_ROLES.includes(newRole)) {
+      return jsonResponse({ error: `Invalid institutional role "${newRole}".` }, 400);
+    }
+
+    const { data: targetProfile, error: tpErr } = await supabaseAdmin
+      .from('profiles')
+      .select('id, email, role')
+      .eq('id', targetUserId)
+      .maybeSingle();
+
+    if (tpErr || !targetProfile) {
+      return jsonResponse({ error: 'Target user profile was not found.' }, 404);
+    }
+
+    const emailChanged = String(targetProfile.email ?? '').trim().toLowerCase() !== newEmail;
+    const roleChanged = String(targetProfile.role ?? '').trim().toUpperCase() !== newRole;
+
+    if (emailChanged) {
+      const { data: emailConflict } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .ilike('email', newEmail)
+        .neq('id', targetUserId)
+        .maybeSingle();
+      if (emailConflict?.id) {
+        return jsonResponse({ error: `Email "${newEmail}" is already assigned to another account.` }, 409);
+      }
+    }
+
+    let existingMeta: Record<string, unknown> = {};
+    try {
+      const { data: authLookup } = await supabaseAdmin.auth.admin.getUserById(targetUserId);
+      if (authLookup?.user?.user_metadata && typeof authLookup.user.user_metadata === 'object') {
+        existingMeta = authLookup.user.user_metadata as Record<string, unknown>;
+      }
+    } catch {
+      existingMeta = {};
+    }
+
+    const { error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
+      email: newEmail,
+      email_confirm: true,
+      user_metadata: {
+        ...existingMeta,
+        role: newRole,
+      },
+    });
+    if (authUpdErr) {
+      const classified = classifyServerError(authUpdErr, 'Unable to synchronize account credentials.', 400);
+      return jsonResponse({ error: classified.message }, classified.status);
+    }
+
+    const { error: profUpdErr } = await supabaseAdmin
+      .from('profiles')
+      .update({ email: newEmail, role: newRole })
+      .eq('id', targetUserId);
+    if (profUpdErr) {
+      const classified = classifyServerError(profUpdErr, 'Failed to update user profile record.', 500);
+      return jsonResponse({ error: classified.message }, classified.status);
+    }
+
+    if (emailChanged || roleChanged) {
+      await revokeUserSessions(supabaseAdmin, targetUserId);
+    }
+
+    return jsonResponse({
+      success: true,
+      userId: targetUserId,
+      email: newEmail,
+      role: newRole,
+      sessionsRevoked: emailChanged || roleChanged,
+    });
   }
 
   return jsonResponse({ error: `Unsupported action "${action}".` }, 400);

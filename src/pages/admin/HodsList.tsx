@@ -1,6 +1,7 @@
 // src/pages/admin/HodsList.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import {
   AlertTriangle,
   Edit2,
@@ -64,6 +65,7 @@ const HodsList: React.FC = () => {
   );
   const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
 
   const [hods, setHods] = useState<AdminHodRow[]>([]);
   const [branches, setBranches] = useState<BranchRow[]>([]);
@@ -174,8 +176,8 @@ const HodsList: React.FC = () => {
     return enrichedHods.filter((e) => {
       if (statusFilter !== 'ALL' && e.effectiveStatus !== statusFilter) return false;
       if (levelFilter !== 'ALL' && e.effectiveLevel !== levelFilter) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.trim().toLowerCase();
+      if (debouncedSearchTerm.trim()) {
+        const q = debouncedSearchTerm.trim().toLowerCase();
         const hit =
           e.hod.name.toLowerCase().includes(q) ||
           e.hod.email.toLowerCase().includes(q) ||
@@ -185,7 +187,7 @@ const HodsList: React.FC = () => {
       }
       return true;
     });
-  }, [enrichedHods, statusFilter, levelFilter, searchTerm]);
+  }, [enrichedHods, statusFilter, levelFilter, debouncedSearchTerm]);
 
   const openStatusDialog = (hod: AdminHodRow) => {
     setStatusTarget(hod);
@@ -361,7 +363,6 @@ const HodsList: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="HOD Management"
-        subtitle="Provision HOD accounts securely, manage Diploma & Degree branch ownership, and toggle active access."
         backTo="/admin"
         actions={
           <>
@@ -698,10 +699,9 @@ const HodsList: React.FC = () => {
         preventClose={statusBusy}
         title={
           selectedStatusHodCurrent === 'ACTIVE'
-            ? `Disable HOD Account: ${statusTarget?.name ?? ''}`
-            : `Re-Enable HOD Account: ${statusTarget?.name ?? ''}`
+            ? `Disable HOD: ${statusTarget?.name ?? ''}`
+            : `Enable HOD: ${statusTarget?.name ?? ''}`
         }
-        subtitle="Preserves all auth records, profiles, and historical academic data."
         maxWidthClass="max-w-lg"
       >
         {statusModalError && <p role="alert" className="alert-error text-xs">{statusModalError}</p>}
@@ -709,8 +709,8 @@ const HodsList: React.FC = () => {
         <form onSubmit={handleToggleStatus} className="space-y-4">
           <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 text-xs text-[#475569] dark:border-[#3B82F6]/20 dark:bg-[#111B40] dark:text-[#B8C7E8]">
             {selectedStatusHodCurrent === 'ACTIVE'
-              ? 'Disabling immediately locks all backend RLS policies and portal routes for this HOD without deleting any historical records or affecting other HODs.'
-              : 'Re-enabling immediately restores backend RLS permissions and dashboard access with previous profile information intact.'}
+              ? 'Disabling immediately restricts portal access for this HOD while preserving all academic records.'
+              : 'Re-enabling immediately restores portal access with previous profile information intact.'}
           </div>
 
           <div>
@@ -760,8 +760,7 @@ const HodsList: React.FC = () => {
         open={Boolean(assignTarget)}
         onClose={() => setAssignTarget(null)}
         preventClose={assignBusy}
-        title={`Branch Assignment: ${assignTarget?.name ?? ''}`}
-        subtitle="Enforces single active HOD ownership per branch and retains historical assignment trail."
+        title={`Assign Branch: ${assignTarget?.name ?? ''}`}
         maxWidthClass="max-w-lg"
       >
         {assignError && <p role="alert" className="alert-error text-xs">{assignError}</p>}
@@ -860,8 +859,7 @@ const HodsList: React.FC = () => {
       <ModalDialog
         open={Boolean(historyTarget)}
         onClose={() => setHistoryTarget(null)}
-        title={`HOD History & Audit Trail: ${historyTarget?.name ?? ''}`}
-        subtitle="Preserved historical branch assignments and status changes."
+        title={`HOD History: ${historyTarget?.name ?? ''}`}
         maxWidthClass="max-w-3xl"
       >
         {historyError && <div role="alert" className="alert-error text-xs">{historyError}</div>}

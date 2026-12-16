@@ -5,6 +5,7 @@ import { Building2, Edit2, Plus, RefreshCw, Save, Search, Trash2 } from 'lucide-
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { isValidUuid, sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import {
   AcademicLevel,
   BranchRow,
@@ -36,6 +37,7 @@ export const ClassroomsList: React.FC = () => {
   const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [branchFilterId, setBranchFilterId] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +85,7 @@ export const ClassroomsList: React.FC = () => {
   }, [rows, branches]);
 
   const filteredRows = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = debouncedSearchTerm.trim().toLowerCase();
     return rows.filter((r) => {
       const matched = rowBranchMap.get(r.id) ?? null;
       if (branchFilterId) {
@@ -101,7 +103,7 @@ export const ClassroomsList: React.FC = () => {
       }
       return true;
     });
-  }, [rows, rowBranchMap, branchFilterId, levelFilter, searchTerm]);
+  }, [rows, rowBranchMap, branchFilterId, levelFilter, debouncedSearchTerm]);
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -126,7 +128,6 @@ export const ClassroomsList: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Classroom Management"
-        subtitle="Manage classrooms mapped by Course Type (Diploma / Degree) and Branch."
         badge={<span className="badge-amethyst tabular-nums">{filteredRows.length} classrooms</span>}
         backTo="/admin"
         backLabel="Dashboard"
@@ -427,7 +428,6 @@ export const ClassroomForm: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title={isEdit ? 'Edit Classroom' : 'Add Classroom'}
-        subtitle="Assign classroom capacity along with Course Type and Branch ownership."
         backTo="/admin/classrooms"
         backLabel="Back to Classrooms"
       />

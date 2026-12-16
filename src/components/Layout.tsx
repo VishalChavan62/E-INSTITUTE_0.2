@@ -1,6 +1,7 @@
 // src/components/Layout.tsx
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +26,7 @@ import {
   MapPin,
   Megaphone,
   Menu,
+  Monitor,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -112,6 +114,7 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
   ],
   LAB_ASSISTANT: [
     { label: 'Dashboard', path: '/lab-assistant', icon: LayoutDashboard, section: 'Overview' },
+    { label: 'Lab Systems / PC Management', path: '/lab-assistant/systems', icon: Monitor, section: 'Operations' },
     { label: 'Live Lab Status', path: '/lab-assistant/status', icon: FlaskConical, section: 'Operations' },
     { label: 'Lab Reports', path: '/lab-assistant/reports', icon: BarChart3, section: 'Operations' },
   ],
@@ -182,6 +185,7 @@ const MOBILE_TABS: Partial<Record<Role, MobileTabItem[]>> = {
   ],
   LAB_ASSISTANT: [
     { label: 'Home', path: '/lab-assistant', icon: LayoutDashboard },
+    { label: 'Lab Systems', path: '/lab-assistant/systems', icon: Monitor },
     { label: 'Lab Status', path: '/lab-assistant/status', icon: FlaskConical },
     { label: 'Reports', path: '/lab-assistant/reports', icon: BarChart3 },
   ],
@@ -212,6 +216,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     }
   });
   const [quickQuery, setQuickQuery] = useState('');
+  const debouncedQuickQuery = useDebouncedValue(quickQuery, 180);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
@@ -233,7 +238,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const navItems = useMemo(() => (role ? ROLE_NAV[role] ?? [] : []), [role]);
   const quickNavResults = useMemo(() => {
-    const q = quickQuery.trim().toLowerCase();
+    const q = debouncedQuickQuery.trim().toLowerCase();
     if (!q) return [];
     const out: { label: string; path: string; section?: string }[] = [];
     for (const item of navItems) {
@@ -248,7 +253,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       }
     }
     return out;
-  }, [navItems, quickQuery]);
+  }, [navItems, debouncedQuickQuery]);
   const mobileTabs = useMemo(() => (role && role !== 'PARENT' ? MOBILE_TABS[role] ?? [] : []), [role]);
   const showSidebar = Boolean(session && navItems.length > 0);
 
@@ -420,7 +425,6 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           >
             <div className="mb-3 flex items-center justify-between border-b border-[#E2E8F0] px-2 pb-3 dark:border-[#3B82F6]/20">
               <div className={`flex items-center gap-2 min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                <span className="h-2 w-2 shrink-0 rounded-full bg-[#00E5FF] shadow-[0_0_8px_#00E5FF]" aria-hidden="true" />
                 <span className="truncate text-[11px] font-bold uppercase tracking-wider text-[#475569] dark:text-[#00E5FF]">
                   {role ? ROLE_LABELS[role] ?? role.replace(/_/g, ' ') : 'Workspace'}
                 </span>
@@ -471,7 +475,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                   }
                 }}
                 aria-label="Filter navigation modules"
-                placeholder="Jump to module…"
+                placeholder="Search menu…"
                 className="min-h-[44px] w-full rounded-lg border border-[#CBD5E1] bg-[#F4F7FC] pl-8 pr-3 py-1.5 text-xs text-[#0B122C] placeholder:text-[#64748B] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#F4F7FF] dark:placeholder:text-[#8294BC]"
               />
               {quickNavResults.length > 0 && (
@@ -658,24 +662,8 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
             </nav>
 
             <div className="mt-auto pt-4 space-y-2.5">
-              <div className={`rounded-xl border border-[#CBD5E1] bg-gradient-to-br from-[#EFF6FF] to-white p-3 dark:border-[#00E5FF]/25 dark:bg-gradient-to-br dark:from-[#111B40] dark:to-[#080D24] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
-                <div className="flex items-center gap-2.5">
-                  <BrandLogo size="xs" shape="circle" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
-                        Active Portal
-                      </span>
-                      <span className="inline-flex h-2 w-2 rounded-full bg-[#00E5FF] shadow-[0_0_8px_#00E5FF]" aria-hidden="true" />
-                    </div>
-                    <div className="mt-0.5 truncate text-xs font-bold text-[#0B122C] dark:text-[#F4F7FF]">
-                      {role ? ROLE_LABELS[role] ?? role.replace(/_/g, ' ') : 'Verified Session'}
-                    </div>
-                  </div>
-                </div>
-                <div className="mt-2 text-[11px] text-[#475569] dark:text-[#8294BC]">
-                  Atma Malik Institute (AMRIT)
-                </div>
+              <div className={`px-2 text-[11px] font-medium text-[#475569] dark:text-[#8294BC] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Atma Malik Institute (AMRIT)
               </div>
 
               <div className="border-t border-[#E2E8F0] pt-3 space-y-1 dark:border-[#3B82F6]/20">
