@@ -99,6 +99,26 @@ function sanitizeServerError(err: unknown, fallback: string): string {
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const IDEMPOTENCY_TTL_MS = 2 * 60 * 1000;
+const IDEMPOTENCY_MAX_ENTRIES = 500;
+const inFlightHodEmails = new Set<string>();
+const inFlightHodBranchIds = new Set<string>();
+const idempotencyResults = new Map<
+  string,
+  { status: number; body: Record<string, unknown>; expiresAt: number }
+>();
+
+function pruneIdempotencyCache(now: number): void {
+  for (const [k, entry] of idempotencyResults.entries()) {
+    if (entry.expiresAt <= now) idempotencyResults.delete(k);
+  }
+  while (idempotencyResults.size >= IDEMPOTENCY_MAX_ENTRIES) {
+    const oldestKey = idempotencyResults.keys().next().value;
+    if (!oldestKey) break;
+    idempotencyResults.delete(oldestKey);
+  }
+}
 const SAFE_TEXT_RE = /^[^<>\x00-\x1F\x7F]+$/;
 const COMMON_WEAK_PASSWORDS = new Set([
   'password',
@@ -234,15 +254,47 @@ Deno.serve(async (req: Request) => {
     if (employeeId && (employeeId.length > 50 || !SAFE_TEXT_RE.test(employeeId))) {
       return jsonResponse({ error: 'Employee ID contains invalid characters or exceeds 50 characters.' }, 400);
     }
-    if (branchId && !SAFE_ID_RE.test(branchId)) {
+    if (branchId && !UUID_RE.test(branchId)) {
       return jsonResponse({ error: 'Invalid branch identifier format.' }, 400);
     }
 
-    const pwIssue = isStrongPassword(password);
+    const pwIssue = isStrongPassword(password, email);
     if (pwIssue) {
       return jsonResponse({ error: pwIssue }, 400);
     }
 
+    const rawIdemKey = (req.headers.get('x-idempotency-key') ?? '').trim();
+    const idemCacheKey =
+      rawIdemKey && IDEMPOTENCY_KEY_RE.test(rawIdemKey)
+        ? `${caller.id}:create_hod:${rawIdemKey}`
+        : null;
+    if (idemCacheKey) {
+      const now = Date.now();
+      const cached = idempotencyResults.get(idemCacheKey);
+      if (cached && cached.expiresAt > now) {
+        return jsonResponse({ ...cached.body, replayed: true }, cached.status);
+      }
+      if (cached) idempotencyResults.delete(idemCacheKey);
+    }
+
+    if (inFlightHodEmails.has(email)) {
+      return jsonResponse(
+        { error: 'An HOD creation request for this email is already in progress. Please wait.' },
+        409
+      );
+    }
+    const lockBranchId =
+      branchId && accountStatus === 'ACTIVE' && !replaceExisting ? branchId : null;
+    if (lockBranchId && inFlightHodBranchIds.has(lockBranchId)) {
+      return jsonResponse(
+        { error: 'Another active HOD assignment for this branch is already in progress. Please wait and refresh.' },
+        409
+      );
+    }
+
+    inFlightHodEmails.add(email);
+    if (lockBranchId) inFlightHodBranchIds.add(lockBranchId);
+    try {
     // Prevent duplicate accounts in profiles or hods before creating auth user
     const [{ data: existingProfile }, { data: existingHodEmail }] = await Promise.all([
       supabaseAdmin.from('profiles').select('id').ilike('email', email).maybeSingle(),
@@ -303,9 +355,12 @@ Deno.serve(async (req: Request) => {
     });
 
     if (createAuthErr || !createdAuth?.user) {
-      const rawMsg = createAuthErr?.message || '';
-      const statusCode = rawMsg.toLowerCase().includes('already') ? 409 : 400;
-      return jsonResponse({ error: sanitizeServerError(createAuthErr, 'Unable to create authentication account.') }, statusCode);
+      const classified = classifyServerError(
+        createAuthErr,
+        'Unable to create authentication account.',
+        400
+      );
+      return jsonResponse({ error: classified.message }, classified.status);
     }
 
     const newUserId = createdAuth.user.id;
@@ -407,11 +462,26 @@ Deno.serve(async (req: Request) => {
         details: { status: accountStatus, employee_id: employeeId, provisioned_via: 'edge_function' },
       });
 
-      return jsonResponse({ hodId: insertedHod.id, userId: newUserId, status: accountStatus, confirmed: true }, 201);
+      const successBody = { hodId: insertedHod.id, userId: newUserId, status: accountStatus, confirmed: true };
+      if (idemCacheKey) {
+        const now = Date.now();
+        pruneIdempotencyCache(now);
+        idempotencyResults.set(idemCacheKey, {
+          status: 201,
+          body: successBody,
+          expiresAt: now + IDEMPOTENCY_TTL_MS,
+        });
+      }
+      return jsonResponse(successBody, 201);
     } catch (dbErr) {
       // Rollback auth user atomically if profile/hod creation failed
       await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => {});
-      return jsonResponse({ error: sanitizeServerError(dbErr, 'Database transaction failed during HOD creation.') }, 500);
+      const classified = classifyServerError(dbErr, 'Database transaction failed during HOD creation.', 500);
+      return jsonResponse({ error: classified.message }, classified.status);
+    }
+    } finally {
+      inFlightHodEmails.delete(email);
+      if (lockBranchId) inFlightHodBranchIds.delete(lockBranchId);
     }
   }
 

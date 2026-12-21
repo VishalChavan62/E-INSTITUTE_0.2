@@ -1,11 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createEphemeralAuthClient, supabase } from './supabaseClient';
+import { supabase } from './supabaseClient';
 import {
   classifyProvisioningError,
   isSessionTokenValid,
-  isValidUuid,
   ProvisioningErrorCategory,
-  sanitizeErrorMessage,
 } from './security';
 import { inspectEdgeInvokeFailure } from './edgeInvokeHelper';
 
@@ -52,31 +50,26 @@ export interface AdminProvisioningDeps {
   createEphemeralClient?: () => SupabaseClient;
 }
 
-function isRpcMissingError(err: { code?: string; message?: string } | null, fnName: string): boolean {
-  if (!err) return false;
-  const msg = String(err.message ?? '').toLowerCase();
-  return (
-    err.code === 'PGRST202' ||
-    msg.includes(fnName.toLowerCase()) ||
-    msg.includes('could not find the function')
-  );
+function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /**
  * Provisions an HOD authentication + profile + `public.hods` + branch assignment record:
  * 1. Guards against duplicate emails in `profiles` and `hods` and verifies active Admin session.
- * 2. Tries `admin-hod-manager` Edge Function (`email_confirm: true` server-side).
- * 3. Falls back only when the Edge Function is unavailable (`404`/fetch/relay) using an isolated
- *    non-persisted `signUp()` client (`createEphemeralAuthClient`), checks `identities.length > 0`,
- *    calls `admin_register_hod_profile` RPC, and confirms immediate login readiness via
- *    `admin_confirm_provisioned_user` RPC (`025_admin_hod_auth_provisioning.sql`).
+ * 2. Invokes the privileged `admin-hod-manager` Edge Function (`email_confirm: true` server-side)
+ *    with an `x-idempotency-key` header.
+ * 3. Never falls back to public client-side `auth.signUp()` when server-side provisioning fails
+ *    or is unavailable; returns explicit, safe error messages instead.
  */
 export async function provisionAdminHodAccount(
   input: ProvisionAdminHodInput,
   deps: AdminProvisioningDeps = {}
 ): Promise<AdminProvisionResult> {
   const client = deps.client ?? supabase;
-  const makeEphemeral = deps.createEphemeralClient ?? createEphemeralAuthClient;
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
   const employeeId = input.employeeId?.trim() || null;
@@ -100,6 +93,7 @@ export async function provisionAdminHodAccount(
     if (existingProf?.id || existingHod?.id) {
       return {
         ok: false,
+        errorCategory: 'duplicate',
         error: `An institutional account with email "${email}" already exists.`,
       };
     }
@@ -108,13 +102,14 @@ export async function provisionAdminHodAccount(
     if (!isSessionTokenValid(currentAuth.session)) {
       return {
         ok: false,
+        errorCategory: 'unauthorized',
         error: 'Your administrator session expired. Please sign in again.',
       };
     }
 
-    // Primary Path: Privileged Edge Function
     try {
       const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
+        headers: { 'x-idempotency-key': createIdempotencyKey() },
         body: {
           action: 'create_hod',
           name,
@@ -143,113 +138,43 @@ export async function provisionAdminHodAccount(
         fnErr,
         'Unable to provision HOD account.'
       );
-      if (!inspected.fallbackAllowed) {
-        return { ok: false, error: inspected.errorMessage };
-      }
-    } catch {
-      // Edge Function unavailable -> continue with isolated ephemeral client + SQL RPC
-    }
-
-    // Fallback Path: Isolated non-persisted Auth signUp (preserves Admin's browser session)
-    const ephemeralAuth = makeEphemeral();
-    const { data: signUpData, error: signUpErr } = await ephemeralAuth.auth.signUp({
-      email,
-      password: input.password,
-      options: {
-        data: {
-          role: 'HOD',
-          name,
-          department: input.branchName ?? undefined,
-          must_change_password: input.mustChangePassword,
-        },
-      },
-    });
-
-    if (signUpErr) {
-      return {
-        ok: false,
-        error: sanitizeErrorMessage(signUpErr, 'Unable to create HOD authentication account.'),
-      };
-    }
-
-    const newUserId = signUpData?.user?.id;
-    const hasIdentities =
-      Array.isArray(signUpData?.user?.identities) && signUpData.user.identities.length > 0;
-
-    if (!isValidUuid(newUserId) || !hasIdentities) {
-      return {
-        ok: false,
-        error: `An authentication account with email "${email}" already exists. Use a unique institutional email.`,
-      };
-    }
-
-    const { data: registeredHodId, error: regErr } = await client.rpc('admin_register_hod_profile', {
-      p_user_id: newUserId,
-      p_name: name,
-      p_email: email,
-      p_employee_id: employeeId,
-      p_branch_id: branchId,
-      p_status: input.accountStatus,
-      p_replace_existing: input.replaceExisting,
-      p_must_change_password: input.mustChangePassword,
-    });
-
-    if (regErr) {
-      return {
-        ok: false,
-        error: sanitizeErrorMessage(regErr, 'Auth user created, but HOD profile/branch assignment failed.'),
-      };
-    }
-
-    // Confirm email confirmation status cleanly via migration 025 RPC
-    const { data: confirmData, error: confirmErr } = await client.rpc(
-      'admin_confirm_provisioned_user',
-      { p_user_id: newUserId, p_email: email }
-    );
-
-    const confirmRpcMissing = isRpcMissingError(confirmErr, 'admin_confirm_provisioned_user');
-    if (confirmErr && !confirmRpcMissing) {
-      return {
-        ok: false,
-        error: sanitizeErrorMessage(
-          confirmErr,
-          'HOD profile created, but email confirmation check failed.'
-        ),
-      };
-    }
-
-    if (confirmRpcMissing) {
-      if (signUpData.user?.email_confirmed_at) {
+      if (inspected.fallbackAllowed) {
         return {
-          ok: true,
-          method: 'autoconfirm',
-          userId: newUserId,
-          hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
+          ok: false,
+          errorCategory: 'server',
+          error:
+            'Server-side HOD provisioning service (admin-hod-manager) is unavailable or not deployed. Contact your administrator.',
         };
       }
+      if (inspected.status === 429) {
+        return {
+          ok: false,
+          errorCategory: 'rate_limit',
+          error:
+            inspected.errorMessage ||
+            'Server-side provisioning rate limit reached (HTTP 429). Wait a moment and retry.',
+        };
+      }
+      const classified = classifyProvisioningError(
+        { message: inspected.errorMessage, status: inspected.status },
+        { entityLabel: 'HOD', email, status: inspected.status, fallback: inspected.errorMessage }
+      );
       return {
         ok: false,
-        clearPasswords: true,
+        errorCategory: classified.category,
+        error: classified.message,
+      };
+    } catch (invokeErr) {
+      const classified = classifyProvisioningError(invokeErr, { entityLabel: 'HOD', email });
+      return {
+        ok: false,
+        errorCategory: classified.category === 'timeout' ? 'timeout' : 'network',
         error:
-          'HOD record created, but email confirmation is pending because the administrative provisioning service has not been activated yet. Contact your system administrator before HOD sign-in.',
+          classified.category === 'timeout'
+            ? classified.message
+            : 'Unable to reach server-side HOD provisioning service (admin-hod-manager). Check your connection and retry.',
       };
     }
-
-    const confirmed = Boolean((confirmData as { confirmed?: boolean } | null)?.confirmed);
-    if (!confirmed && !signUpData.user?.email_confirmed_at) {
-      return {
-        ok: false,
-        clearPasswords: true,
-        error: 'HOD account created, but email confirmation could not be verified.',
-      };
-    }
-
-    return {
-      ok: true,
-      method: 'rpc',
-      userId: newUserId,
-      hodId: typeof registeredHodId === 'string' ? registeredHodId : undefined,
-    };
   } finally {
     inFlightAdminEmails.delete(email);
   }
@@ -264,7 +189,6 @@ export async function provisionAdminUserAccount(
   deps: AdminProvisioningDeps = {}
 ): Promise<AdminProvisionResult> {
   const client = deps.client ?? supabase;
-  const makeEphemeral = deps.createEphemeralClient ?? createEphemeralAuthClient;
   const email = input.email.trim().toLowerCase();
   const normalizedRole = input.role.trim().toUpperCase();
   const mustChangePassword = Boolean(input.mustChangePassword);
@@ -366,9 +290,10 @@ export async function provisionAdminUserAccount(
       };
     }
 
-    // Primary Path: Edge Function server-side user creation (atomic profiles + faculty for staff roles)
+    // Server-side user creation via admin-hod-manager (never falls back to public signUp)
     try {
       const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
+        headers: { 'x-idempotency-key': createIdempotencyKey() },
         body: {
           action: 'create_user',
           email,
@@ -399,203 +324,42 @@ export async function provisionAdminUserAccount(
         fnErr,
         `Unable to create ${entityLabel} account.`
       );
-      if (!inspected.fallbackAllowed) {
-        const classified = classifyProvisioningError(
-          { message: inspected.errorMessage, status: inspected.status },
-          { entityLabel, email, status: inspected.status, fallback: inspected.errorMessage }
-        );
-        return {
-          ok: false,
-          errorCategory: classified.category,
-          error: classified.message,
-        };
-      }
-    } catch (invokeErr) {
-      const classified = classifyProvisioningError(invokeErr, { entityLabel, email });
-      if (classified.category === 'timeout') {
-        return { ok: false, errorCategory: 'timeout', error: classified.message };
-      }
-      // Fall through to isolated ephemeral client + SQL finalization
-    }
-
-    // Fallback Path: Isolated ephemeral signUp
-    const ephemeralAuth = makeEphemeral();
-    let signUpData: any;
-    let signUpErr: any;
-    try {
-      const res = await ephemeralAuth.auth.signUp({
-        email,
-        password: input.password,
-        options: {
-          data: {
-            role: normalizedRole,
-            name: input.name?.trim() || undefined,
-            department: input.department?.trim() || undefined,
-            must_change_password: mustChangePassword,
-          },
-        },
-      });
-      signUpData = res.data;
-      signUpErr = res.error;
-    } catch (netErr) {
-      const classified = classifyProvisioningError(netErr, { entityLabel, email });
-      return { ok: false, errorCategory: classified.category, error: classified.message };
-    }
-
-    if (signUpErr) {
-      const classified = classifyProvisioningError(signUpErr, {
-        entityLabel,
-        email,
-        fallback: `Unable to create ${entityLabel} account.`,
-      });
-      return {
-        ok: false,
-        errorCategory: classified.category,
-        error: classified.message,
-      };
-    }
-
-    const newUserId = signUpData?.user?.id;
-    const hasIdentities =
-      Array.isArray(signUpData?.user?.identities) && signUpData.user.identities.length > 0;
-
-    if (!isValidUuid(newUserId) || !hasIdentities) {
-      return {
-        ok: false,
-        errorCategory: 'duplicate',
-        error: `Duplicate ${entityLabel}: an authentication account with email "${email}" already exists.`,
-      };
-    }
-
-    // Atomic RPC (032) when creating FACULTY / LAB_ASSISTANT with directory details
-    if (normalizedRole === 'FACULTY' && requestedBranchIds.length > 1) {
-      const probe = await client.from('faculty_branches').select('id').limit(1);
-      if (probe.error && (probe.error.code === '42P01' || probe.error.code === 'PGRST205')) {
+      if (inspected.fallbackAllowed) {
         return {
           ok: false,
           errorCategory: 'server',
-          error:
-            'Multi-branch Faculty creation requires applying supabase/migrations/033_faculty_multi_branch.sql in Supabase SQL Editor first.',
+          error: `Server-side ${entityLabel} provisioning service (admin-hod-manager) is unavailable or not deployed. Contact your administrator.`,
         };
       }
-    }
-
-    if (isStaffRole && input.name?.trim() && input.department?.trim()) {
-      const atomicRes = await client.rpc('provision_finalize_staff_atomic', {
-        p_user_id: newUserId,
-        p_name: input.name.trim(),
-        p_email: email,
-        p_role: normalizedRole,
-        p_department: input.department.trim(),
-        p_branch_id: primaryBranchId,
-        p_academic_level: input.academicLevel ?? null,
-        p_employee_id: input.employeeId?.trim() || null,
-        p_account_status: 'ACTIVE',
-        p_must_change_password: mustChangePassword,
-      });
-
-      if (!atomicRes.error) {
-        if (normalizedRole === 'FACULTY' && requestedBranchIds.length > 0) {
-          const { error: mbErr } = await client.rpc('admin_assign_faculty_branches', {
-            p_faculty_id: newUserId,
-            p_branch_ids: requestedBranchIds,
-            p_primary_branch_id: primaryBranchId,
-          });
-          if (mbErr && !isRpcMissingError(mbErr, 'admin_assign_faculty_branches')) {
-            return {
-              ok: false,
-              errorCategory: 'constraint',
-              error: mbErr.message || 'User created, but multi-branch assignment failed.',
-            };
-          }
-          if (mbErr && requestedBranchIds.length > 1) {
-            return {
-              ok: false,
-              errorCategory: 'server',
-              error:
-                'Multi-branch Faculty assignment requires applying supabase/migrations/033_faculty_multi_branch.sql first.',
-            };
-          }
-        }
-        return { ok: true, method: 'rpc', userId: newUserId, staffSynced: true };
+      if (inspected.status === 429) {
+        return {
+          ok: false,
+          errorCategory: 'rate_limit',
+          error:
+            inspected.errorMessage ||
+            'Server-side provisioning rate limit reached (HTTP 429). Wait a moment and retry.',
+        };
       }
-      if (!isRpcMissingError(atomicRes.error, 'provision_finalize_staff_atomic')) {
-        const classified = classifyProvisioningError(atomicRes.error, {
-          entityLabel,
-          email,
-          fallback: 'Auth user created, but staff directory creation failed.',
-        });
-        return { ok: false, errorCategory: classified.category, error: classified.message };
-      }
-    }
-
-    const { data: finalizeData, error: finalizeErr } = await client.rpc(
-      'admin_finalize_user_account',
-      {
-        p_user_id: newUserId,
-        p_email: email,
-        p_role: normalizedRole,
-        p_must_change_password: mustChangePassword,
-      }
-    );
-
-    const finalizeMissing = isRpcMissingError(finalizeErr, 'admin_finalize_user_account');
-    if (finalizeErr && !finalizeMissing) {
-      const classified = classifyProvisioningError(finalizeErr, {
-        entityLabel,
-        email,
-        fallback: 'Auth user created, but role profile creation failed.',
-      });
+      const classified = classifyProvisioningError(
+        { message: inspected.errorMessage, status: inspected.status },
+        { entityLabel, email, status: inspected.status, fallback: inspected.errorMessage }
+      );
       return {
         ok: false,
         errorCategory: classified.category,
         error: classified.message,
       };
-    }
-
-    if (finalizeMissing) {
-      const { error: profileError } = await client
-        .from('profiles')
-        .upsert(
-          { id: newUserId, email, role: normalizedRole },
-          { onConflict: 'id' }
-        );
-      if (profileError) {
-        const classified = classifyProvisioningError(profileError, {
-          entityLabel,
-          email,
-          fallback: 'Unable to assign role profile.',
-        });
-        return {
-          ok: false,
-          errorCategory: classified.category,
-          error: classified.message,
-        };
-      }
-
-      if (signUpData.user?.email_confirmed_at) {
-        return { ok: true, method: 'autoconfirm', userId: newUserId };
-      }
+    } catch (invokeErr) {
+      const classified = classifyProvisioningError(invokeErr, { entityLabel, email });
       return {
         ok: false,
-        errorCategory: 'server',
-        clearPasswords: true,
+        errorCategory: classified.category === 'timeout' ? 'timeout' : 'network',
         error:
-          'User account created, but email confirmation is pending because the administrative provisioning service is not active yet.',
+          classified.category === 'timeout'
+            ? classified.message
+            : `Unable to reach server-side ${entityLabel} provisioning service (admin-hod-manager). Check your connection and retry.`,
       };
     }
-
-    const confirmed = Boolean((finalizeData as { confirmed?: boolean } | null)?.confirmed);
-    if (!confirmed && !signUpData.user?.email_confirmed_at) {
-      return {
-        ok: false,
-        errorCategory: 'server',
-        clearPasswords: true,
-        error: 'User account created, but email confirmation could not be verified.',
-      };
-    }
-
-    return { ok: true, method: 'rpc', userId: newUserId };
   } finally {
     inFlightAdminEmails.delete(email);
   }

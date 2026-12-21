@@ -3,7 +3,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KeyRound, Users } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { getCurrentHodScope, HodBranchScope, matchesHodRecordScope, mutateWithOptionalScope } from '../../lib/hodHelpers';
+import {
+  formatHodScopeLabel,
+  getCurrentHodScope,
+  HodBranchScope,
+  matchesHodRecordScope,
+  mutateWithOptionalScope,
+} from '../../lib/hodHelpers';
 import { BranchRow, fetchAllPages, fetchBranchesSafe, isMissingColumnError } from '../../lib/adminHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
