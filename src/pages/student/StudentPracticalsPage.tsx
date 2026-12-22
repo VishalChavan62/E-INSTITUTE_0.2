@@ -5,7 +5,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { getCurrentStudentProfile, StudentProfile, verifyLabSession } from '../../lib/studentHelpers';
 import { verifyCampusLocation } from '../../lib/geofence';
-import { uploadToStorage } from '../../lib/facultyHelpers';
+import { openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { isRpcMissingError } from '../../lib/adminHelpers';
@@ -25,6 +25,7 @@ const StudentPracticalsPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const submitLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -61,7 +62,7 @@ const StudentPracticalsPage: React.FC = () => {
       })(),
       supabase
         .from('practical_submissions')
-        .select('id,practical_id,status,marks_obtained,submitted_at')
+        .select('id,practical_id,status,marks_obtained,file_url,submitted_at')
         .eq('student_id', res.student.id)
         .range(0, 999),
       supabase
@@ -260,13 +261,29 @@ const StudentPracticalsPage: React.FC = () => {
                     </p>
                     {p.description && <p className="mt-1.5 text-sm text-[#475569] dark:text-[#B8C7E8]">{p.description}</p>}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className={att?.status === 'PRESENT' ? 'badge-green' : 'badge-amethyst'}>
                       Attendance: {att ? att.status : 'PENDING'}
                     </span>
                     <span className={sub ? (sub.status === 'EVALUATED' ? 'badge-green' : 'badge-amethyst') : 'badge-amber'}>
                       Status: {sub ? `${sub.status}${sub.marks_obtained != null ? ` (${sub.marks_obtained}/${p.max_marks})` : ''}` : 'NOT SUBMITTED'}
                     </span>
+                    {sub?.file_url && (
+                      <button
+                        type="button"
+                        disabled={busyFileKey !== null}
+                        onClick={() => {
+                          setError(null);
+                          setBusyFileKey(`prac-sub:${sub.id}`);
+                          void openStorageFile(sub.file_url)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open your practical file.')))
+                            .finally(() => setBusyFileKey(null));
+                        }}
+                        className="no-print btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                      >
+                        {busyFileKey === `prac-sub:${sub.id}` ? 'Opening...' : 'View My File'}
+                      </button>
+                    )}
                   </div>
                 </div>
 

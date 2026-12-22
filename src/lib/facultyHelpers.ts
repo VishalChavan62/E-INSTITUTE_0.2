@@ -171,6 +171,98 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   };
 };
 
+export interface OpenStorageFileOptions {
+  mode?: 'view' | 'download';
+  filename?: string;
+  expiresInSeconds?: number;
+}
+
+export const normalizeStoragePath = (rawPath: string): string => rawPath.trim();
+
+export const deriveStorageFilename = (pathOrUrl: string, fallback = 'document'): string => {
+  const trimmed = pathOrUrl.trim();
+  if (!trimmed) return fallback;
+  let base = trimmed.split('?')[0].split('#')[0].split('/').pop() ?? '';
+  try {
+    base = decodeURIComponent(base);
+  } catch {
+    // Keep raw segment if malformed percent-encoding
+  }
+  base = base.replace(/^\d{10,}_[A-Za-z0-9]{6,24}_/, '');
+  const sanitized = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '');
+  return sanitized || fallback;
+};
+
+export const classifyStorageAccessError = (
+  error: unknown,
+  fallback = 'Unable to generate secure file link.'
+): string => {
+  const rawMsg =
+    typeof error === 'string'
+      ? error
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message?: unknown }).message ?? '')
+        : '';
+  const code = String(
+    typeof error === 'object' && error !== null && 'code' in error
+      ? (error as { code?: unknown }).code ?? ''
+      : ''
+  ).toLowerCase();
+  const status = Number(
+    typeof error === 'object' && error !== null
+      ? (error as { statusCode?: unknown; status?: unknown }).statusCode ??
+        (error as { status?: unknown }).status ??
+        0
+      : 0
+  );
+  const lower = rawMsg.toLowerCase();
+
+  if (
+    lower.includes('object not found') ||
+    lower.includes('nosuchkey') ||
+    code === 'nosuchkey' ||
+    code === '404' ||
+    status === 404
+  ) {
+    return 'File could not be accessed or was not found. It may have been removed, or your account lacks Storage access permissions.';
+  }
+  if (lower.includes('bucket not found') || lower.includes('nosuchbucket') || code === 'nosuchbucket') {
+    return 'Document storage bucket is unavailable. Please contact your administrator.';
+  }
+  if (
+    status === 401 ||
+    lower.includes('jwt expired') ||
+    lower.includes('invalid jwt') ||
+    lower.includes('not authenticated')
+  ) {
+    return 'Your authentication session has expired or is invalid. Please sign in again.';
+  }
+  if (
+    status === 403 ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied') ||
+    lower.includes('access denied') ||
+    lower.includes('not authorized')
+  ) {
+    return 'Access denied: you do not have permission to access this file.';
+  }
+  return sanitizeErrorMessage(error, fallback);
+};
+
+function triggerExternalLink(url: string, downloadFilename?: string): void {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.rel = 'noopener noreferrer';
+  if (downloadFilename) {
+    anchor.download = downloadFilename;
+  } else {
+    anchor.target = '_blank';
+  }
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
 export const uploadToStorage = async (folder: string, file: File): Promise<string> => {
   const cleanFolder = folder.trim().toLowerCase();
   if (!ALLOWED_STORAGE_FOLDERS.has(cleanFolder)) {
@@ -190,31 +282,92 @@ export const uploadToStorage = async (folder: string, file: File): Promise<strin
   const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const randomSuffix = generateSecureToken(6);
   const path = `${cleanFolder}/${Date.now()}_${randomSuffix}_${cleanName}`;
-  const { error } = await supabase.storage.from('e-institute-files').upload(path, file);
+  const declaredMime = String(file.type ?? '').split(';')[0].trim().toLowerCase();
+  const contentType =
+    declaredMime && declaredMime !== 'application/octet-stream' ? declaredMime : undefined;
+  const { error } = await supabase.storage
+    .from('e-institute-files')
+    .upload(path, file, { contentType, upsert: false });
   if (error) {
-    throw new Error(sanitizeErrorMessage(error, 'File upload failed.'));
+    throw new Error(classifyStorageAccessError(error, 'File upload failed.'));
   }
   return path;
 };
 
-export const openStorageFile = async (path: string) => {
-  if (!isSafeStorageOrHttpUrl(path)) {
+export const openStorageFile = async (
+  path: string,
+  options: OpenStorageFileOptions = {}
+): Promise<void> => {
+  const trimmed = normalizeStoragePath(String(path ?? ''));
+  if (!trimmed) {
+    throw new Error('No file is attached to this record.');
+  }
+  if (!isSafeStorageOrHttpUrl(trimmed)) {
     throw new Error('Blocked unsafe or invalid file URL.');
   }
 
-  const trimmed = path.trim();
+  const mode = options.mode ?? 'view';
+  const downloadName =
+    mode === 'download'
+      ? options.filename || deriveStorageFilename(trimmed)
+      : undefined;
+  const expiresIn = options.expiresInSeconds ?? 300;
+
   if (/^https?:\/\//i.test(trimmed)) {
-    window.open(trimmed, '_blank', 'noopener,noreferrer');
+    if (mode === 'download') {
+      triggerExternalLink(trimmed, downloadName);
+      return;
+    }
+    const opened = window.open(trimmed, '_blank', 'noopener,noreferrer');
+    if (!opened) {
+      triggerExternalLink(trimmed);
+    }
     return;
   }
 
-  const { data, error } = await supabase.storage
-    .from('e-institute-files')
-    .createSignedUrl(trimmed, 300);
-  if (error || !data?.signedUrl || !isSafeStorageOrHttpUrl(data.signedUrl)) {
-    throw new Error(
-      sanitizeErrorMessage(error, 'Unable to generate secure file download link.')
-    );
+  // Open placeholder tab synchronously inside the click gesture so Safari/mobile browsers do not block the popup after awaiting createSignedUrl.
+  let pendingPopup: Window | null = null;
+  if (mode === 'view' && typeof window !== 'undefined') {
+    pendingPopup = window.open('', '_blank');
+    if (pendingPopup) {
+      pendingPopup.opener = null;
+    }
   }
-  window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+
+  try {
+    const signOptions = downloadName ? { download: downloadName } : undefined;
+    const { data, error } = await supabase.storage
+      .from('e-institute-files')
+      .createSignedUrl(trimmed, expiresIn, signOptions);
+    if (error || !data?.signedUrl || !isSafeStorageOrHttpUrl(data.signedUrl)) {
+      if (pendingPopup && !pendingPopup.closed) {
+        pendingPopup.close();
+      }
+      throw new Error(
+        classifyStorageAccessError(error, 'Unable to generate secure file download link.')
+      );
+    }
+
+    if (mode === 'download') {
+      triggerExternalLink(data.signedUrl, downloadName);
+      return;
+    }
+
+    if (pendingPopup && !pendingPopup.closed) {
+      pendingPopup.location.replace(data.signedUrl);
+      return;
+    }
+
+    triggerExternalLink(data.signedUrl);
+  } catch (err) {
+    if (pendingPopup && !pendingPopup.closed) {
+      pendingPopup.close();
+    }
+    throw err;
+  }
 };
+
+export const downloadStorageFile = async (
+  path: string,
+  filename?: string
+): Promise<void> => openStorageFile(path, { mode: 'download', filename });

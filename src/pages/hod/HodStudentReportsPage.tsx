@@ -174,12 +174,12 @@ const HodStudentReportsPage: React.FC = () => {
       is_defaulter: s.is_defaulter || Number(s.attendance_percentage) < 75 ? 'Yes' : 'No',
       period,
     }));
-    generateReportFromTemplate(tpl, payload, {
+    void generateReportFromTemplate(tpl, payload, {
       academicLevel: hodScope?.academicLevel ?? 'ALL',
       department: hodScope?.branchName ?? (branch || null),
       academicYear: year || null,
       semester: semester || null,
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate student report.')));
   };
 
   const hasFilters = Boolean(year || branch || semester || className || defaultersOnly);

@@ -4,6 +4,7 @@ import { FolderOpen } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import {
+  downloadStorageFile,
   FacultyAllocation,
   getCurrentFacultyContext,
   openStorageFile,
@@ -28,6 +29,7 @@ const FacultyCourseFilesPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -76,6 +78,7 @@ const FacultyCourseFilesPage: React.FC = () => {
     setUploading(true);
     setError(null);
     setSuccess(null);
+    let uploadedFileUrl: string | null = null;
     try {
       const cleanTitle = sanitizeText(title, 150);
       if (!cleanTitle) {
@@ -83,15 +86,16 @@ const FacultyCourseFilesPage: React.FC = () => {
         setUploading(false);
         return;
       }
-      const fileUrl = await uploadToStorage('course-files', file);
+      uploadedFileUrl = await uploadToStorage('course-files', file);
       const { error: insErr } = await supabase.from('course_files').insert({
         faculty_id: facultyId,
         title: cleanTitle,
         document_type: documentType,
         subject_name: subjectName,
-        file_url: fileUrl,
+        file_url: uploadedFileUrl,
       });
       if (insErr) throw insErr;
+      uploadedFileUrl = null;
 
       setSuccess('Course document uploaded successfully.');
       setTitle('');
@@ -99,6 +103,9 @@ const FacultyCourseFilesPage: React.FC = () => {
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadData();
     } catch (err: any) {
+      if (uploadedFileUrl) {
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+      }
       setError(sanitizeErrorMessage(err, 'Failed to upload course file.'));
     } finally {
       setUploading(false);
@@ -248,14 +255,31 @@ const FacultyCourseFilesPage: React.FC = () => {
                     <div className="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          openStorageFile(f.file_url).catch((err) =>
-                            setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                          )
-                        }
-                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                        disabled={busyFileKey !== null}
+                        onClick={() => {
+                          setError(null);
+                          setBusyFileKey(`view:${f.id}`);
+                          void openStorageFile(f.file_url)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                            .finally(() => setBusyFileKey(null));
+                        }}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                       >
-                        Download
+                        {busyFileKey === `view:${f.id}` ? 'Opening...' : 'View'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyFileKey !== null}
+                        onClick={() => {
+                          setError(null);
+                          setBusyFileKey(`dl:${f.id}`);
+                          void downloadStorageFile(f.file_url)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                            .finally(() => setBusyFileKey(null));
+                        }}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                      >
+                        {busyFileKey === `dl:${f.id}` ? 'Downloading...' : 'Download'}
                       </button>
                       <button
                         type="button"

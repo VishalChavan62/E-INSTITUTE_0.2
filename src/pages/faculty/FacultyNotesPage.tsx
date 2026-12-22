@@ -4,6 +4,7 @@ import { BookOpen } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import {
+  downloadStorageFile,
   FacultyAllocation,
   getCurrentFacultyContext,
   openStorageFile,
@@ -42,6 +43,7 @@ const FacultyNotesPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -100,6 +102,7 @@ const FacultyNotesPage: React.FC = () => {
     }
 
     setUploading(true);
+    let uploadedFileUrl: string | null = null;
     try {
       const cleanTitle = sanitizeText(title, 150);
       if (!cleanTitle) {
@@ -115,7 +118,7 @@ const FacultyNotesPage: React.FC = () => {
         setUploading(false);
         return;
       }
-      const fileUrl = await uploadToStorage('notes', file);
+      uploadedFileUrl = await uploadToStorage('notes', file);
       const { error: insErr } = await mutateWithOptionalScope(
         {
           faculty_id: facultyId,
@@ -126,7 +129,7 @@ const FacultyNotesPage: React.FC = () => {
           branch: alloc.branch,
           semester: comboCheck.semester,
           class_name: alloc.class_name,
-          file_url: fileUrl,
+          file_url: uploadedFileUrl,
         },
         { branchId: alloc.branch_id, academicLevel: alloc.academic_level },
         async (payload) =>
@@ -137,6 +140,7 @@ const FacultyNotesPage: React.FC = () => {
           )
       );
       if (insErr) throw insErr;
+      uploadedFileUrl = null;
 
       setSuccess('Study notes uploaded successfully.');
       setTitle('');
@@ -145,6 +149,9 @@ const FacultyNotesPage: React.FC = () => {
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadData();
     } catch (err: any) {
+      if (uploadedFileUrl) {
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+      }
       setError(sanitizeErrorMessage(err, 'Failed to upload notes.'));
     } finally {
       setUploading(false);
@@ -280,14 +287,31 @@ const FacultyNotesPage: React.FC = () => {
                     <div className="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          openStorageFile(n.file_url).catch((err) =>
-                            setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                          )
-                        }
-                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                        disabled={busyFileKey !== null}
+                        onClick={() => {
+                          setError(null);
+                          setBusyFileKey(`view:${n.id}`);
+                          void openStorageFile(n.file_url)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                            .finally(() => setBusyFileKey(null));
+                        }}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                       >
-                        Download
+                        {busyFileKey === `view:${n.id}` ? 'Opening...' : 'View'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyFileKey !== null}
+                        onClick={() => {
+                          setError(null);
+                          setBusyFileKey(`dl:${n.id}`);
+                          void downloadStorageFile(n.file_url)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                            .finally(() => setBusyFileKey(null));
+                        }}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                      >
+                        {busyFileKey === `dl:${n.id}` ? 'Downloading...' : 'Download'}
                       </button>
                       <button
                         type="button"

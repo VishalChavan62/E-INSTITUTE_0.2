@@ -734,14 +734,15 @@ const FacultyAttendancePage: React.FC = () => {
   ]);
 
   const handleExportExcel = () => {
-    downloadTableExcel({
+    setError(null);
+    void downloadTableExcel({
       title: activePdfConfig.title,
       filtersSummary: activePdfConfig.subtitle,
       columns: activePdfConfig.columns,
       rows: activePdfConfig.rows,
       filename: activePdfConfig.filename,
       sheetName: 'Attendance',
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export attendance Excel report.')));
   };
 
   const corrSessionRecords = useMemo(() => {

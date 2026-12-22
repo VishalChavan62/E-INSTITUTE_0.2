@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { AcademicLevel } from './adminHelpers';
 import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
+import { triggerBlobDownload } from './exportUtils';
 import { sanitizeErrorMessage, sanitizeSpreadsheetCell, isSessionTokenValid } from './security';
 import { supabase } from './supabaseClient';
 import type { ParsedImportStudentRow } from './studentImportParser';
@@ -579,13 +580,6 @@ export function downloadStudentCredentialsCsv(
   };
   const csv = aoa.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
   const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
-  anchor.href = url;
-  anchor.download = `${filenamePrefix}_${stamp}.csv`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, `${filenamePrefix}_${stamp}.csv`);
 }

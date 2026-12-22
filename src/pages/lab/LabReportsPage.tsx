@@ -194,12 +194,12 @@ const LabReportsPage: React.FC = () => {
       };
     });
 
-    generateReportFromTemplate(tpl, payload, {
+    void generateReportFromTemplate(tpl, payload, {
       academicLevel: selectedLabLevel ?? 'ALL',
       department: labs.find((l) => l.id === selectedLabId)?.name ?? 'All Labs',
       academicYear: selectedYear || null,
       semester: selectedSemester || null,
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate lab report.')));
   };
 
   const hasFilters = Boolean(selectedLabId || selectedDate || selectedYear || selectedSemester);

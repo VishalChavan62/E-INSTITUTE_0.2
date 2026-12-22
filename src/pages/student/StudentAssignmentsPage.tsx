@@ -4,7 +4,7 @@ import { BookOpen, FileText } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { getCurrentStudentProfile, StudentProfile } from '../../lib/studentHelpers';
-import { openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
+import { downloadStorageFile, openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -22,6 +22,7 @@ const StudentAssignmentsPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -107,15 +108,17 @@ const StudentAssignmentsPage: React.FC = () => {
     }
 
     setSubmitting(true);
+    let uploadedFileUrl: string | null = null;
     try {
-      const fileUrl = file ? await uploadToStorage('assignment-submissions', file) : null;
+      uploadedFileUrl = file ? await uploadToStorage('assignment-submissions', file) : null;
       const { error: insErr } = await supabase.from('assignment_submissions').insert({
         assignment_id: assignmentId,
         student_id: student.id,
-        file_url: fileUrl,
+        file_url: uploadedFileUrl,
         notes: sanitizeText(notesText, 2000) || null,
       });
       if (insErr) throw insErr;
+      uploadedFileUrl = null;
 
       setSuccess('Assignment submitted successfully.');
       setActiveAssignmentId(null);
@@ -123,6 +126,9 @@ const StudentAssignmentsPage: React.FC = () => {
       setFile(null);
       await loadData();
     } catch (err: any) {
+      if (uploadedFileUrl) {
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+      }
       setError(sanitizeErrorMessage(err, 'Failed to submit assignment.'));
     } finally {
       setSubmitting(false);
@@ -174,16 +180,51 @@ const StudentAssignmentsPage: React.FC = () => {
                       </div>
                       <div className="flex flex-wrap items-center gap-3">
                         {a.file_url && (
+                          <div className="no-print inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={busyFileKey !== null}
+                              onClick={() => {
+                                setError(null);
+                                setBusyFileKey(`asg-view:${a.id}`);
+                                void openStorageFile(a.file_url)
+                                  .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open assignment brief.')))
+                                  .finally(() => setBusyFileKey(null));
+                              }}
+                              className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                            >
+                              {busyFileKey === `asg-view:${a.id}` ? 'Opening...' : 'View Brief'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyFileKey !== null}
+                              onClick={() => {
+                                setError(null);
+                                setBusyFileKey(`asg-dl:${a.id}`);
+                                void downloadStorageFile(a.file_url)
+                                  .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download assignment brief.')))
+                                  .finally(() => setBusyFileKey(null));
+                              }}
+                              className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                            >
+                              {busyFileKey === `asg-dl:${a.id}` ? 'Downloading...' : 'Download'}
+                            </button>
+                          </div>
+                        )}
+                        {sub?.file_url && (
                           <button
                             type="button"
-                            onClick={() =>
-                              openStorageFile(a.file_url).catch((err) =>
-                                setError(sanitizeErrorMessage(err, 'Unable to open assignment brief.'))
-                              )
-                            }
-                            className="no-print btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                            disabled={busyFileKey !== null}
+                            onClick={() => {
+                              setError(null);
+                              setBusyFileKey(`sub-view:${sub.id}`);
+                              void openStorageFile(sub.file_url)
+                                .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open your submission.')))
+                                .finally(() => setBusyFileKey(null));
+                            }}
+                            className="no-print btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                           >
-                            Download Brief
+                            {busyFileKey === `sub-view:${sub.id}` ? 'Opening...' : 'View My File'}
                           </button>
                         )}
                         <span className={sub ? 'badge-green' : 'badge-amber'}>
@@ -280,17 +321,36 @@ const StudentAssignmentsPage: React.FC = () => {
                         <td className="text-[#475569] dark:text-[#B8C7E8]">{n.description ?? '-'}</td>
                         <td className="no-print text-right">
                           {n.file_url ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openStorageFile(n.file_url).catch((err) =>
-                                  setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                                )
-                              }
-                              className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                            >
-                              Download
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`note-view:${n.id}`);
+                                  void openStorageFile(n.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `note-view:${n.id}` ? 'Opening...' : 'View'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`note-dl:${n.id}`);
+                                  void downloadStorageFile(n.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `note-dl:${n.id}` ? 'Downloading...' : 'Download'}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-[#64748B] dark:text-[#8294BC]">-</span>
                           )}

@@ -46,7 +46,8 @@ export const generateReportFromTemplate = async (
   records: Record<string, any>[],
   context?: ReportTemplateContext
 ): Promise<void> => {
-  const safeName = template.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase();
+  const safeName =
+    template.name.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'report';
   const schema = template.template_schema;
 
   if (schema.type === 'tabular') {

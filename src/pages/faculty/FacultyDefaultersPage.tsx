@@ -257,7 +257,8 @@ const FacultyDefaultersPage: React.FC = () => {
   );
 
   const downloadActivityReport = () => {
-    downloadTableExcel({
+    setError(null);
+    void downloadTableExcel({
       title: 'Defaulter Remedial Activity Report',
       columns: ['Roll No', 'Student', 'Semester', 'Class', 'Activity', 'Description', 'Due Date', 'Status'],
       rows: filteredActivities.map((a) => [
@@ -272,7 +273,7 @@ const FacultyDefaultersPage: React.FC = () => {
       ]),
       filename: 'defaulter_activity_report',
       sheetName: 'Defaulter Activities',
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export defaulter activity report.')));
   };
 
   if (role !== 'FACULTY') return <p className="alert-error">Access denied.</p>;

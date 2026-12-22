@@ -432,10 +432,13 @@ export function loadReportImages(): Promise<ReportImageAssets> {
     cachedAssetsPromise = Promise.all([
       fetchAsDataUrl('/reports/amrit-seal.png', 'image/png'),
       fetchAsDataUrl('/reports/amrit-degree-banner.jpg', 'image/jpeg'),
-    ]).then(([diplomaSealDataUrl, degreeBannerDataUrl]) => ({
-      diplomaSealDataUrl,
-      degreeBannerDataUrl,
-    }));
+    ]).then(([diplomaSealDataUrl, degreeBannerDataUrl]) => {
+      if (!diplomaSealDataUrl && !degreeBannerDataUrl) {
+        // Avoid permanently caching transient offline failures for the entire session.
+        cachedAssetsPromise = null;
+      }
+      return { diplomaSealDataUrl, degreeBannerDataUrl };
+    });
   }
   return cachedAssetsPromise;
 }

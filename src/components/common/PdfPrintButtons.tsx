@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { FileDown, FileText, Printer } from 'lucide-react';
 import type { AcademicLevel } from '../../lib/adminHelpers';
 import type { PdfReportOptions, ReportBranchRef } from '../../lib/reportFormatters';
+import { sanitizeErrorMessage } from '../../lib/security';
 
 interface PdfPrintButtonsProps {
   title: string;
@@ -50,6 +51,7 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
   showDocButton = true,
 }) => {
   const [busyAction, setBusyAction] = useState<'pdf' | 'doc' | 'print' | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const reportOptions: PdfReportOptions = {
     title,
@@ -73,51 +75,64 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
   };
 
   return (
-    <div className={`no-print flex flex-wrap items-center gap-2 ${className}`}>
-      <button
-        type="button"
-        disabled={busyAction !== null}
-        onClick={() => {
-          setBusyAction('pdf');
-          void import('../../lib/pdfExport')
-            .then(({ downloadTablePdf }) => downloadTablePdf(reportOptions))
-            .finally(() => setBusyAction(null));
-        }}
-        className="btn-outline-fintech px-3 py-1.5 text-xs"
-      >
-        <FileDown className="h-3.5 w-3.5 text-violet-500" />
-        {busyAction === 'pdf' ? 'Generating PDF...' : 'Download PDF'}
-      </button>
-      {showDocButton && (
+    <div className={`no-print flex flex-col gap-1.5 ${className}`}>
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           disabled={busyAction !== null}
           onClick={() => {
-            setBusyAction('doc');
-            void import('../../lib/docPrintExport')
-              .then(({ downloadTableDoc }) => downloadTableDoc(reportOptions))
+            setActionError(null);
+            setBusyAction('pdf');
+            void import('../../lib/pdfExport')
+              .then(({ downloadTablePdf }) => downloadTablePdf(reportOptions))
+              .catch((err) => setActionError(sanitizeErrorMessage(err, 'Failed to generate PDF report.')))
               .finally(() => setBusyAction(null));
           }}
           className="btn-outline-fintech px-3 py-1.5 text-xs"
         >
-          <FileText className="h-3.5 w-3.5 text-blue-500" />
-          {busyAction === 'doc' ? 'Generating DOC...' : 'Download DOC'}
+          <FileDown className="h-3.5 w-3.5 text-violet-500" />
+          {busyAction === 'pdf' ? 'Generating PDF...' : 'Download PDF'}
         </button>
+        {showDocButton && (
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => {
+              setActionError(null);
+              setBusyAction('doc');
+              void import('../../lib/docPrintExport')
+                .then(({ downloadTableDoc }) => downloadTableDoc(reportOptions))
+                .catch((err) => setActionError(sanitizeErrorMessage(err, 'Failed to generate DOC report.')))
+                .finally(() => setBusyAction(null));
+            }}
+            className="btn-outline-fintech px-3 py-1.5 text-xs"
+          >
+            <FileText className="h-3.5 w-3.5 text-blue-500" />
+            {busyAction === 'doc' ? 'Generating DOC...' : 'Download DOC'}
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => {
+            setActionError(null);
+            setBusyAction('print');
+            void import('../../lib/docPrintExport')
+              .then(({ printReport }) => printReport(reportOptions))
+              .catch((err) => setActionError(sanitizeErrorMessage(err, 'Failed to open print preview.')))
+              .finally(() => setBusyAction(null));
+          }}
+          className="btn-outline-fintech px-3 py-1.5 text-xs"
+        >
+          <Printer className="h-3.5 w-3.5 text-emerald-500" />
+          {busyAction === 'print' ? 'Preparing...' : 'Print'}
+        </button>
+      </div>
+      {actionError && (
+        <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
+          {actionError}
+        </p>
       )}
-      <button
-        type="button"
-        disabled={busyAction !== null}
-        onClick={() => {
-          setBusyAction('print');
-          void import('../../lib/docPrintExport')
-            .then(({ printReport }) => printReport(reportOptions))
-            .finally(() => setBusyAction(null));
-        }}
-        className="btn-outline-fintech px-3 py-1.5 text-xs"
-      >
-        <Printer className="h-3.5 w-3.5 text-emerald-500" />
-        Print
-      </button>
     </div>
   );
 };

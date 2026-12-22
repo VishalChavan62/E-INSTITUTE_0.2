@@ -4,6 +4,7 @@ import { FileText } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import {
+  downloadStorageFile,
   FacultyAllocation,
   getCurrentFacultyContext,
   openStorageFile,
@@ -44,6 +45,7 @@ const FacultyAssignmentsPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -107,6 +109,7 @@ const FacultyAssignmentsPage: React.FC = () => {
     }
 
     setSaving(true);
+    let uploadedFileUrl: string | null = null;
     try {
       const cleanTitle = sanitizeText(title, 150);
       if (!cleanTitle) {
@@ -122,7 +125,7 @@ const FacultyAssignmentsPage: React.FC = () => {
         setSaving(false);
         return;
       }
-      const fileUrl = file ? await uploadToStorage('assignments', file) : null;
+      uploadedFileUrl = file ? await uploadToStorage('assignments', file) : null;
       const { error: insErr } = await mutateWithOptionalScope(
         {
           faculty_id: facultyId,
@@ -134,7 +137,7 @@ const FacultyAssignmentsPage: React.FC = () => {
           semester: comboCheck.semester,
           class_name: alloc.class_name,
           due_date: dueDate || null,
-          file_url: fileUrl,
+          file_url: uploadedFileUrl,
         },
         { branchId: alloc.branch_id, academicLevel: alloc.academic_level },
         async (payload) =>
@@ -145,6 +148,7 @@ const FacultyAssignmentsPage: React.FC = () => {
           )
       );
       if (insErr) throw insErr;
+      uploadedFileUrl = null;
 
       setSuccess('Assignment created successfully.');
       setTitle('');
@@ -154,6 +158,9 @@ const FacultyAssignmentsPage: React.FC = () => {
       if (fileInputRef.current) fileInputRef.current.value = '';
       await loadData();
     } catch (err: any) {
+      if (uploadedFileUrl) {
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+      }
       setError(sanitizeErrorMessage(err, 'Failed to create assignment.'));
     } finally {
       setSaving(false);
@@ -303,17 +310,36 @@ const FacultyAssignmentsPage: React.FC = () => {
                         <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{a.due_date ?? '-'}</td>
                         <td>
                           {a.file_url ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openStorageFile(a.file_url).catch((err) =>
-                                  setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                                )
-                              }
-                              className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                            >
-                              Download
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`asg-view:${a.id}`);
+                                  void openStorageFile(a.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `asg-view:${a.id}` ? 'Opening...' : 'View'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`asg-dl:${a.id}`);
+                                  void downloadStorageFile(a.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `asg-dl:${a.id}` ? 'Downloading...' : 'Download'}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-[#64748B] dark:text-[#8294BC]">-</span>
                           )}
@@ -369,17 +395,36 @@ const FacultyAssignmentsPage: React.FC = () => {
                         <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{new Date(s.submitted_at).toLocaleString()}</td>
                         <td className="no-print text-right">
                           {s.file_url ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openStorageFile(s.file_url).catch((err) =>
-                                  setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                                )
-                              }
-                              className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                            >
-                              View File
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`sub-view:${s.id}`);
+                                  void openStorageFile(s.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `sub-view:${s.id}` ? 'Opening...' : 'View File'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`sub-dl:${s.id}`);
+                                  void downloadStorageFile(s.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
+                              >
+                                {busyFileKey === `sub-dl:${s.id}` ? 'Downloading...' : 'Download'}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-[#64748B] dark:text-[#8294BC]">-</span>
                           )}

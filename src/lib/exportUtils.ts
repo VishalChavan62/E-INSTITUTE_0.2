@@ -20,7 +20,8 @@ function triggerDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // Defer revocation so mobile Safari / slow browsers finish reading the blob before release.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function escapeCsvCell(val: unknown): string {
@@ -54,6 +55,10 @@ function buildWorksheet(XLSX: typeof XlsxType, options: TabularExportOptions): X
   return ws;
 }
 
+function sanitizeExportBasename(raw: string): string {
+  return raw.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'report';
+}
+
 /**
  * Dynamically loads xlsx only when the user exports an Excel workbook.
  */
@@ -64,7 +69,7 @@ export async function downloadTableExcel(options: TabularExportOptions): Promise
   const safeSheet = (options.sheetName || 'Report').slice(0, 31);
   XLSX.utils.book_append_sheet(wb, ws, safeSheet);
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  const safeName = (options.filename || options.title).replace(/[^a-z0-9_-]+/gi, '_').toLowerCase();
+  const safeName = sanitizeExportBasename(options.filename || options.title);
   triggerDownload(
     new Blob([out], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -80,7 +85,7 @@ export function downloadTableCsv(options: TabularExportOptions) {
   const csv = [options.columns, ...sanitizedRows]
     .map((row) => row.map(escapeCsvCell).join(','))
     .join('\r\n');
-  const safeName = (options.filename || options.title).replace(/[^a-z0-9_-]+/gi, '_').toLowerCase();
+  const safeName = sanitizeExportBasename(options.filename || options.title);
   triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `${safeName}.csv`);
 }
 

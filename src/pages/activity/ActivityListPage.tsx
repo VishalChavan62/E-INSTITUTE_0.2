@@ -1,11 +1,12 @@
 // src/pages/activity/ActivityListPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, PlusCircle } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { escapeHtml, sanitizeErrorMessage } from '../../lib/security';
+import { escapeHtml, isSafeStorageOrHttpUrl, sanitizeErrorMessage } from '../../lib/security';
 import { downloadTableExcel, triggerBlobDownload } from '../../lib/exportUtils';
+import { openStorageFile } from '../../lib/facultyHelpers';
 import {
   AcademicLevel,
   BranchRow,
@@ -52,6 +53,8 @@ const ActivityListPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [busyPhotoPath, setBusyPhotoPath] = useState<string | null>(null);
+  const retriedPhotoPathsRef = useRef<Set<string>>(new Set());
 
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -88,32 +91,43 @@ const ActivityListPage: React.FC = () => {
     const list = data ?? [];
     setActivities(list);
 
-    // Resolve signed URLs for uploaded photos while preserving direct http(s) URLs
+    // Resolve signed URLs for uploaded photos while validating and deduplicating paths
     const urlMap: Record<string, string> = {};
-    const allPaths: string[] = [];
+    const pathSet = new Set<string>();
     list.forEach((act) => {
       if (Array.isArray(act.photo_urls)) {
         act.photo_urls.forEach((p: string) => {
-          if (!p) return;
-          if (p.startsWith('http://') || p.startsWith('https://')) {
-            urlMap[p] = p;
+          if (!p || !isSafeStorageOrHttpUrl(p)) return;
+          if (/^https?:\/\//i.test(p.trim())) {
+            urlMap[p] = p.trim();
           } else {
-            allPaths.push(p);
+            pathSet.add(p.trim());
           }
         });
       }
     });
 
+    const allPaths = Array.from(pathSet);
     if (allPaths.length > 0) {
-      const { data: signedData } = await supabase.storage
+      const { data: signedData, error: signErr } = await supabase.storage
         .from('e-institute-files')
         .createSignedUrls(allPaths, 3600);
+      if (signErr) {
+        setError(sanitizeErrorMessage(signErr, 'Unable to load activity photo previews.'));
+      }
+      let missingCount = 0;
       (signedData ?? []).forEach((item: any) => {
-        if (item?.path && item?.signedUrl) {
+        if (item?.path && item?.signedUrl && isSafeStorageOrHttpUrl(item.signedUrl)) {
           urlMap[item.path] = item.signedUrl;
+        } else if (item?.error) {
+          missingCount += 1;
         }
       });
+      if (!signErr && missingCount > 0) {
+        setError(`${missingCount} event photo(s) could not be loaded. They may have been removed or lack Storage access permissions.`);
+      }
     }
+    retriedPhotoPathsRef.current.clear();
     setPhotoSignedUrls(urlMap);
     setLoading(false);
   }, []);
@@ -186,8 +200,23 @@ const ActivityListPage: React.FC = () => {
     loadActivities();
   };
 
+  const handlePhotoLoadError = async (path: string) => {
+    const clean = path.trim();
+    if (!clean || /^https?:\/\//i.test(clean) || retriedPhotoPathsRef.current.has(clean)) {
+      return;
+    }
+    retriedPhotoPathsRef.current.add(clean);
+    const { data, error: reSignErr } = await supabase.storage
+      .from('e-institute-files')
+      .createSignedUrl(clean, 3600);
+    if (!reSignErr && data?.signedUrl && isSafeStorageOrHttpUrl(data.signedUrl)) {
+      setPhotoSignedUrls((prev) => ({ ...prev, [clean]: data.signedUrl }));
+    }
+  };
+
   const handleGenerateExcelReport = () => {
-    downloadTableExcel({
+    setError(null);
+    void downloadTableExcel({
       title: `Campus Activity Report (${viewMode})`,
       filtersSummary: selectedGroup || undefined,
       columns: ['Title', 'Speaker Name', 'Event Date', 'Event Time', 'Guest Details', 'Photos'],
@@ -203,10 +232,12 @@ const ActivityListPage: React.FC = () => {
       ]),
       filename: `activity_report_${viewMode.toLowerCase()}`,
       sheetName: 'Activities Report',
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export Excel report.')));
   };
 
   const handleGenerateHtmlReport = async () => {
+    setError(null);
+    try {
     const safeMode = escapeHtml(viewMode);
     const meta = resolveReportMetadata({
       title: `Activity Photo Report (${viewMode})`,
@@ -274,6 +305,9 @@ const ActivityListPage: React.FC = () => {
 </html>`;
     const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
     triggerBlobDownload(blob, `activity_report_${viewMode.toLowerCase()}.html`);
+    } catch (err) {
+      setError(sanitizeErrorMessage(err, 'Failed to generate HTML photo report.'));
+    }
   };
 
   if (role !== 'ACTIVITY_COORDINATOR') {
@@ -431,15 +465,32 @@ const ActivityListPage: React.FC = () => {
 
               {Array.isArray(act.photo_urls) && act.photo_urls.length > 0 && (
                 <div className="flex flex-wrap gap-3 pt-2">
-                  {act.photo_urls.map((path: string) => {
-                    const url = photoSignedUrls[path];
+                  {act.photo_urls.map((path: string, idx: number) => {
+                    const url = photoSignedUrls[path] ?? photoSignedUrls[path?.trim?.() ?? ''];
                     return url ? (
-                      <img
-                        key={path}
-                        src={url}
-                        alt={act.title}
-                        className="h-24 w-32 rounded-xl border border-[#CBD5E1] dark:border-[#1E3A8A] object-cover shadow-glass-sm"
-                      />
+                      <button
+                        key={`${path}-${idx}`}
+                        type="button"
+                        disabled={busyPhotoPath !== null}
+                        aria-label={`Open photo ${idx + 1} for ${act.title}`}
+                        onClick={() => {
+                          setError(null);
+                          setBusyPhotoPath(path);
+                          void openStorageFile(path)
+                            .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open photo.')))
+                            .finally(() => setBusyPhotoPath(null));
+                        }}
+                        className="group overflow-hidden rounded-xl border border-[#CBD5E1] transition hover:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB] disabled:opacity-60 dark:border-[#1E3A8A] dark:hover:border-[#00E5FF]"
+                      >
+                        <img
+                          src={url}
+                          alt={act.title}
+                          onError={() => {
+                            void handlePhotoLoadError(path);
+                          }}
+                          className="h-24 w-32 object-cover shadow-glass-sm"
+                        />
+                      </button>
                     ) : null;
                   })}
                 </div>

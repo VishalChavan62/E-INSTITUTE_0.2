@@ -172,10 +172,10 @@ const HodFacultyReportsPage: React.FC = () => {
             period_type: d.period_type,
             report_date: d.report_date,
           }));
-    generateReportFromTemplate(tpl, rows, {
+    void generateReportFromTemplate(tpl, rows, {
       academicLevel: hodScope?.academicLevel ?? 'ALL',
       department: hodScope?.branchName ?? null,
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate faculty report.')));
   };
 
   if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;

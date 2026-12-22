@@ -24,6 +24,8 @@ export const downloadTableDoc = async (options: PdfReportOptions): Promise<void>
   triggerBlobDownload(blob, `${safeBase}.doc`);
 };
 
+let activePrintCleanup: (() => void) | null = null;
+
 /**
  * Renders formatted HTML into the hidden print portal and opens browser print dialog without jsPDF.
  */
@@ -32,6 +34,10 @@ export const printReport = async (options?: PdfReportOptions): Promise<void> => 
   if (!options) {
     window.print();
     return;
+  }
+
+  if (activePrintCleanup) {
+    activePrintCleanup();
   }
 
   const assets = await loadReportImages();
@@ -67,7 +73,11 @@ export const printReport = async (options?: PdfReportOptions): Promise<void> => 
     document.body.classList.remove('einst-formatted-print');
     if (portal) portal.innerHTML = '';
     window.removeEventListener('afterprint', cleanup);
+    if (activePrintCleanup === cleanup) {
+      activePrintCleanup = null;
+    }
   };
+  activePrintCleanup = cleanup;
   window.addEventListener('afterprint', cleanup);
 
   await new Promise<void>((resolve) => {

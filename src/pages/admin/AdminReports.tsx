@@ -848,9 +848,10 @@ const AdminReports: React.FC = () => {
               type="button"
               disabled={reportOutput.rows.length === 0}
               onClick={() => {
-                void import('../../lib/docPrintExport').then(({ printReport }) =>
-                  printReport(reportPdfOptions as PdfReportOptions)
-                );
+                setError(null);
+                void import('../../lib/docPrintExport')
+                  .then(({ printReport }) => printReport(reportPdfOptions as PdfReportOptions))
+                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to open print preview.')));
               }}
               className="btn-fintech-secondary text-xs"
             >
@@ -862,9 +863,10 @@ const AdminReports: React.FC = () => {
               type="button"
               disabled={reportOutput.rows.length === 0}
               onClick={() => {
-                void import('../../lib/pdfExport').then(({ downloadTablePdf }) =>
-                  downloadTablePdf(reportPdfOptions as PdfReportOptions)
-                );
+                setError(null);
+                void import('../../lib/pdfExport')
+                  .then(({ downloadTablePdf }) => downloadTablePdf(reportPdfOptions as PdfReportOptions))
+                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate PDF report.')));
               }}
               className="btn-fintech text-xs"
             >
@@ -876,9 +878,10 @@ const AdminReports: React.FC = () => {
               type="button"
               disabled={reportOutput.rows.length === 0}
               onClick={() => {
-                void import('../../lib/docPrintExport').then(({ downloadTableDoc }) =>
-                  downloadTableDoc(reportPdfOptions as PdfReportOptions)
-                );
+                setError(null);
+                void import('../../lib/docPrintExport')
+                  .then(({ downloadTableDoc }) => downloadTableDoc(reportPdfOptions as PdfReportOptions))
+                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate DOC report.')));
               }}
               className="btn-fintech-secondary text-xs"
             >
@@ -890,16 +893,19 @@ const AdminReports: React.FC = () => {
               type="button"
               disabled={reportOutput.rows.length === 0}
               onClick={() => {
-                void import('../../lib/exportUtils').then(({ downloadTableExcel }) =>
-                  downloadTableExcel({
-                    instituteName,
-                    title: reportOutput.title,
-                    filtersSummary,
-                    columns: reportOutput.columns,
-                    rows: reportOutput.rows,
-                    filename: `einstitute_${reportKey.toLowerCase()}`,
-                  })
-                );
+                setError(null);
+                void import('../../lib/exportUtils')
+                  .then(({ downloadTableExcel }) =>
+                    downloadTableExcel({
+                      instituteName,
+                      title: reportOutput.title,
+                      filtersSummary,
+                      columns: reportOutput.columns,
+                      rows: reportOutput.rows,
+                      filename: `einstitute_${reportKey.toLowerCase()}`,
+                    })
+                  )
+                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export Excel report.')));
               }}
               className="btn-fintech-secondary text-xs"
             >
@@ -911,16 +917,19 @@ const AdminReports: React.FC = () => {
               type="button"
               disabled={reportOutput.rows.length === 0}
               onClick={() => {
-                void import('../../lib/exportUtils').then(({ downloadTableCsv }) =>
-                  downloadTableCsv({
-                    instituteName,
-                    title: reportOutput.title,
-                    filtersSummary,
-                    columns: reportOutput.columns,
-                    rows: reportOutput.rows,
-                    filename: `einstitute_${reportKey.toLowerCase()}`,
-                  })
-                );
+                setError(null);
+                void import('../../lib/exportUtils')
+                  .then(({ downloadTableCsv }) =>
+                    downloadTableCsv({
+                      instituteName,
+                      title: reportOutput.title,
+                      filtersSummary,
+                      columns: reportOutput.columns,
+                      rows: reportOutput.rows,
+                      filename: `einstitute_${reportKey.toLowerCase()}`,
+                    })
+                  )
+                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export CSV report.')));
               }}
               className="btn-fintech-secondary text-xs"
             >

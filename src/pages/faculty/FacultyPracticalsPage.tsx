@@ -3,7 +3,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { FacultyAllocation, getCurrentFacultyContext, openStorageFile } from '../../lib/facultyHelpers';
+import {
+  downloadStorageFile,
+  FacultyAllocation,
+  getCurrentFacultyContext,
+  openStorageFile,
+} from '../../lib/facultyHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
 import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { downloadTableExcel } from '../../lib/exportUtils';
@@ -51,6 +56,7 @@ const FacultyPracticalsPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -260,7 +266,8 @@ const FacultyPracticalsPage: React.FC = () => {
   );
 
   const exportAttendanceReport = () => {
-    downloadTableExcel({
+    setError(null);
+    void downloadTableExcel({
       title: 'Practical Attendance Report',
       columns: ['Practical', 'Subject', 'Semester', 'Date', 'Roll No', 'Student', 'Status', 'Recorded At'],
       rows: filteredAttendance.map((a) => [
@@ -275,11 +282,12 @@ const FacultyPracticalsPage: React.FC = () => {
       ]),
       filename: 'practical_attendance_report',
       sheetName: 'Practical Attendance',
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export practical attendance report.')));
   };
 
   const exportStatusReport = () => {
-    downloadTableExcel({
+    setError(null);
+    void downloadTableExcel({
       title: 'Practical Submissions Status Report',
       columns: ['Practical', 'Semester', 'Roll No', 'Student', 'Status', 'Marks Obtained', 'Max Marks', 'Submitted At'],
       rows: filteredSubmissions.map((s) => [
@@ -294,7 +302,7 @@ const FacultyPracticalsPage: React.FC = () => {
       ]),
       filename: 'practical_status_report',
       sheetName: 'Practical Status',
-    });
+    }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to export practical status report.')));
   };
 
   if (role !== 'FACULTY') return <p className="alert-error">Access denied.</p>;
@@ -643,17 +651,36 @@ const FacultyPracticalsPage: React.FC = () => {
                         </td>
                         <td className="no-print text-right">
                           {s.file_url ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openStorageFile(s.file_url).catch((err) =>
-                                  setError(sanitizeErrorMessage(err, 'Unable to open file.'))
-                                )
-                              }
-                              className="btn-inline-action text-xs sm:text-sm"
-                            >
-                              View
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`prac-view:${s.id}`);
+                                  void openStorageFile(s.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-xs sm:text-sm disabled:opacity-50"
+                              >
+                                {busyFileKey === `prac-view:${s.id}` ? 'Opening...' : 'View'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyFileKey !== null}
+                                onClick={() => {
+                                  setError(null);
+                                  setBusyFileKey(`prac-dl:${s.id}`);
+                                  void downloadStorageFile(s.file_url)
+                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to download file.')))
+                                    .finally(() => setBusyFileKey(null));
+                                }}
+                                className="btn-inline-action text-xs sm:text-sm disabled:opacity-50"
+                              >
+                                {busyFileKey === `prac-dl:${s.id}` ? 'Downloading...' : 'Download'}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-[#64748B] dark:text-[#8294BC]">-</span>
                           )}
