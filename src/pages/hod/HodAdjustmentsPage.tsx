@@ -1,6 +1,6 @@
 // src/pages/hod/HodAdjustmentsPage.tsx
 import React, { useState } from 'react';
-import FacultyAdjustmentManager from '../../components/timetable/FacultyAdjustmentManager';
+import HodAdjustmentsReadOnlyView from '../../components/hod/HodAdjustmentsReadOnlyView';
 import PracticalCompliancePanel from '../../components/hod/PracticalCompliancePanel';
 
 type HodTab = 'ADJUSTMENTS' | 'COMPLIANCE';
@@ -22,7 +22,7 @@ const HodAdjustmentsPage: React.FC = () => {
               : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] hover:text-[#1D4ED8] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8] dark:hover:border-[#00E5FF]'
           }`}
         >
-          Adjustment Monitoring
+          Adjustment Monitoring (Read-Only)
         </button>
         <button
           type="button"
@@ -40,7 +40,7 @@ const HodAdjustmentsPage: React.FC = () => {
       </div>
 
       {tab === 'ADJUSTMENTS' ? (
-        <FacultyAdjustmentManager mode="HOD" />
+        <HodAdjustmentsReadOnlyView />
       ) : (
         <PracticalCompliancePanel />
       )}

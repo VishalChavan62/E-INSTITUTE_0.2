@@ -19,6 +19,9 @@ import {
   FacultyAdjustmentRow,
   fetchFacultyAdjustmentsSafe,
   getLocalIsoToday,
+  getNextDateForWeekdayIst,
+  getSingleRel,
+  isLectureDateTimePastIst,
 } from '../../lib/adjustmentHelpers';
 import {
   confirmPracticalConductedRpc,
@@ -28,6 +31,9 @@ import {
 } from '../../lib/complianceHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import FacultyAdjustmentsInbox from '../../components/faculty/FacultyAdjustmentsInbox';
+import RequestAdjustmentModal, {
+  RequestAdjustmentLectureInfo,
+} from '../../components/faculty/RequestAdjustmentModal';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
@@ -71,6 +77,8 @@ const FacultyDashboard: React.FC = () => {
   const [dailyAdjustments, setDailyAdjustments] = useState<FacultyAdjustmentRow[]>([]);
   const [dailyCompletions, setDailyCompletions] = useState<PracticalCompletionRow[]>([]);
   const [dailyAdjReloadKey, setDailyAdjReloadKey] = useState(0);
+  const [reqAdjLecture, setReqAdjLecture] = useState<RequestAdjustmentLectureInfo | null>(null);
+  const [reqAdjInitialDate, setReqAdjInitialDate] = useState<string | null>(null);
   const [confirmingSlotKey, setConfirmingSlotKey] = useState<string | null>(null);
   const [compActionMsg, setCompActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [adjMigrationPending, setAdjMigrationPending] = useState(false);
@@ -411,6 +419,28 @@ const FacultyDashboard: React.FC = () => {
                       )}
                     </div>
                     <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+                      {slot.kind === 'REGULAR' && !isLectureDateTimePastIst(scheduleDate, slot.end_time) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReqAdjInitialDate(scheduleDate);
+                            setReqAdjLecture({
+                              timetableId: slot.timetableId,
+                              subjectName: slot.subject_name,
+                              dayOfWeek: slot.day_of_week,
+                              startTime: slot.start_time,
+                              endTime: slot.end_time,
+                              branch: slot.branch,
+                              semester: slot.semester,
+                              className: slot.class_name,
+                              classroomName: slot.classroomName,
+                            });
+                          }}
+                          className="inline-flex min-h-[38px] items-center rounded-lg border border-[#93C5FD] bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] transition hover:border-[#2563EB] dark:border-[#00E5FF]/40 dark:bg-[#172554]/80 dark:text-[#00E5FF] dark:hover:border-[#00E5FF]"
+                        >
+                          Request Adjustment
+                        </button>
+                      )}
                       {isPracticalComplianceEligible(slot.subjectType) && (
                         completedTimetableIds.has(slot.timetableId) ? (
                           <span className="badge-green">Conducted Confirmed</span>
@@ -474,9 +504,25 @@ const FacultyDashboard: React.FC = () => {
         <FacultyAdjustmentsInbox
           facultyId={facultyId}
           semesters={semesters}
+          reloadKey={dailyAdjReloadKey}
           onChanged={() => setDailyAdjReloadKey((k) => k + 1)}
         />
       )}
+
+      <RequestAdjustmentModal
+        open={Boolean(reqAdjLecture)}
+        onClose={() => setReqAdjLecture(null)}
+        lecture={reqAdjLecture}
+        initialDate={reqAdjInitialDate}
+        semesters={semesters}
+        onSuccess={() => {
+          setCompActionMsg({
+            type: 'ok',
+            text: 'Adjustment request sent (PENDING). Track status in Sent Requests.',
+          });
+          setDailyAdjReloadKey((k) => k + 1);
+        }}
+      />
 
       <div className="card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -570,6 +616,29 @@ const FacultyDashboard: React.FC = () => {
                   <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
                     {`${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`}
                   </div>
+                  <div className="no-print mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextDate = getNextDateForWeekdayIst(t.day_of_week);
+                        setReqAdjInitialDate(nextDate);
+                        setReqAdjLecture({
+                          timetableId: t.id,
+                          subjectName: t.subject_name,
+                          dayOfWeek: t.day_of_week,
+                          startTime: t.start_time,
+                          endTime: t.end_time,
+                          branch: t.branch,
+                          semester: t.semester,
+                          className: t.class_name,
+                          classroomName: getSingleRel(t.classroom)?.name ?? null,
+                        });
+                      }}
+                      className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                    >
+                      Request Adjustment
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -582,6 +651,7 @@ const FacultyDashboard: React.FC = () => {
                     <th scope="col">Time</th>
                     <th scope="col">Subject</th>
                     <th scope="col">Year / Branch / Sem / Class</th>
+                    <th scope="col" className="no-print text-right">Adjust</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -600,6 +670,29 @@ const FacultyDashboard: React.FC = () => {
                         )}
                       </td>
                       <td className="text-[#475569] dark:text-[#B8C7E8]">{`${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`}</td>
+                      <td className="no-print text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextDate = getNextDateForWeekdayIst(t.day_of_week);
+                            setReqAdjInitialDate(nextDate);
+                            setReqAdjLecture({
+                              timetableId: t.id,
+                              subjectName: t.subject_name,
+                              dayOfWeek: t.day_of_week,
+                              startTime: t.start_time,
+                              endTime: t.end_time,
+                              branch: t.branch,
+                              semester: t.semester,
+                              className: t.class_name,
+                              classroomName: getSingleRel(t.classroom)?.name ?? null,
+                            });
+                          }}
+                          className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                        >
+                          Request Adjustment
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

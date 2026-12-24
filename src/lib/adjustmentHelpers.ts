@@ -70,6 +70,14 @@ export interface ReplacementAvailabilityOption {
   conflictLabel: string | null;
 }
 
+export interface EligibleAdjustmentFaculty {
+  faculty_id: string;
+  name: string;
+  same_class: boolean;
+  available: boolean;
+  conflict_label: string | null;
+}
+
 export interface EffectiveDailyScheduleSlot {
   key: string;
   timetableId: string;
@@ -139,6 +147,61 @@ export function getWeekdayFromIsoDate(isoDate: string): string | null {
 
 export function isSundayIsoDate(isoDate: string): boolean {
   return getWeekdayFromIsoDate(isoDate) === 'Sunday';
+}
+
+/**
+ * Returns true if the scheduled lecture date/end_time has already passed in Asia/Kolkata (IST).
+ * UX guard only — server RPCs re-validate authoritatively inside transaction.
+ */
+export function isLectureDateTimePastIst(
+  isoDate: string,
+  endTimeHHMM: string,
+  now: Date = new Date()
+): boolean {
+  if (!isoDate || !endTimeHHMM) return true;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const todayIst = `${map.year}-${map.month}-${map.day}`;
+  if (isoDate < todayIst) return true;
+  if (isoDate > todayIst) return false;
+  const hour = Number(map.hour === '24' ? '0' : map.hour);
+  const minute = Number(map.minute);
+  const nowMins = hour * 60 + minute;
+  const [eh, em] = endTimeHHMM.slice(0, 5).split(':').map(Number);
+  if (Number.isNaN(eh) || Number.isNaN(em)) return true;
+  return eh * 60 + em <= nowMins;
+}
+
+/**
+ * Returns next upcoming ISO date (today or future, in IST) matching the given weekday name.
+ */
+export function getNextDateForWeekdayIst(weekday: string, now: Date = new Date()): string {
+  const targetIdx = WEEKDAY_NAMES.findIndex(
+    (w) => w.toLowerCase() === String(weekday ?? '').trim().toLowerCase()
+  );
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const base = new Date(Number(map.year), Number(map.month) - 1, Number(map.day));
+  if (targetIdx < 0) return `${map.year}-${map.month}-${map.day}`;
+  const diff = (targetIdx - base.getDay() + 7) % 7;
+  base.setDate(base.getDate() + diff);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const d = String(base.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function timesOverlap(s1: string, e1: string, s2: string, e2: string): boolean {
@@ -476,6 +539,24 @@ export async function respondFacultyAdjustmentRpc(
     };
   }
   return { status: data ? String(data) : decision, ok: true, error: null };
+}
+
+export async function getEligibleAdjustmentFacultyRpc(
+  timetableId: string,
+  adjustmentDate: string
+): Promise<{ data: EligibleAdjustmentFaculty[]; error: string | null }> {
+  const { data, error } = await supabase.rpc('get_eligible_adjustment_faculty', {
+    p_timetable_id: timetableId,
+    p_adjustment_date: adjustmentDate,
+  });
+
+  if (error) {
+    return {
+      data: [],
+      error: sanitizeErrorMessage(error, 'Failed to load eligible replacement faculty.'),
+    };
+  }
+  return { data: (data ?? []) as EligibleAdjustmentFaculty[], error: null };
 }
 
 export async function createFacultyAdjustmentRpc(params: {

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Check, Clock, Inbox, X } from 'lucide-react';
 import {
+  cancelFacultyAdjustmentRpc,
   FacultyAdjustmentRow,
   fetchFacultyAdjustmentsSafe,
   getSingleRel,
@@ -14,13 +15,15 @@ import {
   submitDefaulterReasonRpc,
 } from '../../lib/complianceHelpers';
 import { formatSemesterLabel, SemesterRow } from '../../lib/semesterHelpers';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../ui/FeedbackStates';
 
-type InboxTab = 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'DEFAULTERS';
+type InboxTab = 'PENDING' | 'SENT' | 'ACCEPTED' | 'REJECTED' | 'DEFAULTERS';
 
 interface FacultyAdjustmentsInboxProps {
   facultyId: string;
   semesters: SemesterRow[];
+  reloadKey?: number;
   onChanged?: () => void;
 }
 
@@ -50,6 +53,7 @@ function notifyBellRefresh() {
 const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
   facultyId,
   semesters,
+  reloadKey = 0,
   onChanged,
 }) => {
   const [tab, setTab] = useState<InboxTab>('PENDING');
@@ -64,6 +68,10 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
   const [rejectDrafts, setRejectDrafts] = useState<Record<string, string>>({});
   const [rejectOpenId, setRejectOpenId] = useState<string | null>(null);
   const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [acceptConfirmTarget, setAcceptConfirmTarget] = useState<FacultyAdjustmentRow | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<FacultyAdjustmentRow | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const [reasonDrafts, setReasonDrafts] = useState<Record<string, string>>({});
   const [submittingDefId, setSubmittingDefId] = useState<string | null>(null);
@@ -101,10 +109,15 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
 
   useEffect(() => {
     loadInbox();
-  }, [loadInbox]);
+  }, [loadInbox, reloadKey]);
 
   const incoming = useMemo(
     () => adjustments.filter((a) => a.replacement_faculty_id === facultyId),
+    [adjustments, facultyId]
+  );
+
+  const sentList = useMemo(
+    () => adjustments.filter((a) => a.original_faculty_id === facultyId),
     [adjustments, facultyId]
   );
 
@@ -137,8 +150,10 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
       const res = await respondFacultyAdjustmentRpc(adjId, decision, note);
       if (!res.ok) {
         setError(res.error || 'Failed to record adjustment decision.');
+        setAcceptConfirmTarget(null);
         return;
       }
+      setAcceptConfirmTarget(null);
       setRejectOpenId(null);
       setRejectDrafts((prev) => {
         const next = { ...prev };
@@ -148,7 +163,7 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
       setSuccess(
         decision === 'ACCEPTED'
           ? 'Adjustment accepted. Lecture responsibility and attendance access transferred for that date.'
-          : 'Adjustment rejected. Original faculty remains assigned and HOD/TTC were notified.'
+          : 'Adjustment rejected. Original faculty remains assigned and notifications were sent.'
       );
       await loadInbox();
       notifyBellRefresh();
@@ -156,6 +171,28 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
     } finally {
       actionLockRef.current = false;
       setRespondingId(null);
+    }
+  };
+
+  const handleConfirmCancelSent = async () => {
+    if (actionLockRef.current || cancelling || !cancelTarget) return;
+    actionLockRef.current = true;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await cancelFacultyAdjustmentRpc(cancelTarget.id);
+      if (!res.ok) {
+        setCancelError(res.error || 'Failed to cancel pending request.');
+        return;
+      }
+      setCancelTarget(null);
+      setSuccess('Pending adjustment request cancelled. History preserved.');
+      await loadInbox();
+      notifyBellRefresh();
+      onChanged?.();
+    } finally {
+      actionLockRef.current = false;
+      setCancelling(false);
     }
   };
 
@@ -216,7 +253,8 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
       <div role="tablist" aria-label="Adjustment inbox tabs" className="flex flex-wrap gap-2">
         {(
           [
-            { key: 'PENDING', label: `Pending (${pendingList.length})` },
+            { key: 'PENDING', label: `Incoming (${pendingList.length})` },
+            { key: 'SENT', label: `Sent Requests (${sentList.length})` },
             { key: 'ACCEPTED', label: `Accepted (${acceptedList.length})` },
             { key: 'REJECTED', label: `Rejected (${rejectedList.length})` },
             { key: 'DEFAULTERS', label: `My Defaulters (${defaulters.length})` },
@@ -287,7 +325,7 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
                       <button
                         type="button"
                         disabled={busy || Boolean(respondingId)}
-                        onClick={() => handleDecision(adj.id, 'ACCEPTED')}
+                        onClick={() => setAcceptConfirmTarget(adj)}
                         className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
                       >
                         <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -332,6 +370,75 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
                         {busy ? 'Rejecting...' : 'Confirm Reject'}
                       </button>
                     </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : tab === 'SENT' ? (
+        sentList.length === 0 ? (
+          <EmptyState message="No sent adjustment requests yet." compact />
+        ) : (
+          <div className="space-y-2.5">
+            {sentList.map((adj) => {
+              const tt = getSingleRel(adj.timetable);
+              const origName = getSingleRel(adj.original_faculty)?.name ?? 'You';
+              const replName = getSingleRel(adj.replacement_faculty)?.name ?? 'Faculty';
+              const badgeCls =
+                adj.status === 'ACCEPTED'
+                  ? 'badge-green'
+                  : adj.status === 'PENDING'
+                    ? 'badge-amber'
+                    : adj.status === 'REJECTED'
+                      ? 'badge-rose'
+                      : adj.status === 'ACTIVE'
+                        ? 'badge-cyan'
+                        : 'badge-neutral';
+              return (
+                <div
+                  key={adj.id}
+                  className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 flex flex-wrap items-start justify-between gap-2 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80"
+                >
+                  <div className="min-w-0 space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={badgeCls}>
+                        {adj.status === 'ACTIVE' ? 'ACTIVE (LEGACY)' : adj.status}
+                      </span>
+                      <span className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                        {tt?.subject_name ?? 'Lecture'}
+                      </span>
+                      <span className="tabular-nums font-semibold text-[#2563EB] dark:text-[#00E5FF]">
+                        {adj.adjustment_date}
+                        {tt ? ` · ${tt.start_time.slice(0, 5)}–${tt.end_time.slice(0, 5)}` : ''}
+                      </span>
+                    </div>
+                    <div className="text-[#475569] dark:text-[#B8C7E8]">
+                      Original: <strong>{origName}</strong> → Replacement: <strong>{replName}</strong>
+                      {tt ? ` · ${tt.class_name}` : ''}
+                    </div>
+                    <div className="text-[11px] text-[#64748B] dark:text-[#8294BC]">
+                      Created: {formatIst(adj.created_at)}
+                      {adj.responded_at ? ` · Responded: ${formatIst(adj.responded_at)}` : ''}
+                    </div>
+                    {adj.rejection_reason && (
+                      <div className="text-rose-600 dark:text-rose-400">
+                        Rejection Reason: {adj.rejection_reason}
+                      </div>
+                    )}
+                  </div>
+                  {adj.status === 'PENDING' && (
+                    <button
+                      type="button"
+                      disabled={cancelling}
+                      onClick={() => {
+                        setCancelError(null);
+                        setCancelTarget(adj);
+                      }}
+                      className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40 shrink-0"
+                    >
+                      Cancel Request
+                    </button>
                   )}
                 </div>
               );
@@ -518,6 +625,38 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
           })}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(acceptConfirmTarget)}
+        onClose={() => {
+          if (!respondingId) setAcceptConfirmTarget(null);
+        }}
+        onConfirm={() => {
+          if (acceptConfirmTarget) void handleDecision(acceptConfirmTarget.id, 'ACCEPTED');
+        }}
+        title="Accept Adjustment Request"
+        message={`Accept responsibility for "${getSingleRel(acceptConfirmTarget?.timetable)?.subject_name ?? 'lecture'}" on ${acceptConfirmTarget?.adjustment_date ?? ''}? Conflict, subject allocation, and completion checks will run atomically.`}
+        confirmLabel="Confirm Accept"
+        variant="primary"
+        loading={Boolean(acceptConfirmTarget && respondingId === acceptConfirmTarget.id)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        onClose={() => {
+          if (!cancelling) {
+            setCancelTarget(null);
+            setCancelError(null);
+          }
+        }}
+        onConfirm={handleConfirmCancelSent}
+        title="Cancel Pending Request"
+        message={`Cancel your pending adjustment request for "${getSingleRel(cancelTarget?.timetable)?.subject_name ?? 'lecture'}" on ${cancelTarget?.adjustment_date ?? ''}? History will be preserved as CANCELLED.`}
+        confirmLabel="Cancel Request"
+        variant="warning"
+        loading={cancelling}
+        error={cancelError}
+      />
     </div>
   );
 };
