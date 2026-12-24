@@ -9,10 +9,17 @@ import {
   FolderOpen,
   Megaphone,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { AcademicLevel, BranchRow, formatBranchLabel } from '../../lib/adminHelpers';
 import { getCurrentFacultyContext } from '../../lib/facultyHelpers';
+import {
+  buildDailyEffectiveSchedule,
+  FacultyAdjustmentRow,
+  fetchFacultyAdjustmentsSafe,
+  getLocalIsoToday,
+} from '../../lib/adjustmentHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
@@ -47,11 +54,16 @@ const sections = [
 
 const FacultyDashboard: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
+  const [facultyId, setFacultyId] = useState<string | null>(null);
   const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
   const [facultyDepartment, setFacultyDepartment] = useState<string | null>(null);
   const [assignedBranches, setAssignedBranches] = useState<BranchRow[]>([]);
   const [timetable, setTimetable] = useState<any[]>([]);
   const [allocations, setAllocations] = useState<any[]>([]);
+  const [scheduleDate, setScheduleDate] = useState<string>(() => getLocalIsoToday());
+  const [dailyAdjustments, setDailyAdjustments] = useState<FacultyAdjustmentRow[]>([]);
+  const [adjMigrationPending, setAdjMigrationPending] = useState(false);
+  const [loadingDailyAdj, setLoadingDailyAdj] = useState(false);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semMigrationPending, setSemMigrationPending] = useState(false);
   const [yearFilter, setYearFilter] = useState('');
@@ -82,9 +94,10 @@ const FacultyDashboard: React.FC = () => {
         setError(semRes.error);
       }
       if (ctx.facultyId) {
+        setFacultyId(ctx.facultyId);
         const ttRes = await supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,year,branch,semester,class_name,adjusted_at')
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name)')
           .eq('faculty_id', ctx.facultyId)
           .order('day_of_week')
           .order('start_time');
@@ -96,6 +109,45 @@ const FacultyDashboard: React.FC = () => {
     };
     loadTimetable();
   }, [role, user?.email]);
+
+  useEffect(() => {
+    if (role !== 'FACULTY' || !facultyId || !scheduleDate) return;
+    let cancelled = false;
+    const loadDailyAdj = async () => {
+      setLoadingDailyAdj(true);
+      const res = await fetchFacultyAdjustmentsSafe({
+        facultyId,
+        adjustmentDate: scheduleDate,
+        includeCancelled: false,
+      });
+      if (!cancelled) {
+        setAdjMigrationPending(res.migrationPending);
+        if (res.error) {
+          setDailyAdjustments([]);
+        } else {
+          setDailyAdjustments(res.data);
+        }
+        setLoadingDailyAdj(false);
+      }
+    };
+    loadDailyAdj();
+    return () => {
+      cancelled = true;
+    };
+  }, [role, facultyId, scheduleDate]);
+
+  const dailySchedule = React.useMemo(
+    () =>
+      facultyId
+        ? buildDailyEffectiveSchedule({
+            selectedDate: scheduleDate,
+            facultyId,
+            weeklyTimetable: timetable,
+            adjustments: dailyAdjustments,
+          })
+        : { weekday: null, effectiveSlots: [], adjustedOutSlots: [] },
+    [facultyId, scheduleDate, timetable, dailyAdjustments]
+  );
 
   const filteredTimetable = React.useMemo(
     () =>
@@ -235,6 +287,121 @@ const FacultyDashboard: React.FC = () => {
             accent={idx % 3 === 0 ? 'blue' : idx % 3 === 1 ? 'cyan' : 'purple'}
           />
         ))}
+      </div>
+
+      <div className="card-fintech space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="section-title">Daily Schedule &amp; Date-Wise Adjustments</h2>
+            <p className="mt-0.5 text-xs text-[#475569] dark:text-[#B8C7E8]">
+              {dailySchedule.weekday
+                ? `${scheduleDate} · ${dailySchedule.weekday} — reflects active substitute adjustments without altering your weekly timetable.`
+                : 'Select a date to view effective lectures and substitute adjustments.'}
+            </p>
+          </div>
+          <div className="no-print w-full sm:w-auto">
+            <label htmlFor="fac-daily-date" className="sr-only">Select schedule date</label>
+            <input
+              id="fac-daily-date"
+              type="date"
+              value={scheduleDate}
+              onChange={(e) => setScheduleDate(e.target.value)}
+              className="w-full sm:w-auto"
+            />
+          </div>
+        </div>
+
+        {adjMigrationPending && (
+          <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+            Date-wise adjustment records are pending database Migration 042. Showing regular weekly slots only.
+          </p>
+        )}
+
+        {loadingTt || loadingDailyAdj ? (
+          <LoadingSkeleton rows={2} />
+        ) : dailySchedule.weekday === 'Sunday' ? (
+          <EmptyState message="Sunday — no lectures scheduled." compact />
+        ) : dailySchedule.effectiveSlots.length === 0 && dailySchedule.adjustedOutSlots.length === 0 ? (
+          <EmptyState message={`No lectures scheduled or substituted on ${scheduleDate} (${dailySchedule.weekday ?? ''}).`} compact />
+        ) : (
+          <div className="space-y-4">
+            {dailySchedule.effectiveSlots.length > 0 && (
+              <div className="space-y-2.5">
+                {dailySchedule.effectiveSlots.map((slot) => (
+                  <div
+                    key={slot.key}
+                    className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                      slot.kind === 'SUBSTITUTE'
+                        ? 'border-[#00E5FF]/50 bg-[#EFF6FF]/70 dark:border-[#00E5FF]/40 dark:bg-[#172554]/70'
+                        : 'border-[#CBD5E1] bg-[#F8FAFC] dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold tabular-nums text-[#2563EB] dark:text-[#00E5FF]">
+                          {`${slot.start_time.slice(0, 5)} – ${slot.end_time.slice(0, 5)}`}
+                        </span>
+                        <span className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                          {slot.subject_name}
+                        </span>
+                        {slot.kind === 'SUBSTITUTE' ? (
+                          <span className="badge-cyan">Substitute Lecture</span>
+                        ) : (
+                          <span className="badge-neutral">Regular</span>
+                        )}
+                      </div>
+                      <div className="text-xs text-[#475569] dark:text-[#B8C7E8]">
+                        {`${slot.year ? `${slot.year} · ` : ''}${slot.branch} / ${formatSemesterLabel(slot.semester, semesters, 'short')} / ${slot.class_name}${slot.classroomName ? ` · Room ${slot.classroomName}` : ''}`}
+                      </div>
+                      {slot.kind === 'SUBSTITUTE' && (
+                        <div className="text-xs text-[#1D4ED8] dark:text-[#00E5FF]">
+                          Covering for {slot.otherFacultyName ?? 'Original Faculty'}
+                          {slot.reason ? ` · Reason: ${slot.reason}` : ''}
+                        </div>
+                      )}
+                    </div>
+                    {slot.kind === 'SUBSTITUTE' && slot.adjustmentId && (
+                      <Link
+                        to={`/faculty/attendance?adjustmentId=${encodeURIComponent(slot.adjustmentId)}`}
+                        className="no-print btn-fintech text-xs shrink-0"
+                      >
+                        Mark Attendance
+                      </Link>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {dailySchedule.adjustedOutSlots.length > 0 && (
+              <div className="space-y-2 border-t border-[#E2E8F0] pt-3 dark:border-[#3B82F6]/20">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                  Adjusted Out on {scheduleDate} (Not Assigned to You)
+                </h3>
+                {dailySchedule.adjustedOutSlots.map((slot) => (
+                  <div
+                    key={slot.key}
+                    className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-500/30 dark:bg-amber-950/25"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="badge-amber">Adjusted Out</span>
+                      <span className="text-xs font-bold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
+                        {`${slot.start_time.slice(0, 5)} – ${slot.end_time.slice(0, 5)}`}
+                      </span>
+                      <span className="text-sm font-semibold text-[#0B122C] dark:text-[#F4F7FF]">
+                        {slot.subject_name}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                      {`${slot.branch} / ${formatSemesterLabel(slot.semester, semesters, 'short')} / ${slot.class_name}${slot.classroomName ? ` · Room ${slot.classroomName}` : ''} · Covered by ${slot.otherFacultyName ?? 'Substitute Faculty'}`}
+                      {slot.reason ? ` · Reason: ${slot.reason}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="card-fintech space-y-4">

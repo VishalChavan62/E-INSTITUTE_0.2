@@ -80,6 +80,7 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
     { label: 'Subject Management', path: '/hod/subjects', icon: BookOpen, section: 'Academic Setup' },
     { label: 'Allocations & Tasks', path: '/hod/allocations', icon: SlidersHorizontal, section: 'Academic Setup' },
     { label: 'Class Timetable', path: '/hod/timetable', icon: Calendar, section: 'Academic Setup' },
+    { label: 'Faculty Adjustments', path: '/hod/adjustments', icon: UserCog, section: 'Academic Setup' },
     { label: 'Correction Approvals', path: '/hod/attendance-corrections', icon: ClipboardCheck, section: 'Operations & People' },
     { label: 'Practical Attendance', path: '/hod/practicals', icon: CheckSquare, section: 'Operations & People' },
     { label: 'Student Directory', path: '/hod/students', icon: Users, section: 'Operations & People' },

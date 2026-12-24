@@ -35,6 +35,7 @@ const HodFacultyForm = lazy(() => import('./pages/hod/HodFacultyPage').then((m) 
 const HodStudentsPage = lazy(() => import('./pages/hod/HodStudentsPage'));
 const HodAllocationsPage = lazy(() => import('./pages/hod/HodAllocationsPage'));
 const HodTimetablePage = lazy(() => import('./pages/hod/HodTimetablePage'));
+const HodAdjustmentsPage = lazy(() => import('./pages/hod/HodAdjustmentsPage'));
 const HodStudentReportsPage = lazy(() => import('./pages/hod/HodStudentReportsPage'));
 const HodFacultyReportsPage = lazy(() => import('./pages/hod/HodFacultyReportsPage'));
 const HodReportFormatsPage = lazy(() => import('./pages/hod/HodReportFormatsPage'));
@@ -344,6 +345,14 @@ const App: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['HOD']}>
               <HodTimetablePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hod/adjustments"
+          element={
+            <ProtectedRoute allowedRoles={['HOD']}>
+              <HodAdjustmentsPage />
             </ProtectedRoute>
           }
         />

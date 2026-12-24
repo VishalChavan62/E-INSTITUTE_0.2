@@ -1,5 +1,6 @@
 // src/pages/faculty/FacultyAttendancePage.tsx
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CheckSquare, ClipboardCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -15,6 +16,11 @@ import {
   isSubjectAllowedInSection,
   mutateWithOptionalFields,
 } from '../../lib/subjectHelpers';
+import {
+  FacultyAdjustmentRow,
+  fetchFacultyAdjustmentsSafe,
+  getSingleRel,
+} from '../../lib/adjustmentHelpers';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -112,6 +118,10 @@ const formatAllocBranchLabel = (
 
 const FacultyAttendancePage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
+  const [searchParams] = useSearchParams();
+  const adjustmentIdParam = searchParams.get('adjustmentId')?.trim() || '';
+  const [substituteAdj, setSubstituteAdj] = useState<FacultyAdjustmentRow | null>(null);
+  const [substituteError, setSubstituteError] = useState<string | null>(null);
   const [facultyId, setFacultyId] = useState<string | null>(null);
   const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
   const [facultyDepartment, setFacultyDepartment] = useState<string | null>(null);
@@ -334,8 +344,76 @@ const FacultyAttendancePage: React.FC = () => {
     setSelectedAllocId(nextAlloc?.id ?? '');
   };
 
+  // Load substitute adjustment lecture + server-validated students when ?adjustmentId= is active
+  useEffect(() => {
+    if (!adjustmentIdParam || !facultyId || role !== 'FACULTY') {
+      setSubstituteAdj(null);
+      setSubstituteError(null);
+      return;
+    }
+    let cancelled = false;
+    const loadSubstitute = async () => {
+      setSubstituteError(null);
+      setSubstituteAdj(null);
+      const adjRes = await fetchFacultyAdjustmentsSafe({
+        adjustmentId: adjustmentIdParam,
+        facultyId,
+        includeCancelled: false,
+      });
+      if (cancelled) return;
+      if (adjRes.migrationPending) {
+        setSubstituteError('Date-wise faculty adjustments require Migration 042 to be applied.');
+        setStudents([]);
+        return;
+      }
+      if (adjRes.error) {
+        setSubstituteError(adjRes.error);
+        setStudents([]);
+        return;
+      }
+      const adj = adjRes.data[0] ?? null;
+      if (!adj || adj.status !== 'ACTIVE' || adj.replacement_faculty_id !== facultyId) {
+        setSubstituteError('Unauthorized: No active adjustment assigns this lecture to your account.');
+        setStudents([]);
+        return;
+      }
+      const tt = getSingleRel(adj.timetable);
+      if (!tt) {
+        setSubstituteError('Linked timetable lecture could not be loaded.');
+        setStudents([]);
+        return;
+      }
+
+      const { data: stuData, error: stuErr } = await supabase.rpc('get_adjusted_lecture_students', {
+        p_adjustment_id: adj.id,
+      });
+      if (cancelled) return;
+      if (stuErr) {
+        setSubstituteError(sanitizeErrorMessage(stuErr, 'Unable to load students for this adjusted lecture.'));
+        setStudents([]);
+        return;
+      }
+
+      setSubstituteAdj(adj);
+      setLectureDate(adj.adjustment_date);
+      setStartTime(tt.start_time.slice(0, 5));
+      setEndTime(tt.end_time.slice(0, 5));
+      const list = ((stuData ?? []) as { id: string; roll_no: string; name: string }[])
+        .map(({ id, roll_no, name }) => ({ id, roll_no, name: name || '—' }))
+        .sort((a, b) => a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true, sensitivity: 'base' }));
+      setStudents(list);
+      setPresentIds(new Set());
+      setActiveStudentId(list[0]?.id ?? null);
+    };
+    loadSubstitute();
+    return () => {
+      cancelled = true;
+    };
+  }, [adjustmentIdParam, facultyId, role]);
+
   // Load students (id, roll_no, name) strictly scoped to the selected Branch, Class, Year & Semester allocation
   useEffect(() => {
+    if (adjustmentIdParam) return;
     if (!selectedAlloc) {
       setStudents([]);
       setPresentIds(new Set());
@@ -382,7 +460,7 @@ const FacultyAttendancePage: React.FC = () => {
       }
     };
     fetchClassStudents();
-  }, [selectedAlloc]);
+  }, [selectedAlloc, adjustmentIdParam]);
 
   const toggleRollNumber = useCallback((studentId: string) => {
     setActiveStudentId(studentId);
@@ -414,6 +492,54 @@ const FacultyAttendancePage: React.FC = () => {
     if (saveLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
+
+    // Substitute lecture attendance mode (strict server-side authorization via RPC)
+    if (adjustmentIdParam) {
+      if (!facultyId || !substituteAdj || substituteError) {
+        setError(substituteError || 'Active substitute lecture authorization is required.');
+        return;
+      }
+      if (students.length === 0) {
+        setError('No active students found for this adjusted lecture.');
+        return;
+      }
+      saveLockRef.current = true;
+      setSaving(true);
+      try {
+        const geo = await verifyCampusLocation();
+        setGeoStatus(geo);
+        if (!geo.allowed || geo.lat === undefined || geo.lng === undefined) {
+          setError(geo.reason ?? 'Attendance blocked: you must be inside campus to record attendance.');
+          return;
+        }
+        const attendanceEntries = students.map((s) => ({
+          student_id: s.id,
+          status: presentIds.has(s.id) ? 'PRESENT' : 'ABSENT',
+        }));
+        const { data: subSessionId, error: subErr } = await supabase.rpc(
+          'save_substitute_theory_attendance_atomic',
+          {
+            p_adjustment_id: substituteAdj.id,
+            p_faculty_lat: geo.lat,
+            p_faculty_lng: geo.lng,
+            p_records: attendanceEntries,
+          }
+        );
+        if (subErr || !subSessionId) {
+          setError(sanitizeErrorMessage(subErr, 'Failed to save substitute lecture attendance.'));
+          return;
+        }
+        setSuccess(
+          `Substitute attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
+        );
+        setSelectedSessionId(String(subSessionId));
+        await loadFacultyAndReports();
+      } finally {
+        saveLockRef.current = false;
+        setSaving(false);
+      }
+      return;
+    }
 
     if (!facultyId || !selectedAlloc) {
       setError('Please select Branch, Class, and Subject.');
@@ -897,8 +1023,52 @@ const FacultyAttendancePage: React.FC = () => {
         <>
           {/* Roll Number Selection Attendance Form */}
           <form onSubmit={handleSaveAttendance} className="no-print space-y-4 card-fintech">
-            <h2 className="section-title">Mark Lecture Attendance (Select Present Roll Numbers)</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="section-title">
+                {adjustmentIdParam
+                  ? 'Mark Substitute Lecture Attendance'
+                  : 'Mark Lecture Attendance (Select Present Roll Numbers)'}
+              </h2>
+              {adjustmentIdParam && (
+                <Link to="/faculty/attendance" className="btn-inline-action text-xs text-[#2563EB] dark:text-[#00E5FF]">
+                  Exit Substitute Mode
+                </Link>
+              )}
+            </div>
 
+            {adjustmentIdParam ? (
+              substituteError ? (
+                <p role="alert" className="alert-error text-xs sm:text-sm">
+                  {substituteError}
+                </p>
+              ) : substituteAdj ? (() => {
+                const subTt = getSingleRel(substituteAdj.timetable);
+                const origFac = getSingleRel(substituteAdj.original_faculty)?.name ?? 'Original Faculty';
+                const roomName = subTt ? getSingleRel(subTt.classroom)?.name : null;
+                return (
+                  <div role="status" className="rounded-xl border border-[#00E5FF]/50 bg-[#EFF6FF]/70 p-3.5 text-xs text-[#1D4ED8] dark:border-[#00E5FF]/40 dark:bg-[#172554]/70 dark:text-[#F4F7FF] space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="badge-cyan">Substitute Lecture</span>
+                      <span className="font-bold text-sm">{subTt?.subject_name ?? 'Adjusted Lecture'}</span>
+                    </div>
+                    <p>
+                      {subTt
+                        ? `${subTt.branch} · ${formatSemesterLabel(subTt.semester, semesters, 'short')} · ${subTt.class_name} · ${substituteAdj.adjustment_date} (${subTt.start_time.slice(0, 5)}–${subTt.end_time.slice(0, 5)})${roomName ? ` · Room ${roomName}` : ''}`
+                        : substituteAdj.adjustment_date}
+                    </p>
+                    <p>
+                      Covering for <strong>{origFac}</strong>
+                      {substituteAdj.reason ? ` · Reason: ${substituteAdj.reason}` : ''}
+                    </p>
+                  </div>
+                );
+              })() : (
+                <p role="status" className="text-xs text-[#475569] dark:text-[#B8C7E8]">
+                  Verifying substitute lecture authorization...
+                </p>
+              )
+            ) : (
+              <>
             {allocations.length === 0 && (
               <p role="status" className="alert-warn text-xs sm:text-sm">
                 No Theory or Both subjects are currently allocated to you.
@@ -1012,6 +1182,8 @@ const FacultyAttendancePage: React.FC = () => {
                 />
               </div>
             </div>
+              </>
+            )}
 
             {/* Live Counts & Grid Controls */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#CBD5E1] dark:border-[#1E3A8A] pt-3">
