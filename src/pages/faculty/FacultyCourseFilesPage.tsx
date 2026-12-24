@@ -11,6 +11,7 @@ import {
   uploadToStorage,
 } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { formatSubjectOptionLabel } from '../../lib/subjectHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -104,7 +105,7 @@ const FacultyCourseFilesPage: React.FC = () => {
       await loadData();
     } catch (err: any) {
       if (uploadedFileUrl) {
-        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => { });
       }
       setError(sanitizeErrorMessage(err, 'Failed to upload course file.'));
     } finally {
@@ -124,7 +125,7 @@ const FacultyCourseFilesPage: React.FC = () => {
       return;
     }
     if (fileToRemove && !String(fileToRemove).startsWith('http')) {
-      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => {});
+      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => { });
     }
     setDeleteTarget(null);
     setSuccess('Course document deleted.');
@@ -138,7 +139,7 @@ const FacultyCourseFilesPage: React.FC = () => {
       if (!map.has(a.subject_name)) {
         map.set(
           a.subject_name,
-          a.subject_code ? `${a.subject_name} (${a.subject_code})` : a.subject_name
+          formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)
         );
       }
       return map;

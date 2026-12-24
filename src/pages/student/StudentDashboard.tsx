@@ -248,22 +248,22 @@ const StudentDashboard: React.FC = () => {
       ) : (
         <>
           {student && (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-              <div className="card-fintech">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="card-fintech min-w-0">
                 <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#8294BC]">
                   Student Name
                 </div>
-                <div className="mt-1.5 text-lg font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                <div className="mt-1.5 break-words text-lg font-bold text-[#0B122C] dark:text-[#F4F7FF]">
                   {student.name}
                 </div>
               </div>
               <StatCard label="Student ID" value={student.student_code || '—'} accent="cyan" />
               <StatCard label="Roll Number" value={student.roll_no} accent="blue" />
-              <div className="card-fintech">
+              <div className="card-fintech min-w-0 sm:col-span-2 lg:col-span-2">
                 <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#8294BC]">
                   Course &amp; Class
                 </div>
-                <div className="mt-1.5 text-sm sm:text-base font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                <div className="mt-1.5 break-words text-sm sm:text-base font-bold text-[#0B122C] dark:text-[#F4F7FF]">
                   {`${student.academic_level ? `${student.academic_level} · ` : ''}${formatAcademicYearLabel(student.year, 'short')} ${student.branch} ${formatSemesterLabel(student.semester, semesters, 'short')} (${student.class_name})`}
                 </div>
               </div>
@@ -277,8 +277,8 @@ const StudentDashboard: React.FC = () => {
           )}
 
           {student && (
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-4 card-fintech flex flex-col items-center justify-center">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
+              <div className="min-w-0 xl:col-span-4 card-fintech flex flex-col items-center justify-center">
                 <SegmentedNeonRing
                   percentage={liveAttendancePct}
                   label="Attendance Standing"
@@ -294,7 +294,7 @@ const StudentDashboard: React.FC = () => {
               </div>
 
               {attendanceCounts.total > 0 ? (
-                <div className="lg:col-span-3">
+                <div className="min-w-0 xl:col-span-3">
                   <NeonDonutCard
                     title="Theory Lecture Split"
                     centerValue={attendanceCounts.total}
@@ -308,7 +308,7 @@ const StudentDashboard: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="lg:col-span-3">
+                <div className="min-w-0 xl:col-span-3">
                   <NeonDonutCard
                     title="Defaulter Tasks"
                     centerValue={defaulterActivities.length}
@@ -331,7 +331,7 @@ const StudentDashboard: React.FC = () => {
                 </div>
               )}
 
-              <div className="lg:col-span-5 card-fintech space-y-4">
+              <div className="min-w-0 md:col-span-2 xl:col-span-5 card-fintech space-y-4">
                 <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
                   <h2 className="section-title">Weekly Lecture Schedule</h2>
                   <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Scheduled lectures across Monday–Saturday</p>
@@ -401,7 +401,7 @@ const StudentDashboard: React.FC = () => {
                 <div className="space-y-2.5 md:hidden">
                   {timetable.map((t) => (
                     <div key={t.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
                           {t.day_of_week}
                         </span>
@@ -472,8 +472,8 @@ const StudentDashboard: React.FC = () => {
                 <ul className="divide-y divide-[#E2E8F0] dark:divide-[#3B82F6]/15">
                   {defaulterActivities.map((act) => (
                     <li key={act.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 text-sm">
-                      <span className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{act.activity_title}</span>
-                      <span className={act.status === 'COMPLETED' ? 'badge-green' : 'badge-amber'}>
+                      <span className="min-w-0 break-words font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{act.activity_title}</span>
+                      <span className={`shrink-0 ${act.status === 'COMPLETED' ? 'badge-green' : 'badge-amber'}`}>
                         {`${act.status}${act.due_date ? ` (Due: ${act.due_date})` : ''}`}
                       </span>
                     </li>

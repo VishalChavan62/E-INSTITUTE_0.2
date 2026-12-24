@@ -706,52 +706,58 @@ const AdminDashboard: React.FC = () => {
           </div>
 
           {/* Neon Analytics Bento Row: 3 Donuts + Branch Enrollment Bar Graph */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <NeonDonutCard
-              title="Student Wing Distribution"
-              centerValue={metrics.totalStudents}
-              centerCaption="Enrolled"
-              badgeText={`${metrics.totalBranches} Branches`}
-              badgeAccent="cyan"
-              segments={[
-                { label: 'Diploma Students', value: metrics.diplomaStudents, accent: 'cyan' },
-                { label: 'Degree Students', value: metrics.degreeStudents, accent: 'blue' },
-                ...(metrics.unassignedLevelStudents > 0
-                  ? [{ label: 'Untagged Wing', value: metrics.unassignedLevelStudents, accent: 'magenta' as const }]
-                  : []),
-              ]}
-            />
-            <NeonDonutCard
-              title="HOD Leadership Coverage"
-              centerValue={metrics.totalHods}
-              centerCaption="HODs"
-              badgeText={metrics.unassignedBranchesCount > 0 ? `${metrics.unassignedBranchesCount} Open` : 'Full Cover'}
-              badgeAccent={metrics.unassignedBranchesCount > 0 ? 'amber' : 'cyan'}
-              segments={[
-                { label: 'Active HODs', value: metrics.activeHods, accent: 'cyan' },
-                { label: 'Disabled HODs', value: metrics.disabledHods, accent: 'magenta' },
-                { label: 'Open Branches', value: metrics.unassignedBranchesCount, accent: 'amber' },
-              ]}
-            />
-            <NeonDonutCard
-              title="Today's Campus Sessions"
-              centerValue={metrics.todayTotalLectures}
-              centerCaption="Today"
-              badgeText={`${metrics.upcomingSessions} Upcoming`}
-              badgeAccent="blue"
-              segments={[
-                { label: 'Theory Logged', value: metrics.todayTheoryLogged, accent: 'cyan' },
-                {
-                  label: 'Theory Scheduled',
-                  value: Math.max(0, metrics.todayTheoryCount - metrics.todayTheoryLogged),
-                  accent: 'blue',
-                },
-                { label: 'Lab Practicals', value: metrics.todayPracticalCount, accent: 'purple' },
-              ]}
-            />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="min-w-0">
+              <NeonDonutCard
+                title="Student Wing Distribution"
+                centerValue={metrics.totalStudents}
+                centerCaption="Enrolled"
+                badgeText={`${metrics.totalBranches} Branches`}
+                badgeAccent="cyan"
+                segments={[
+                  { label: 'Diploma Students', value: metrics.diplomaStudents, accent: 'cyan' },
+                  { label: 'Degree Students', value: metrics.degreeStudents, accent: 'blue' },
+                  ...(metrics.unassignedLevelStudents > 0
+                    ? [{ label: 'Untagged Wing', value: metrics.unassignedLevelStudents, accent: 'magenta' as const }]
+                    : []),
+                ]}
+              />
+            </div>
+            <div className="min-w-0">
+              <NeonDonutCard
+                title="HOD Leadership Coverage"
+                centerValue={metrics.totalHods}
+                centerCaption="HODs"
+                badgeText={metrics.unassignedBranchesCount > 0 ? `${metrics.unassignedBranchesCount} Open` : 'Full Cover'}
+                badgeAccent={metrics.unassignedBranchesCount > 0 ? 'amber' : 'cyan'}
+                segments={[
+                  { label: 'Active HODs', value: metrics.activeHods, accent: 'cyan' },
+                  { label: 'Disabled HODs', value: metrics.disabledHods, accent: 'magenta' },
+                  { label: 'Open Branches', value: metrics.unassignedBranchesCount, accent: 'amber' },
+                ]}
+              />
+            </div>
+            <div className="min-w-0 md:col-span-2 xl:col-span-1">
+              <NeonDonutCard
+                title="Today's Campus Sessions"
+                centerValue={metrics.todayTotalLectures}
+                centerCaption="Today"
+                badgeText={`${metrics.upcomingSessions} Upcoming`}
+                badgeAccent="blue"
+                segments={[
+                  { label: 'Theory Logged', value: metrics.todayTheoryLogged, accent: 'cyan' },
+                  {
+                    label: 'Theory Scheduled',
+                    value: Math.max(0, metrics.todayTheoryCount - metrics.todayTheoryLogged),
+                    accent: 'blue',
+                  },
+                  { label: 'Lab Practicals', value: metrics.todayPracticalCount, accent: 'purple' },
+                ]}
+              />
+            </div>
           </div>
 
-          <section className="card-fintech space-y-4" aria-label="Branch enrollment and faculty bar chart">
+          <section className="card-fintech min-w-0 space-y-4" aria-label="Branch enrollment and faculty bar chart">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Branch Student &amp; Faculty Load</h2>
               <span className="badge-cyan">Top {Math.min(10, branchComparison.length)} Branches</span>
@@ -776,7 +782,7 @@ const AdminDashboard: React.FC = () => {
       {!loading && (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
           {/* Left 8 Cols: Branch Comparison Matrix */}
-          <section className="xl:col-span-8 card-fintech space-y-4">
+          <section className="xl:col-span-8 min-w-0 card-fintech space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Diploma &amp; Degree Branches</h2>
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter branches by academic level">
@@ -813,16 +819,16 @@ const AdminDashboard: React.FC = () => {
                 <div className="space-y-2.5 md:hidden">
                   {branchComparison.map((row) => (
                     <div key={row.branch.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
                           <span className={row.branch.academic_level === 'DIPLOMA' ? 'badge-cyan' : 'badge-amethyst'}>
                             {row.branch.academic_level}
                           </span>
-                          <span className="truncate font-bold text-sm text-[#0B122C] dark:text-[#F4F7FF]">
+                          <span className="break-words font-bold text-sm text-[#0B122C] dark:text-[#F4F7FF]">
                             {row.branch.branch_name} ({row.branch.branch_code})
                           </span>
                         </div>
-                        <span className={row.branch.status === 'ACTIVE' ? 'badge-green' : 'badge-rose'}>
+                        <span className={`shrink-0 ${row.branch.status === 'ACTIVE' ? 'badge-green' : 'badge-rose'}`}>
                           {row.branch.status}
                         </span>
                       </div>
@@ -888,7 +894,7 @@ const AdminDashboard: React.FC = () => {
           </section>
 
           {/* Right 4 Cols: Governance Alerts & Direct Navigation */}
-          <div className="xl:col-span-4 space-y-6">
+          <div className="xl:col-span-4 min-w-0 space-y-6">
             <section className="card-fintech space-y-3">
               <h2 className="section-title">Institute Status</h2>
               {metrics.unassignedBranchesCount === 0 && metrics.disabledHods === 0 && metrics.unassignedLevelStudents === 0 ? (
@@ -961,9 +967,9 @@ const AdminDashboard: React.FC = () => {
                       to={nav.to}
                       className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#0B122C] transition hover:border-[#2563EB]/60 hover:bg-[#EFF6FF] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#F4F7FF] dark:hover:border-[#00E5FF]/50 dark:hover:bg-[#172554]"
                     >
-                      <span className="flex items-center gap-2.5">
+                      <span className="flex items-center gap-2.5 min-w-0">
                         <Icon className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-                        <span>{nav.label}</span>
+                        <span className="leading-snug break-words">{nav.label}</span>
                       </span>
                       <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#64748B] dark:text-[#8294BC]" aria-hidden="true" />
                     </Link>

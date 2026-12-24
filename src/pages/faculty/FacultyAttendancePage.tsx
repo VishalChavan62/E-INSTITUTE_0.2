@@ -9,7 +9,7 @@ import { sanitizeErrorMessage } from '../../lib/security';
 import { downloadTableExcel } from '../../lib/exportUtils';
 import { AcademicLevel, fetchAllPages, fetchByIdsChunked, isRpcMissingError } from '../../lib/adminHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -946,7 +946,7 @@ const FacultyAttendancePage: React.FC = () => {
                   <option value="">Select Subject</option>
                   {subjectOptions.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {`${a.subject_name}${a.subject_code ? ` (${a.subject_code})` : ''} · ${formatAcademicYearLabel(a.year, 'short')} ${formatSemesterLabel(a.semester, semesters, 'short')}`}
+                      {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${formatSemesterLabel(a.semester, semesters, 'short')}`}
                     </option>
                   ))}
                 </select>

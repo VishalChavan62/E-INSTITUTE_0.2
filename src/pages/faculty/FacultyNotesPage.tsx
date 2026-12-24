@@ -13,7 +13,7 @@ import {
 import { AcademicLevel } from '../../lib/adminHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { SemesterMigrationNotice } from '../../components/common/SemesterSelect';
 import {
   fetchSemestersSafe,
@@ -150,7 +150,7 @@ const FacultyNotesPage: React.FC = () => {
       await loadData();
     } catch (err: any) {
       if (uploadedFileUrl) {
-        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => { });
       }
       setError(sanitizeErrorMessage(err, 'Failed to upload notes.'));
     } finally {
@@ -170,7 +170,7 @@ const FacultyNotesPage: React.FC = () => {
       return;
     }
     if (fileToRemove && !String(fileToRemove).startsWith('http')) {
-      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => {});
+      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => { });
     }
     setDeleteTarget(null);
     setSuccess('Study notes deleted.');
@@ -208,7 +208,7 @@ const FacultyNotesPage: React.FC = () => {
               <option value="">Select Assigned Subject / Class</option>
               {allocations.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {`${a.subject_name}${a.subject_code ? ` (${a.subject_code})` : ''} · ${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
+                  {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
                 </option>
               ))}
             </select>

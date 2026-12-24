@@ -10,7 +10,7 @@ import {
   openStorageFile,
 } from '../../lib/facultyHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { downloadTableExcel } from '../../lib/exportUtils';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import { sanitizeErrorMessage } from '../../lib/security';
@@ -337,7 +337,7 @@ const FacultyPracticalsPage: React.FC = () => {
               <option value="">Select Assigned Subject / Class</option>
               {allocations.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {`${a.subject_name}${a.subject_code ? ` (${a.subject_code})` : ''} · ${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
+                  {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
                 </option>
               ))}
             </select>

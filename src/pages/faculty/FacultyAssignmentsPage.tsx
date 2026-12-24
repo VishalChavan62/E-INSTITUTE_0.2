@@ -13,7 +13,7 @@ import {
 import { AcademicLevel } from '../../lib/adminHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { SemesterMigrationNotice } from '../../components/common/SemesterSelect';
 import {
   fetchSemestersSafe,
@@ -217,7 +217,7 @@ const FacultyAssignmentsPage: React.FC = () => {
               <option value="">Select Assigned Subject / Class</option>
               {allocations.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {`${a.subject_name}${a.subject_code ? ` (${a.subject_code})` : ''} · ${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
+                  {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
                 </option>
               ))}
             </select>

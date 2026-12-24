@@ -16,13 +16,14 @@ import {
   fetchFacultyBranchesSafe,
   resolveRecordBranch,
 } from './adminHelpers';
-import { fetchActiveSubjectAllocationsSafe } from './subjectHelpers';
+import { fetchActiveSubjectAllocationsSafe, SubjectType } from './subjectHelpers';
 
 export interface FacultyAllocation {
   id: string;
   subject_id?: string | null;
   subject_name: string;
   subject_code?: string | null;
+  subject_type?: SubjectType | null;
   year: string;
   branch: string;
   branch_id?: string | null;
@@ -211,8 +212,8 @@ export const classifyStorageAccessError = (
   const status = Number(
     typeof error === 'object' && error !== null
       ? (error as { statusCode?: unknown; status?: unknown }).statusCode ??
-        (error as { status?: unknown }).status ??
-        0
+      (error as { status?: unknown }).status ??
+      0
       : 0
   );
   const lower = rawMsg.toLowerCase();

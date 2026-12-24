@@ -18,9 +18,14 @@ import {
   buildAvailableSubjectsForAllocation,
   fetchActiveSubjectAllocationsSafe,
   fetchSubjectMasterSafe,
+  formatSubjectOptionLabel,
+  formatSubjectTypeLabel,
+  getSubjectTypeBadgeClass,
   mutateWithOptionalFields,
+  normalizeSubjectType,
   SubjectAllocationRecord,
   SubjectMasterRow,
+  SubjectType,
 } from '../../lib/subjectHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -182,10 +187,10 @@ const HodAllocationsPage: React.FC = () => {
     if (firstErr || branchFacRes.error || semRes.error || subAllocRes.error || masterRes.error) {
       setError(
         branchFacRes.error ||
-          semRes.error ||
-          subAllocRes.error ||
-          masterRes.error ||
-          sanitizeErrorMessage(firstErr, 'Failed to load allocations.')
+        semRes.error ||
+        subAllocRes.error ||
+        masterRes.error ||
+        sanitizeErrorMessage(firstErr, 'Failed to load allocations.')
       );
     } else {
       setSemesters(semRes.data);
@@ -273,12 +278,12 @@ const HodAllocationsPage: React.FC = () => {
 
       const fromSubjectAllocs = includeExistingAllocs
         ? subjectList
-            .filter(
-              (s) =>
-                (!academicYear || matchesYearFilter(s.year, academicYear)) &&
-                (!semester || matchesSemesterFilter(s.semester, semester))
-            )
-            .map((s) => String(s.class_name ?? '').trim())
+          .filter(
+            (s) =>
+              (!academicYear || matchesYearFilter(s.year, academicYear)) &&
+              (!semester || matchesSemesterFilter(s.semester, semester))
+          )
+          .map((s) => String(s.class_name ?? '').trim())
         : [];
 
       return [...new Set([...fromStudents, ...fromClassAllocs, ...fromSubjectAllocs].filter(Boolean))].sort(
@@ -303,6 +308,28 @@ const HodAllocationsPage: React.FC = () => {
         : [],
     [subjectForm.year, subjectForm.semester, getAvailableClassesForScope]
   );
+
+  const masterSubjectTypeById = useMemo(() => {
+    const map = new Map<string, SubjectType>();
+    masterSubjects.forEach((m) => {
+      const norm = normalizeSubjectType(m.subject_type);
+      if (norm) map.set(m.id, norm);
+    });
+    return map;
+  }, [masterSubjects]);
+
+  const getAllocSubjectType = useCallback(
+    (alloc: Pick<SubjectAllocationRecord, 'subject_id' | 'subject_type'>): SubjectType | null =>
+      normalizeSubjectType(alloc.subject_type) ??
+      (alloc.subject_id ? masterSubjectTypeById.get(alloc.subject_id) ?? null : null),
+    [masterSubjectTypeById]
+  );
+
+  const selectedMasterSubjectType = useMemo(() => {
+    if (editingSubjectAlloc) return getAllocSubjectType(editingSubjectAlloc);
+    if (!subjectForm.subject_id) return null;
+    return masterSubjectTypeById.get(subjectForm.subject_id) ?? null;
+  }, [editingSubjectAlloc, getAllocSubjectType, subjectForm.subject_id, masterSubjectTypeById]);
 
   const availableSubjectsInfo = useMemo(
     () =>
@@ -547,10 +574,10 @@ const HodAllocationsPage: React.FC = () => {
       const supportsScope = table !== 'seating_allocations';
       const { error: err } = supportsScope
         ? await mutateWithOptionalScope(
-            finalPayload,
-            { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
-            async (scopedPayload) => await supabase.from(table).insert(scopedPayload)
-          )
+          finalPayload,
+          { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+          async (scopedPayload) => await supabase.from(table).insert(scopedPayload)
+        )
         : await supabase.from(table).insert(finalPayload);
       if (err) {
         const msg = String(err.message ?? '').toLowerCase();
@@ -625,11 +652,10 @@ const HodAllocationsPage: React.FC = () => {
               setError(null);
               setSuccess(null);
             }}
-            className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition ${
-              tab === t.key
-                ? 'bg-[#2563EB] text-white'
-                : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#1D4ED8] dark:border-[#1E3A8A] dark:bg-[#111B40] dark:text-[#B8C7E8] dark:hover:text-white'
-            }`}
+            className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition ${tab === t.key
+              ? 'bg-[#2563EB] text-white'
+              : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#1D4ED8] dark:border-[#1E3A8A] dark:bg-[#111B40] dark:text-[#B8C7E8] dark:hover:text-white'
+              }`}
           >
             {t.label} ({t.count})
           </button>
@@ -969,9 +995,9 @@ const HodAllocationsPage: React.FC = () => {
                 className="no-print card-fintech space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="section-title">
+                    <h2 className="section-title">
                     {editingSubjectAlloc
-                      ? `Reassign Subject: ${editingSubjectAlloc.subject_name}${editingSubjectAlloc.subject_code ? ` (${editingSubjectAlloc.subject_code})` : ''}`
+                      ? `Reassign Subject: ${formatSubjectOptionLabel(editingSubjectAlloc.subject_name, editingSubjectAlloc.subject_code, getAllocSubjectType(editingSubjectAlloc))}`
                       : 'Allocate Subject to Faculty'}
                   </h2>
                   <Link
@@ -1118,7 +1144,11 @@ const HodAllocationsPage: React.FC = () => {
                         className="w-full opacity-75 font-semibold"
                       >
                         <option value={editingSubjectAlloc.subject_id || editingSubjectAlloc.subject_name}>
-                          {`${editingSubjectAlloc.subject_name}${editingSubjectAlloc.subject_code ? ` (${editingSubjectAlloc.subject_code})` : ''}`}
+                          {formatSubjectOptionLabel(
+                            editingSubjectAlloc.subject_name,
+                            editingSubjectAlloc.subject_code,
+                            getAllocSubjectType(editingSubjectAlloc)
+                          )}
                         </option>
                       </select>
                     ) : (
@@ -1170,7 +1200,7 @@ const HodAllocationsPage: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Read-only Code Display + Step 5: Eligible Faculty */}
+                  {/* Read-only Code & Subject Type Display + Step 5: Eligible Faculty */}
                   <div>
                     <label htmlFor="hod-alloc-sub-code" className="form-label">Subject Code</label>
                     <input
@@ -1183,6 +1213,21 @@ const HodAllocationsPage: React.FC = () => {
                   </div>
 
                   <div>
+                    <label htmlFor="hod-alloc-sub-type" className="form-label">Subject Type</label>
+                    <input
+                      id="hod-alloc-sub-type"
+                      readOnly
+                      aria-readonly="true"
+                      value={
+                        selectedMasterSubjectType
+                          ? formatSubjectTypeLabel(selectedMasterSubjectType)
+                          : 'Auto-filled from Subject'
+                      }
+                      className="w-full bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF] opacity-85 cursor-not-allowed"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
                     <label htmlFor="hod-alloc-sub-fac" className="form-label">Faculty *</label>
                     <select
                       id="hod-alloc-sub-fac"
@@ -1231,13 +1276,14 @@ const HodAllocationsPage: React.FC = () => {
                 />
               ) : (
                 <div tabIndex={0} role="region" aria-label="Active subject allocations" className="table-shell">
-                  <table className="min-w-[760px]">
+                  <table className="min-w-[860px]">
                     <caption className="sr-only">Active faculty subject allocations</caption>
                     <thead>
                       <tr>
                         <th scope="col">Faculty</th>
                         <th scope="col">Subject</th>
                         <th scope="col">Code</th>
+                        <th scope="col">Type</th>
                         <th scope="col">Year / Branch / Sem / Class</th>
                         <th scope="col">Status</th>
                         <th scope="col" className="no-print text-right">Actions</th>
@@ -1246,11 +1292,17 @@ const HodAllocationsPage: React.FC = () => {
                     <tbody>
                       {subjectList.map((r) => {
                         const facName = Array.isArray(r.faculty) ? r.faculty[0]?.name : r.faculty?.name;
+                        const subType = getAllocSubjectType(r);
                         return (
                           <tr key={r.id}>
                             <td className="font-semibold">{facName ?? '-'}</td>
                             <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{r.subject_name}</td>
                             <td className="font-mono text-xs text-[#475569] dark:text-[#B8C7E8]">{r.subject_code ?? '-'}</td>
+                            <td>
+                              <span className={getSubjectTypeBadgeClass(subType)}>
+                                {formatSubjectTypeLabel(subType)}
+                              </span>
+                            </td>
                             <td className="text-[#475569] dark:text-[#B8C7E8]">{`${r.year} / ${r.branch} / ${formatSemesterLabel(r.semester, semesters, 'short')} / ${r.class_name}`}</td>
                             <td>
                               <span className="badge-green">ACTIVE</span>
@@ -1307,13 +1359,14 @@ const HodAllocationsPage: React.FC = () => {
                     Allocation History ({historicalSubjectList.length} previously reassigned / inactive record{historicalSubjectList.length === 1 ? '' : 's'})
                   </summary>
                   <div tabIndex={0} role="region" aria-label="Historical subject allocations" className="table-shell mt-3">
-                    <table className="min-w-[680px]">
+                    <table className="min-w-[760px]">
                       <caption className="sr-only">Historical faculty subject allocations</caption>
                       <thead>
                         <tr>
                           <th scope="col">Previous Faculty</th>
                           <th scope="col">Subject</th>
                           <th scope="col">Code</th>
+                          <th scope="col">Type</th>
                           <th scope="col">Year / Branch / Sem / Class</th>
                           <th scope="col">Status</th>
                         </tr>
@@ -1321,11 +1374,17 @@ const HodAllocationsPage: React.FC = () => {
                       <tbody>
                         {historicalSubjectList.map((r) => {
                           const facName = Array.isArray(r.faculty) ? r.faculty[0]?.name : r.faculty?.name;
+                          const subType = getAllocSubjectType(r);
                           return (
                             <tr key={r.id}>
                               <td className="font-medium">{facName ?? '-'}</td>
                               <td className="text-[#475569] dark:text-[#B8C7E8]">{r.subject_name}</td>
                               <td className="font-mono text-xs text-[#64748B] dark:text-[#8294BC]">{r.subject_code ?? '-'}</td>
+                              <td>
+                                <span className={getSubjectTypeBadgeClass(subType)}>
+                                  {formatSubjectTypeLabel(subType)}
+                                </span>
+                              </td>
                               <td className="text-[#475569] dark:text-[#B8C7E8]">{`${r.year} / ${r.branch} / ${formatSemesterLabel(r.semester, semesters, 'short')} / ${r.class_name}`}</td>
                               <td>
                                 <span className="badge-neutral">HISTORICAL</span>

@@ -332,7 +332,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   };
 
   return (
-    <div className="flex min-h-[100dvh] flex-col">
+    <div className="flex min-h-[100dvh] flex-col overflow-x-clip">
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
@@ -722,7 +722,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                 key={tab.path}
                 to={tab.path}
                 aria-current={active ? 'page' : undefined}
-                className={`flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1 text-[11px] font-semibold transition-colors ${
+                className={`flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1 text-[11px] font-semibold transition-colors ${
                   active
                     ? 'text-[#2563EB] bg-[#EFF6FF] dark:text-[#00E5FF] dark:bg-[#2979FF]/20 ring-1 ring-[#2563EB]/20 dark:ring-[#00E5FF]/35'
                     : 'text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]'
@@ -736,7 +736,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            className="flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1 text-[11px] font-semibold text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]"
+            className="flex min-h-[48px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1 text-[11px] font-semibold text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]"
           >
             <Menu className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span className="truncate leading-tight">Menu</span>

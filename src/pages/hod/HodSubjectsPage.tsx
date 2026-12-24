@@ -13,7 +13,15 @@ import {
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { BranchRow, fetchBranchesSafe, isMissingColumnError, normKey } from '../../lib/adminHelpers';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
-import { fetchSubjectMasterSafe, SubjectMasterRow } from '../../lib/subjectHelpers';
+import {
+  fetchSubjectMasterSafe,
+  formatSubjectTypeLabel,
+  getSubjectTypeBadgeClass,
+  normalizeSubjectType,
+  SUBJECT_TYPE_OPTIONS,
+  SubjectMasterRow,
+  SubjectType,
+} from '../../lib/subjectHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -54,6 +62,7 @@ const HodSubjectsPage: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
   const [filterSemester, setFilterSemester] = useState('');
+  const [filterSubjectType, setFilterSubjectType] = useState<'ALL' | SubjectType>('ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -64,6 +73,7 @@ const HodSubjectsPage: React.FC = () => {
   const [form, setForm] = useState({
     subject_name: '',
     subject_code: '',
+    subject_type: '' as '' | SubjectType,
     semester: '',
     status: 'ACTIVE' as 'ACTIVE' | 'INACTIVE',
   });
@@ -125,6 +135,7 @@ const HodSubjectsPage: React.FC = () => {
     setForm({
       subject_name: '',
       subject_code: '',
+      subject_type: '',
       semester: '',
       status: 'ACTIVE',
     });
@@ -150,6 +161,7 @@ const HodSubjectsPage: React.FC = () => {
 
     const cleanName = sanitizeText(form.subject_name, 120);
     const cleanCode = sanitizeText(form.subject_code, 30);
+    const normType = normalizeSubjectType(form.subject_type);
     const semCheck = validateSemesterSelection(form.semester, semesters, {
       required: true,
       academicLevel: hodScope.academicLevel,
@@ -163,6 +175,10 @@ const HodSubjectsPage: React.FC = () => {
     }
     if (!cleanCode) {
       setError('Subject Code is required.');
+      return;
+    }
+    if (!normType) {
+      setError('Subject Type is required. Please select Theory, Practical, or Both.');
       return;
     }
     if (!semCheck.valid || !normSem || !normYear) {
@@ -200,6 +216,7 @@ const HodSubjectsPage: React.FC = () => {
     const payload: Record<string, any> = {
       subject_name: cleanName,
       subject_code: cleanCode,
+      subject_type: normType,
       academic_level: hodScope.academicLevel,
       branch_id: hodScope.branchId,
       branch: hodDept,
@@ -233,8 +250,8 @@ const HodSubjectsPage: React.FC = () => {
 
     setSuccess(
       editingId
-        ? `Updated subject "${cleanName} (${cleanCode})" for Semester ${normSem} (${normYear}).`
-        : `Added subject "${cleanName} (${cleanCode})" to ${formatHodScopeLabel(hodScope)} · Semester ${normSem} (${normYear}).`
+        ? `Updated subject "${cleanName} (${cleanCode})" [${formatSubjectTypeLabel(normType)}] for Semester ${normSem} (${normYear}).`
+        : `Added subject "${cleanName} (${cleanCode})" [${formatSubjectTypeLabel(normType)}] to ${formatHodScopeLabel(hodScope)} · Semester ${normSem} (${normYear}).`
     );
     resetForm();
     await loadData();
@@ -245,6 +262,7 @@ const HodSubjectsPage: React.FC = () => {
     setForm({
       subject_name: s.subject_name,
       subject_code: s.subject_code ?? '',
+      subject_type: normalizeSubjectType(s.subject_type) ?? '',
       semester: normalizeSemesterValue(s.semester) ?? s.semester,
       status: s.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE',
     });
@@ -314,6 +332,7 @@ const HodSubjectsPage: React.FC = () => {
     const q = normKey(debouncedSearchTerm);
     return subjects.filter((s) => {
       if (filterSemester && !matchesSemesterFilter(s.semester, filterSemester)) return false;
+      if (filterSubjectType !== 'ALL' && normalizeSubjectType(s.subject_type) !== filterSubjectType) return false;
       if (filterStatus !== 'ALL' && s.status !== filterStatus) return false;
       if (q) {
         const matchName = normKey(s.subject_name).includes(q);
@@ -322,9 +341,11 @@ const HodSubjectsPage: React.FC = () => {
       }
       return true;
     });
-  }, [subjects, filterSemester, filterStatus, debouncedSearchTerm]);
+  }, [subjects, filterSemester, filterSubjectType, filterStatus, debouncedSearchTerm]);
 
-  const hasFilters = Boolean(searchTerm.trim() || filterSemester || filterStatus !== 'ALL');
+  const hasFilters = Boolean(
+    searchTerm.trim() || filterSemester || filterSubjectType !== 'ALL' || filterStatus !== 'ALL'
+  );
 
   if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
 
@@ -396,6 +417,26 @@ const HodSubjectsPage: React.FC = () => {
               onChange={(e) => setForm({ ...form, subject_code: e.target.value })}
               className="w-full font-mono"
             />
+          </div>
+
+          <div>
+            <label htmlFor="hod-sub-type" className="form-label">Subject Type *</label>
+            <select
+              id="hod-sub-type"
+              required
+              value={form.subject_type}
+              onChange={(e) =>
+                setForm({ ...form, subject_type: e.target.value as '' | SubjectType })
+              }
+              className="w-full"
+            >
+              <option value="">Select Subject Type</option>
+              {SUBJECT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -505,6 +546,7 @@ const HodSubjectsPage: React.FC = () => {
               onClick={() => {
                 setSearchTerm('');
                 setFilterSemester('');
+                setFilterSubjectType('ALL');
                 setFilterStatus('ALL');
               }}
               className="btn-inline-action text-xs"
@@ -514,7 +556,7 @@ const HodSubjectsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label htmlFor="hod-sub-search" className="form-label">Search Subject Name or Code</label>
             <div className="relative">
@@ -541,6 +583,23 @@ const HodSubjectsPage: React.FC = () => {
               academicLevel={hodScope?.academicLevel}
               existingValues={existingSemesterValues}
             />
+          </div>
+
+          <div>
+            <label htmlFor="hod-sub-f-type" className="form-label">Subject Type</label>
+            <select
+              id="hod-sub-f-type"
+              value={filterSubjectType}
+              onChange={(e) => setFilterSubjectType(e.target.value as 'ALL' | SubjectType)}
+              className="w-full"
+            >
+              <option value="ALL">All Types</option>
+              {SUBJECT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -574,12 +633,13 @@ const HodSubjectsPage: React.FC = () => {
         />
       ) : (
         <div tabIndex={0} role="region" aria-label="Branch and semester wise subjects" className="table-shell">
-          <table className="min-w-[760px]">
+          <table className="min-w-[860px]">
             <caption className="sr-only">Subject Master records for department</caption>
             <thead>
               <tr>
                 <th scope="col">Subject Name</th>
                 <th scope="col">Subject Code</th>
+                <th scope="col">Subject Type</th>
                 <th scope="col">Course Type</th>
                 <th scope="col">Branch</th>
                 <th scope="col">Semester</th>
@@ -594,6 +654,11 @@ const HodSubjectsPage: React.FC = () => {
                   <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{s.subject_name}</td>
                   <td className="font-mono text-xs font-semibold text-[#0B122C] dark:text-[#F4F7FF]">
                     {s.subject_code ?? '—'}
+                  </td>
+                  <td>
+                    <span className={getSubjectTypeBadgeClass(s.subject_type)}>
+                      {formatSubjectTypeLabel(s.subject_type)}
+                    </span>
                   </td>
                   <td>
                     <span className={s.academic_level === 'DIPLOMA' ? 'badge-amethyst' : 'badge-green'}>

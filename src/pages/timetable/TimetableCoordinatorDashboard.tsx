@@ -119,8 +119,8 @@ const TimetableCoordinatorDashboard: React.FC = () => {
       </div>
 
       {!loading && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-5 card-fintech space-y-4">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
+          <div className="min-w-0 xl:col-span-5 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Weekly Lecture Distribution</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Scheduled timetable volume across Monday–Saturday</p>
@@ -128,7 +128,7 @@ const TimetableCoordinatorDashboard: React.FC = () => {
             <NeonVerticalBarChart data={ttStats.dayBars} primaryLabel="Lectures" emptyMessage="No timetable slots scheduled yet." />
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="min-w-0 xl:col-span-3">
             <NeonDonutCard
               title="Assignment Mix"
               centerValue={ttStats.totalSlots}
@@ -142,7 +142,7 @@ const TimetableCoordinatorDashboard: React.FC = () => {
             />
           </div>
 
-          <div className="lg:col-span-4 card-fintech space-y-4">
+          <div className="min-w-0 md:col-span-2 xl:col-span-4 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Slots by Branch</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Top branches by scheduled lectures</p>
@@ -152,7 +152,7 @@ const TimetableCoordinatorDashboard: React.FC = () => {
         </div>
       )}
 
-      <div className="no-print grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map((c) => (
           <ActionTile
             key={c.path}

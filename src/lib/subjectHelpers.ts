@@ -18,10 +18,53 @@ import {
   normalizeSemesterValue,
 } from './semesterHelpers';
 
+export type SubjectType = 'THEORY' | 'PRACTICAL' | 'BOTH';
+
+export const SUBJECT_TYPE_OPTIONS: ReadonlyArray<{ value: SubjectType; label: string }> = [
+  { value: 'THEORY', label: 'Theory' },
+  { value: 'PRACTICAL', label: 'Practical' },
+  { value: 'BOTH', label: 'Both' },
+];
+
+export function normalizeSubjectType(value: unknown): SubjectType | null {
+  const norm = String(value ?? '').trim().toUpperCase();
+  if (norm === 'THEORY' || norm === 'PRACTICAL' || norm === 'BOTH') return norm;
+  return null;
+}
+
+export function formatSubjectTypeLabel(value: unknown): string {
+  const norm = normalizeSubjectType(value);
+  if (norm === 'THEORY') return 'Theory';
+  if (norm === 'PRACTICAL') return 'Practical';
+  if (norm === 'BOTH') return 'Both';
+  return '—';
+}
+
+export function getSubjectTypeBadgeClass(value: unknown): string {
+  const norm = normalizeSubjectType(value);
+  if (norm === 'THEORY') return 'badge-cyan';
+  if (norm === 'PRACTICAL') return 'badge-amber';
+  if (norm === 'BOTH') return 'badge-amethyst';
+  return 'badge-neutral';
+}
+
+export function formatSubjectOptionLabel(
+  subjectName: string,
+  subjectCode?: string | null,
+  subjectType?: unknown
+): string {
+  const name = subjectName.trim();
+  const code = subjectCode?.trim() || null;
+  const normType = normalizeSubjectType(subjectType);
+  const base = code ? `${name} (${code})` : name;
+  return normType ? `${base} · ${formatSubjectTypeLabel(normType)}` : base;
+}
+
 export interface SubjectMasterRow {
   id: string;
   subject_name: string;
   subject_code: string | null;
+  subject_type?: SubjectType | null;
   academic_level: AcademicLevel | null;
   branch_id: string | null;
   branch: string;
@@ -40,6 +83,7 @@ export interface SubjectAllocationRecord {
   subject_id?: string | null;
   subject_name: string;
   subject_code: string | null;
+  subject_type?: SubjectType | null;
   year: string;
   branch: string;
   branch_id?: string | null;
@@ -51,6 +95,7 @@ export interface SubjectAllocationRecord {
   created_at?: string;
   updated_at?: string;
   faculty?: { id?: string; name?: string } | { id?: string; name?: string }[] | null;
+  subject?: { subject_type?: string | null } | { subject_type?: string | null }[] | null;
 }
 
 export interface SubjectCatalogRow {
@@ -58,6 +103,7 @@ export interface SubjectCatalogRow {
   subject_id?: string | null;
   subject_name: string;
   subject_code: string | null;
+  subject_type?: SubjectType | null;
   year: string;
   branch: string;
   branch_id?: string | null;
@@ -81,6 +127,7 @@ export interface SubjectDropdownOption {
   subject_id?: string | null;
   subject_name: string;
   subject_code: string | null;
+  subject_type?: SubjectType | null;
   year: string;
   branch: string;
   branch_id: string | null;
@@ -143,7 +190,7 @@ export async function fetchSubjectMasterSafe(options?: {
     let q = supabase
       .from('subjects')
       .select(
-        'id,subject_name,subject_code,academic_level,branch_id,branch,semester,academic_year,status,created_by,created_by_hod_id,created_at,updated_at'
+        'id,subject_name,subject_code,subject_type,academic_level,branch_id,branch,semester,academic_year,status,created_by,created_by_hod_id,created_at,updated_at'
       )
       .order('semester')
       .order('subject_name')
@@ -170,7 +217,9 @@ export async function fetchSubjectMasterSafe(options?: {
     };
   }
 
-  let rows = (data ?? []).filter((r) => Boolean(r.semester) && Boolean(r.branch));
+  let rows = (data ?? [])
+    .filter((r) => Boolean(r.semester) && Boolean(r.branch))
+    .map((r) => ({ ...r, subject_type: normalizeSubjectType(r.subject_type) }));
   if (options?.branchId || options?.branchName || options?.academicLevel) {
     rows = rows.filter((r) => {
       if (options.branchId && r.branch_id) return r.branch_id === options.branchId;
@@ -196,6 +245,10 @@ export async function fetchActiveSubjectAllocationsSafe(options?: {
   includeFaculty?: boolean;
 }): Promise<{ data: SubjectAllocationRecord[]; error: string | null }> {
   const withFaculty = options?.includeFaculty !== false;
+  const fullSelectWithSubjectType = withFaculty
+    ? 'id,faculty_id,subject_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,status,reassigned_from_allocation_id,created_at,updated_at,faculty:faculty_id(id,name),subject:subject_id(subject_type)'
+    : 'id,faculty_id,subject_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,status,reassigned_from_allocation_id,created_at,updated_at,subject:subject_id(subject_type)';
+
   const fullSelect = withFaculty
     ? 'id,faculty_id,subject_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,status,reassigned_from_allocation_id,created_at,updated_at,faculty:faculty_id(id,name)'
     : 'id,faculty_id,subject_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,status,reassigned_from_allocation_id,created_at,updated_at';
@@ -203,6 +256,13 @@ export async function fetchActiveSubjectAllocationsSafe(options?: {
   const legacySelect = withFaculty
     ? 'id,faculty_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,created_at,faculty:faculty_id(id,name)'
     : 'id,faculty_id,subject_name,subject_code,year,branch,branch_id,academic_level,semester,class_name,created_at';
+
+  const isMissingRelationError = (err: any) => {
+    if (!err) return false;
+    const code = String(err?.code ?? '');
+    const msg = String(err?.message ?? '').toLowerCase();
+    return code === 'PGRST200' || msg.includes('could not find a relationship') || isMissingColumnError(err);
+  };
 
   const runFetch = (cols: string) =>
     fetchAllPages<SubjectAllocationRecord>((from, to) => {
@@ -212,7 +272,10 @@ export async function fetchActiveSubjectAllocationsSafe(options?: {
       return q;
     });
 
-  let res = await runFetch(fullSelect);
+  let res = await runFetch(fullSelectWithSubjectType);
+  if (res.error && isMissingRelationError(res.error)) {
+    res = await runFetch(fullSelect);
+  }
   if (res.error && isMissingColumnError(res.error)) {
     res = await runFetch(legacySelect);
   }
@@ -224,7 +287,13 @@ export async function fetchActiveSubjectAllocationsSafe(options?: {
     };
   }
 
-  let rows = res.data ?? [];
+  let rows = (res.data ?? []).map((r) => {
+    const joined = Array.isArray(r.subject) ? r.subject[0] : r.subject;
+    return {
+      ...r,
+      subject_type: normalizeSubjectType(joined?.subject_type ?? r.subject_type),
+    };
+  });
   if (!options?.includeInactive) {
     rows = rows.filter((r) => !r.status || String(r.status).toUpperCase() === 'ACTIVE');
   }
@@ -256,6 +325,7 @@ export async function fetchSubjectsCatalogSafe(options?: {
         subject_id: m.id,
         subject_name: m.subject_name,
         subject_code: m.subject_code,
+        subject_type: normalizeSubjectType(m.subject_type),
         year: m.academic_year,
         branch: m.branch,
         branch_id: m.branch_id,
@@ -283,6 +353,7 @@ export async function fetchSubjectsCatalogSafe(options?: {
     subject_id: a.subject_id ?? null,
     subject_name: a.subject_name,
     subject_code: a.subject_code,
+    subject_type: normalizeSubjectType(a.subject_type),
     year: a.year,
     branch: a.branch,
     branch_id: a.branch_id ?? null,
@@ -421,11 +492,13 @@ export function buildAvailableSubjectsForAllocation(
     }
     const name = s.subject_name.trim();
     const code = s.subject_code?.trim() || null;
+    const type = normalizeSubjectType(s.subject_type);
     availableOptions.push({
       key: s.id,
       subject_id: s.id,
       subject_name: name,
       subject_code: code,
+      subject_type: type,
       year: s.academic_year,
       branch: s.branch,
       branch_id: s.branch_id,
@@ -433,7 +506,7 @@ export function buildAvailableSubjectsForAllocation(
       semester: s.semester,
       class_name: normClass,
       faculty_id: null,
-      label: code ? `${name} (${code})` : name,
+      label: formatSubjectOptionLabel(name, code, type),
     });
   }
 
@@ -511,11 +584,13 @@ export function buildFilteredSubjectOptions(
     const code = r.subject_code?.trim() || null;
     const dedupeKey = normKey(name);
     if (!deduped.has(dedupeKey)) {
+      const type = normalizeSubjectType(r.subject_type);
       deduped.set(dedupeKey, {
         key: r.subject_id ?? r.id,
         subject_id: r.subject_id ?? null,
         subject_name: name,
         subject_code: code,
+        subject_type: type,
         year: r.year,
         branch: r.branch,
         branch_id: r.branch_id ?? null,
@@ -523,7 +598,7 @@ export function buildFilteredSubjectOptions(
         semester: r.semester,
         class_name: r.class_name,
         faculty_id: r.faculty_id ?? null,
-        label: code ? `${name} (${code})` : name,
+        label: formatSubjectOptionLabel(name, code, type),
       });
     }
   });

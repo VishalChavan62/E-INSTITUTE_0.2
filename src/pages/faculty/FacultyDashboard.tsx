@@ -29,6 +29,10 @@ import {
   resolveSemesterAfterYearChange,
   SemesterRow,
 } from '../../lib/semesterHelpers';
+import {
+  formatSubjectTypeLabel,
+  getSubjectTypeBadgeClass,
+} from '../../lib/subjectHelpers';
 
 const sections = [
   { name: 'Theory Attendance', desc: 'Roll number attendance, reports & corrections', path: '/faculty/attendance', icon: CheckSquare },
@@ -192,14 +196,14 @@ const FacultyDashboard: React.FC = () => {
 
       {!loadingTt && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-6 card-fintech space-y-4">
+          <div className="lg:col-span-6 min-w-0 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Weekly Lecture Schedule Load</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Mon–Sat lectures from your current timetable filter</p>
             </div>
             <NeonVerticalBarChart data={facMetrics.dayBars} primaryLabel="Lectures" emptyMessage="No scheduled lectures in filter." />
           </div>
-          <div className="lg:col-span-6 card-fintech space-y-4">
+          <div className="lg:col-span-6 min-w-0 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Weekly Lectures by Subject</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Active subject frequency in your timetable</p>
@@ -225,8 +229,8 @@ const FacultyDashboard: React.FC = () => {
       <div className="card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="section-title">My Lecture Timetable</h2>
-          <div className="no-print flex flex-wrap items-center gap-2">
-            <div className="min-w-[165px]">
+          <div className="no-print flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="w-full sm:w-auto sm:min-w-[165px]">
               <AcademicYearSelect
                 id="fac-tt-year"
                 ariaLabel="Filter timetable by academic year"
@@ -243,7 +247,7 @@ const FacultyDashboard: React.FC = () => {
                 existingValues={existingTtYears}
               />
             </div>
-            <div className="min-w-[165px]">
+            <div className="w-full sm:w-auto sm:min-w-[165px]">
               <SemesterSelect
                 id="fac-tt-sem"
                 ariaLabel="Filter timetable by semester"
@@ -367,9 +371,14 @@ const FacultyDashboard: React.FC = () => {
             <div className="space-y-2.5 md:hidden">
               {allocations.map((a) => (
                 <div key={a.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</span>
-                    <span className="badge-cyan">{a.subject_code ?? '-'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words text-sm font-bold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</span>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <span className={getSubjectTypeBadgeClass(a.subject_type)}>
+                        {formatSubjectTypeLabel(a.subject_type)}
+                      </span>
+                      <span className="badge-cyan">{a.subject_code ?? '-'}</span>
+                    </div>
                   </div>
                   <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
                     {`${a.year} · ${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}
@@ -378,12 +387,13 @@ const FacultyDashboard: React.FC = () => {
               ))}
             </div>
             <div tabIndex={0} role="region" aria-label="Allocated classes and subjects" className="hidden md:block table-shell">
-              <table className="min-w-[540px]">
+              <table className="min-w-[620px]">
                 <caption className="sr-only">Allocated classes and subjects</caption>
                 <thead>
                   <tr>
                     <th scope="col">Subject</th>
                     <th scope="col">Code</th>
+                    <th scope="col">Type</th>
                     <th scope="col">Academic Year</th>
                     <th scope="col">Branch / Sem / Class</th>
                   </tr>
@@ -393,6 +403,11 @@ const FacultyDashboard: React.FC = () => {
                     <tr key={a.id}>
                       <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</td>
                       <td className="text-[#475569] dark:text-[#B8C7E8]">{a.subject_code ?? '-'}</td>
+                      <td>
+                        <span className={getSubjectTypeBadgeClass(a.subject_type)}>
+                          {formatSubjectTypeLabel(a.subject_type)}
+                        </span>
+                      </td>
                       <td className="text-[#475569] dark:text-[#B8C7E8]">{a.year}</td>
                       <td className="text-[#475569] dark:text-[#B8C7E8]">{`${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}</td>
                     </tr>

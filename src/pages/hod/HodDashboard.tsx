@@ -1692,9 +1692,11 @@ interface HodServerMetrics {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="badge-amethyst">
-                <Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                {hodScope && !hodScope.invalid ? formatHodScopeLabel(hodScope) : 'Department Overview'}
+              <span className="badge-amethyst max-w-full">
+                <Building2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="truncate">
+                  {hodScope && !hodScope.invalid ? formatHodScopeLabel(hodScope) : 'Department Overview'}
+                </span>
               </span>
               {activeYearBadge && (
                 <span className="badge-amethyst">{activeYearBadge}</span>
@@ -1745,7 +1747,7 @@ interface HodServerMetrics {
 
         {/* Scope Filters Ribbon */}
         <div className="no-print mt-5 border-t border-[#E2E8F0] pt-4 dark:border-[#3B82F6]/20">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label htmlFor="hod-filter-year" className="form-label">Academic Year</label>
               <AcademicYearSelect
@@ -1879,7 +1881,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Total Students</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.students ? '—' : filteredStudents.length}
                   </span>
@@ -1910,7 +1912,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Total Faculty &amp; Staff</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.faculty ? '—' : filteredFaculty.length}
                   </span>
@@ -1937,7 +1939,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Today&apos;s Lectures</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.timetables ? '—' : todayScheduledLectures.length}
                   </span>
@@ -1968,7 +1970,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Pending Attendance</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.timetables || queryErrors.lectures ? '—' : pendingTodayLectures.length}
                   </span>
@@ -2007,7 +2009,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Attendance Rate</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {attendanceSummary.pct !== null ? `${attendanceSummary.pct}%` : '—'}
                   </span>
@@ -2036,7 +2038,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Pending Approvals</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.corrections ? '—' : pendingCorrections.length}
                   </span>
@@ -2070,7 +2072,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Department Notices</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.announcements ? '—' : filteredAnnouncements.length}
                   </span>
@@ -2094,7 +2096,7 @@ interface HodServerMetrics {
               </div>
               <div className="mt-3.5">
                 <div className="text-xs font-semibold text-[#475569] dark:text-[#B8C7E8]">Academic Activities</div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
+                <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
                   <span className="text-2xl font-extrabold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">
                     {queryErrors.activities ? '—' : filteredActivities.length}
                   </span>
@@ -2179,8 +2181,8 @@ interface HodServerMetrics {
           </div>
 
           {/* Neon Analytics Bento Row: Segmented Attendance Gauge + Standing & Today Execution Donuts */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="card-fintech flex flex-col items-center justify-center">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="min-w-0 card-fintech flex flex-col items-center justify-center">
               <SegmentedNeonRing
                 percentage={attendanceSummary.pct}
                 label="Department Attendance"
@@ -2192,29 +2194,33 @@ interface HodServerMetrics {
                 }
               />
             </div>
-            <NeonDonutCard
-              title="Student Attendance Standing"
-              centerValue={queryErrors.students ? '—' : filteredStudents.length}
-              centerCaption="Students"
-              badgeText={defaulterStudents.length > 0 ? `${defaulterStudents.length} At-Risk` : 'Healthy'}
-              badgeAccent={defaulterStudents.length > 0 ? 'magenta' : 'cyan'}
-              segments={[
-                { label: `Regular (>= ${attendanceThreshold}%)`, value: regularStudentsCount, accent: 'cyan' },
-                { label: `Defaulters (< ${attendanceThreshold}%)`, value: defaulterStudents.length, accent: 'magenta' },
-              ]}
-            />
-            <NeonDonutCard
-              title="Today's Lecture Execution"
-              centerValue={queryErrors.timetables ? '—' : todayScheduledLectures.length}
-              centerCaption={todayWeekday}
-              badgeText={pendingTodayLectures.length > 0 ? `${pendingTodayLectures.length} Pending` : 'On Time'}
-              badgeAccent={pendingTodayLectures.length > 0 ? 'amber' : 'cyan'}
-              segments={[
-                { label: 'Logged Today', value: todayConductedLectures.length, accent: 'cyan' },
-                { label: 'Pending Logs', value: pendingTodayLectures.length, accent: 'amber' },
-                { label: 'Correction Queue', value: pendingCorrections.length, accent: 'purple' },
-              ]}
-            />
+            <div className="min-w-0">
+              <NeonDonutCard
+                title="Student Attendance Standing"
+                centerValue={queryErrors.students ? '—' : filteredStudents.length}
+                centerCaption="Students"
+                badgeText={defaulterStudents.length > 0 ? `${defaulterStudents.length} At-Risk` : 'Healthy'}
+                badgeAccent={defaulterStudents.length > 0 ? 'magenta' : 'cyan'}
+                segments={[
+                  { label: `Regular (>= ${attendanceThreshold}%)`, value: regularStudentsCount, accent: 'cyan' },
+                  { label: `Defaulters (< ${attendanceThreshold}%)`, value: defaulterStudents.length, accent: 'magenta' },
+                ]}
+              />
+            </div>
+            <div className="min-w-0 md:col-span-2 xl:col-span-1">
+              <NeonDonutCard
+                title="Today's Lecture Execution"
+                centerValue={queryErrors.timetables ? '—' : todayScheduledLectures.length}
+                centerCaption={todayWeekday}
+                badgeText={pendingTodayLectures.length > 0 ? `${pendingTodayLectures.length} Pending` : 'On Time'}
+                badgeAccent={pendingTodayLectures.length > 0 ? 'amber' : 'cyan'}
+                segments={[
+                  { label: 'Logged Today', value: todayConductedLectures.length, accent: 'cyan' },
+                  { label: 'Pending Logs', value: pendingTodayLectures.length, accent: 'amber' },
+                  { label: 'Correction Queue', value: pendingCorrections.length, accent: 'purple' },
+                ]}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -2223,7 +2229,7 @@ interface HodServerMetrics {
       {!loading && (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
           {/* Left Column (8 cols): Academic Overview */}
-          <div className="xl:col-span-8 space-y-6 hod-panel-region">
+          <div className="xl:col-span-8 min-w-0 space-y-6 hod-panel-region">
             <section className="card-fintech space-y-5" aria-label="Academic Overview">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-[#E2E8F0] pb-4 dark:border-[#3B82F6]/20">
                 <div>
@@ -2520,7 +2526,7 @@ interface HodServerMetrics {
           </div>
 
           {/* Right Column (4 cols): Pending Actions & Quick Actions */}
-          <div className="xl:col-span-4 space-y-6 hod-panel-region">
+          <div className="xl:col-span-4 min-w-0 space-y-6 hod-panel-region">
             {/* D. Pending Actions */}
             <section id="hod-pending-actions" className="card-fintech space-y-4" aria-label="Pending Actions">
               <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
@@ -2664,9 +2670,9 @@ interface HodServerMetrics {
                     <button
                       type="button"
                       onClick={() => setShowDefaulterModal(true)}
-                      className="no-print flex w-full items-center justify-between rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-3 text-left transition hover:bg-[#DBEAFE] dark:border-[#FF2E93]/35 dark:bg-[#FF2E93]/15 dark:hover:bg-[#FF2E93]/25"
+                      className="no-print flex w-full items-center justify-between gap-3 rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-3 text-left transition hover:bg-[#DBEAFE] dark:border-[#FF2E93]/35 dark:bg-[#FF2E93]/15 dark:hover:bg-[#FF2E93]/25"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-xs font-bold text-[#1D4ED8] dark:text-[#F4F7FF]">
                           {defaulterStudents.length} Students Below {attendanceThreshold}% Attendance
                         </div>
@@ -2674,7 +2680,7 @@ interface HodServerMetrics {
                           Inspect subject &amp; class-wise breakdown
                         </div>
                       </div>
-                      <ArrowRight className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" />
+                      <ArrowRight className="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#00E5FF]" />
                     </button>
                   )}
                 </div>
@@ -2825,7 +2831,7 @@ interface HodServerMetrics {
                     className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                      <h3 className="min-w-0 break-words text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
                         {notice.title}
                       </h3>
                       <span className="badge-amethyst">

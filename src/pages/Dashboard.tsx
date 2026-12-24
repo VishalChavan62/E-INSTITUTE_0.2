@@ -32,7 +32,7 @@ const Dashboard: React.FC = () => {
 
   return (
     <div className="flex min-h-[calc(100dvh-9rem)] items-center justify-center px-2 sm:px-4">
-      <div className="card-fintech max-w-md w-full text-center space-y-4 p-8">
+      <div className="card-fintech max-w-md w-full text-center space-y-4 p-5 sm:p-8">
         <BrandLogo size="lg" className="mx-auto" />
         <h1 className="page-title">
           {role === 'PARENT' ? 'Parent Portal' : 'Institutional Portal'}

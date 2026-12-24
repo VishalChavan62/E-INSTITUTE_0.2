@@ -39,13 +39,13 @@ const LabAssistantDashboard: React.FC = () => {
       const labIds = assigned.map((a: any) => a.lab?.id).filter(Boolean);
       const [statusRes, pcCountRes] = labIds.length > 0
         ? await Promise.all([
-            supabase
-              .from('lab_status_logs')
-              .select('lab_id,working_systems,non_working_systems,internet_status,live_status,updated_at')
-              .in('lab_id', labIds)
-              .order('updated_at', { ascending: false }),
-            fetchLabComputerCountsByLabIds(labIds),
-          ])
+          supabase
+            .from('lab_status_logs')
+            .select('lab_id,working_systems,non_working_systems,internet_status,live_status,updated_at')
+            .in('lab_id', labIds)
+            .order('updated_at', { ascending: false }),
+          fetchLabComputerCountsByLabIds(labIds),
+        ])
         : [{ data: [], error: null }, { counts: {}, migrationPending: false, error: null }];
 
       setPcCountsByLab(pcCountRes.counts);
@@ -128,7 +128,7 @@ const LabAssistantDashboard: React.FC = () => {
 
       {!loading && assignedLabs.length > 0 && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-5 min-w-0">
             <NeonDonutCard
               title="Lab System Readiness"
               centerValue={labStats.working + labStats.nonWorking}
@@ -141,7 +141,7 @@ const LabAssistantDashboard: React.FC = () => {
               ]}
             />
           </div>
-          <div className="lg:col-span-7 card-fintech space-y-4">
+          <div className="lg:col-span-7 min-w-0 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Per-Lab Working Capacity</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
@@ -153,7 +153,7 @@ const LabAssistantDashboard: React.FC = () => {
         </div>
       )}
 
-      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <ActionTile
           title="Lab Systems / PC Management"
           description="Register lab PCs and track system & internet status"
@@ -195,7 +195,7 @@ const LabAssistantDashboard: React.FC = () => {
               return (
                 <div key={alloc.id} className="card-fintech space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="text-lg font-bold text-[#0B122C] dark:text-[#F4F7FF]">{lab?.name ?? '-'}</div>
+                    <div className="min-w-0 break-words text-lg font-bold text-[#0B122C] dark:text-[#F4F7FF]">{lab?.name ?? '-'}</div>
                     {latest && (
                       <span
                         className={
@@ -215,11 +215,13 @@ const LabAssistantDashboard: React.FC = () => {
                     {lab?.location || 'Location not specified'}
                     {alloc.notes ? ` — ${alloc.notes}` : ''}
                   </div>
-                  <div className="text-sm text-[#475569] dark:text-[#B8C7E8]">
-                    <span className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">Assigned Lab Assistant:</span>{' '}
-                    {user?.email ?? '-'}
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-[#475569] dark:text-[#B8C7E8]">
+                    <span>
+                      <span className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">Assigned Lab Assistant:</span>{' '}
+                      {user?.email ?? '-'}
+                    </span>
                     {lab?.id && (
-                      <span className="ml-2 badge-neutral tabular-nums">
+                      <span className="badge-neutral tabular-nums">
                         {pcCountsByLab[lab.id] ?? 0} PCs registered
                       </span>
                     )}

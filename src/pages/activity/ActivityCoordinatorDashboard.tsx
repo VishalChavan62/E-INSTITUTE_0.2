@@ -122,8 +122,8 @@ const ActivityCoordinatorDashboard: React.FC = () => {
       </div>
 
       {!loading && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-5 card-fintech space-y-4">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
+          <div className="min-w-0 xl:col-span-5 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Monthly Event Cadence</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Recent months by recorded campus activity dates</p>
@@ -131,7 +131,7 @@ const ActivityCoordinatorDashboard: React.FC = () => {
             <NeonVerticalBarChart data={actStats.monthBars} primaryLabel="Events" emptyMessage="No activities recorded yet." />
           </div>
 
-          <div className="lg:col-span-3">
+          <div className="min-w-0 xl:col-span-3">
             <NeonDonutCard
               title="Photo Documentation"
               centerValue={actStats.total}
@@ -145,7 +145,7 @@ const ActivityCoordinatorDashboard: React.FC = () => {
             />
           </div>
 
-          <div className="lg:col-span-4 card-fintech space-y-4">
+          <div className="min-w-0 md:col-span-2 xl:col-span-4 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Events by Target Scope</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Distribution across departments &amp; campus-wide events</p>
@@ -183,14 +183,14 @@ const ActivityCoordinatorDashboard: React.FC = () => {
           <ul className="divide-y divide-[#E2E8F0] dark:divide-[#3B82F6]/15">
             {actStats.recent.map((act) => (
               <li key={act.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="text-sm font-semibold text-[#0B122C] dark:text-[#F4F7FF] truncate">{act.title}</div>
                   <div className="text-xs text-[#475569] dark:text-[#B8C7E8]">
                     {act.speaker_name ? `Speaker: ${act.speaker_name} · ` : ''}
                     {act.target_branch || 'Institute-Wide'}
                   </div>
                 </div>
-                <span className="inline-flex items-center gap-1.5 badge-cyan tabular-nums">
+                <span className="inline-flex shrink-0 items-center gap-1.5 badge-cyan tabular-nums">
                   <Calendar className="h-3 w-3" aria-hidden="true" />
                   {act.activity_date}
                 </span>
