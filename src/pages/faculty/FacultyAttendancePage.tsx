@@ -9,7 +9,12 @@ import { sanitizeErrorMessage } from '../../lib/security';
 import { downloadTableExcel } from '../../lib/exportUtils';
 import { AcademicLevel, fetchAllPages, fetchByIdsChunked, isRpcMissingError } from '../../lib/adminHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import {
+  filterAllocationsBySection,
+  formatSubjectOptionLabel,
+  isSubjectAllowedInSection,
+  mutateWithOptionalFields,
+} from '../../lib/subjectHelpers';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -169,17 +174,24 @@ const FacultyAttendancePage: React.FC = () => {
       return;
     }
 
+    const theoryAllocations = filterAllocationsBySection(ctx.allocations, 'THEORY');
     setFacultyId(ctx.facultyId);
     setFacultyLevel(ctx.academicLevel);
     setFacultyDepartment(ctx.department);
-    setAllocations(ctx.allocations);
-    if (ctx.allocations.length > 0 && !initializedRef.current) {
+    setAllocations(theoryAllocations);
+    if (theoryAllocations.length > 0 && !initializedRef.current) {
       initializedRef.current = true;
-      const firstAlloc = ctx.allocations[0];
+      const firstAlloc = theoryAllocations[0];
       setSelectedBranch(getAllocBranchKey(firstAlloc));
       setSelectedClass(firstAlloc.class_name);
       setSelectedYearSemKey(`${firstAlloc.year}::${firstAlloc.semester}`);
       setSelectedAllocId(firstAlloc.id);
+    } else if (theoryAllocations.length === 0) {
+      initializedRef.current = false;
+      setSelectedBranch('');
+      setSelectedClass('');
+      setSelectedYearSemKey('');
+      setSelectedAllocId('');
     }
 
     const [sessRes, corrRes, semRes] = await Promise.all([
@@ -405,6 +417,10 @@ const FacultyAttendancePage: React.FC = () => {
 
     if (!facultyId || !selectedAlloc) {
       setError('Please select Branch, Class, and Subject.');
+      return;
+    }
+    if (!isSubjectAllowedInSection(selectedAlloc.subject_type, 'THEORY')) {
+      setError('Selected subject is not assigned for Theory attendance.');
       return;
     }
     const comboCheck = validateYearSemesterCombination(selectedAlloc.year, selectedAlloc.semester, semesters, {
@@ -883,15 +899,22 @@ const FacultyAttendancePage: React.FC = () => {
           <form onSubmit={handleSaveAttendance} className="no-print space-y-4 card-fintech">
             <h2 className="section-title">Mark Lecture Attendance (Select Present Roll Numbers)</h2>
 
+            {allocations.length === 0 && (
+              <p role="status" className="alert-warn text-xs sm:text-sm">
+                No Theory or Both subjects are currently allocated to you.
+              </p>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label htmlFor="att-branch" className="form-label">1. Branch *</label>
                 <select
                   id="att-branch"
                   required
+                  disabled={allocations.length === 0}
                   value={selectedBranch}
                   onChange={(e) => handleBranchChange(e.target.value)}
-                  className="w-full"
+                  className="w-full disabled:opacity-65"
                 >
                   <option value="">Select Branch</option>
                   {branchOptions.map((b) => (
@@ -905,9 +928,10 @@ const FacultyAttendancePage: React.FC = () => {
                 <select
                   id="att-class"
                   required
+                  disabled={allocations.length === 0 || classOptions.length === 0}
                   value={selectedClass}
                   onChange={(e) => handleClassChange(e.target.value)}
-                  className="w-full"
+                  className="w-full disabled:opacity-65"
                 >
                   <option value="">Select Class</option>
                   {classOptions.map((c) => (

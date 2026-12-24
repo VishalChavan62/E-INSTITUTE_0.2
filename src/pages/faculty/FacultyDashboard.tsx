@@ -30,6 +30,7 @@ import {
   SemesterRow,
 } from '../../lib/semesterHelpers';
 import {
+  filterAllocationsBySection,
   formatSubjectTypeLabel,
   getSubjectTypeBadgeClass,
 } from '../../lib/subjectHelpers';
@@ -110,6 +111,16 @@ const FacultyDashboard: React.FC = () => {
   const existingTtSemesters = React.useMemo(
     () => timetable.filter((t) => matchesYearFilter(t.year, yearFilter)).map((t) => t.semester),
     [timetable, yearFilter]
+  );
+
+  const theoryAllocations = React.useMemo(
+    () => filterAllocationsBySection(allocations, 'THEORY'),
+    [allocations]
+  );
+
+  const practicalAllocations = React.useMemo(
+    () => filterAllocationsBySection(allocations, 'PRACTICAL'),
+    [allocations]
   );
 
   const facMetrics = React.useMemo(() => {
@@ -357,65 +368,96 @@ const FacultyDashboard: React.FC = () => {
         )}
       </div>
 
-      <div className="no-print card-fintech space-y-4">
+      <div className="no-print card-fintech space-y-5">
         <div>
           <h2 className="section-title">My Allocated Classes &amp; Subjects</h2>
-          <p className="mt-0.5 text-xs text-[#475569] dark:text-[#B8C7E8]">Only classes and subjects allocated to you by the HOD appear here.</p>
+          <p className="mt-0.5 text-xs text-[#475569] dark:text-[#B8C7E8]">Grouped dynamically into Theory and Practical sections based on each subject&apos;s type.</p>
         </div>
         {loadingTt ? (
           <LoadingSkeleton rows={3} />
         ) : allocations.length === 0 ? (
           <EmptyState message="No classes or subjects allocated yet." compact />
         ) : (
-          <>
-            <div className="space-y-2.5 md:hidden">
-              {allocations.map((a) => (
-                <div key={a.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="min-w-0 break-words text-sm font-bold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</span>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <span className={getSubjectTypeBadgeClass(a.subject_type)}>
-                        {formatSubjectTypeLabel(a.subject_type)}
-                      </span>
-                      <span className="badge-cyan">{a.subject_code ?? '-'}</span>
-                    </div>
-                  </div>
-                  <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
-                    {`${a.year} · ${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}
-                  </div>
+          <div className="space-y-6">
+            {([
+              {
+                key: 'THEORY',
+                title: 'Theory Subjects',
+                emptyText: 'No Theory or Both subjects allocated yet.',
+                rows: theoryAllocations,
+                badgeClass: 'badge-cyan',
+              },
+              {
+                key: 'PRACTICAL',
+                title: 'Practical Subjects',
+                emptyText: 'No Practical or Both subjects allocated yet.',
+                rows: practicalAllocations,
+                badgeClass: 'badge-amber',
+              },
+            ] as const).map((sec) => (
+              <section key={sec.key} aria-label={sec.title} className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2 dark:border-[#3B82F6]/20">
+                  <h3 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">{sec.title}</h3>
+                  <span className={`${sec.badgeClass} tabular-nums`}>
+                    {sec.rows.length} {sec.rows.length === 1 ? 'subject' : 'subjects'}
+                  </span>
                 </div>
-              ))}
-            </div>
-            <div tabIndex={0} role="region" aria-label="Allocated classes and subjects" className="hidden md:block table-shell">
-              <table className="min-w-[620px]">
-                <caption className="sr-only">Allocated classes and subjects</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Code</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Academic Year</th>
-                    <th scope="col">Branch / Sem / Class</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allocations.map((a) => (
-                    <tr key={a.id}>
-                      <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</td>
-                      <td className="text-[#475569] dark:text-[#B8C7E8]">{a.subject_code ?? '-'}</td>
-                      <td>
-                        <span className={getSubjectTypeBadgeClass(a.subject_type)}>
-                          {formatSubjectTypeLabel(a.subject_type)}
-                        </span>
-                      </td>
-                      <td className="text-[#475569] dark:text-[#B8C7E8]">{a.year}</td>
-                      <td className="text-[#475569] dark:text-[#B8C7E8]">{`${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
+                {sec.rows.length === 0 ? (
+                  <EmptyState message={sec.emptyText} compact />
+                ) : (
+                  <>
+                    <div className="space-y-2.5 md:hidden">
+                      {sec.rows.map((a) => (
+                        <div key={`${sec.key}-${a.id}`} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="min-w-0 break-words text-sm font-bold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</span>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <span className={getSubjectTypeBadgeClass(a.subject_type)}>
+                                {formatSubjectTypeLabel(a.subject_type)}
+                              </span>
+                              <span className="badge-cyan">{a.subject_code ?? '-'}</span>
+                            </div>
+                          </div>
+                          <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                            {`${a.year} · ${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div tabIndex={0} role="region" aria-label={sec.title} className="hidden md:block table-shell">
+                      <table className="min-w-[620px]">
+                        <caption className="sr-only">{sec.title}</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">Subject</th>
+                            <th scope="col">Code</th>
+                            <th scope="col">Type</th>
+                            <th scope="col">Academic Year</th>
+                            <th scope="col">Branch / Sem / Class</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sec.rows.map((a) => (
+                            <tr key={`${sec.key}-${a.id}`}>
+                              <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{a.subject_name}</td>
+                              <td className="text-[#475569] dark:text-[#B8C7E8]">{a.subject_code ?? '-'}</td>
+                              <td>
+                                <span className={getSubjectTypeBadgeClass(a.subject_type)}>
+                                  {formatSubjectTypeLabel(a.subject_type)}
+                                </span>
+                              </td>
+                              <td className="text-[#475569] dark:text-[#B8C7E8]">{a.year}</td>
+                              <td className="text-[#475569] dark:text-[#B8C7E8]">{`${a.branch} / ${formatSemesterLabel(a.semester, semesters, 'short')} / ${a.class_name}`}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </section>
+            ))}
+          </div>
         )}
       </div>
     </div>

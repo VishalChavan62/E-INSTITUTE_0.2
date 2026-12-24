@@ -19,6 +19,7 @@ import {
 } from './semesterHelpers';
 
 export type SubjectType = 'THEORY' | 'PRACTICAL' | 'BOTH';
+export type FacultySubjectSection = 'THEORY' | 'PRACTICAL';
 
 export const SUBJECT_TYPE_OPTIONS: ReadonlyArray<{ value: SubjectType; label: string }> = [
   { value: 'THEORY', label: 'Theory' },
@@ -30,6 +31,52 @@ export function normalizeSubjectType(value: unknown): SubjectType | null {
   const norm = String(value ?? '').trim().toUpperCase();
   if (norm === 'THEORY' || norm === 'PRACTICAL' || norm === 'BOTH') return norm;
   return null;
+}
+
+export function isSubjectAllowedInSection(
+  subjectType: unknown,
+  section: FacultySubjectSection
+): boolean {
+  const norm = normalizeSubjectType(subjectType);
+  if (!norm) return false;
+  if (section === 'THEORY') return norm === 'THEORY' || norm === 'BOTH';
+  return norm === 'PRACTICAL' || norm === 'BOTH';
+}
+
+export function filterAllocationsBySection<
+  T extends {
+    id: string;
+    subject_id?: string | null;
+    subject_name: string;
+    branch_id?: string | null;
+    branch?: string | null;
+    academic_level?: string | null;
+    year?: string | null;
+    semester?: string | null;
+    class_name?: string | null;
+    subject_type?: unknown;
+  }
+>(allocations: T[], section: FacultySubjectSection): T[] {
+  const seenIds = new Set<string>();
+  const seenScopes = new Set<string>();
+  const result: T[] = [];
+  for (const alloc of allocations) {
+    if (!isSubjectAllowedInSection(alloc.subject_type, section)) continue;
+    if (seenIds.has(alloc.id)) continue;
+    const scopeKey = [
+      normKey(alloc.subject_id || alloc.subject_name),
+      normKey(alloc.branch_id || alloc.branch || ''),
+      normKey(alloc.academic_level || ''),
+      normKey(alloc.year || ''),
+      normKey(alloc.semester || ''),
+      normKey(alloc.class_name || ''),
+    ].join('|');
+    if (seenScopes.has(scopeKey)) continue;
+    seenIds.add(alloc.id);
+    seenScopes.add(scopeKey);
+    result.push(alloc);
+  }
+  return result;
 }
 
 export function formatSubjectTypeLabel(value: unknown): string {

@@ -10,7 +10,12 @@ import {
   openStorageFile,
 } from '../../lib/facultyHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
-import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import {
+  filterAllocationsBySection,
+  formatSubjectOptionLabel,
+  isSubjectAllowedInSection,
+  mutateWithOptionalFields,
+} from '../../lib/subjectHelpers';
 import { downloadTableExcel } from '../../lib/exportUtils';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import { sanitizeErrorMessage } from '../../lib/security';
@@ -74,13 +79,16 @@ const FacultyPracticalsPage: React.FC = () => {
       return;
     }
 
+    const practicalAllocations = filterAllocationsBySection(ctx.allocations, 'PRACTICAL');
     setFacultyId(ctx.facultyId);
     setFacultyLevel(ctx.academicLevel);
     setFacultyDepartment(ctx.department);
-    setAllocations(ctx.allocations);
-    if (ctx.allocations.length > 0) {
-      setSelectedAllocId((prev) => prev || ctx.allocations[0].id);
-    }
+    setAllocations(practicalAllocations);
+    setSelectedAllocId((prev) =>
+      prev && practicalAllocations.some((a) => a.id === prev)
+        ? prev
+        : practicalAllocations[0]?.id ?? ''
+    );
 
     const [pracRes, semRes] = await Promise.all([
       fetchAllPages<any>((from, to) =>
@@ -142,6 +150,10 @@ const FacultyPracticalsPage: React.FC = () => {
     const alloc = allocations.find((a) => a.id === selectedAllocId);
     if (!facultyId || !alloc) {
       setError('Please select an assigned subject / class.');
+      return;
+    }
+    if (!isSubjectAllowedInSection(alloc.subject_type, 'PRACTICAL')) {
+      setError('Selected subject is not assigned for Practicals.');
       return;
     }
 
@@ -324,17 +336,27 @@ const FacultyPracticalsPage: React.FC = () => {
       {/* Create Practical */}
       <form onSubmit={handleCreate} className="no-print card-fintech space-y-4">
         <h2 className="section-title">Schedule Practical</h2>
+        {!loading && allocations.length === 0 && (
+          <p role="status" className="alert-warn text-xs sm:text-sm">
+            No Practical or Both subjects are currently allocated to you.
+          </p>
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <label htmlFor="prac-alloc" className="form-label">Subject / Class *</label>
             <select
               id="prac-alloc"
               required
+              disabled={allocations.length === 0}
               value={selectedAllocId}
               onChange={(e) => setSelectedAllocId(e.target.value)}
-              className="w-full"
+              className="w-full disabled:opacity-65"
             >
-              <option value="">Select Assigned Subject / Class</option>
+              <option value="">
+                {allocations.length === 0
+                  ? 'No Practical or Both subjects allocated'
+                  : 'Select Assigned Subject / Class'}
+              </option>
               {allocations.map((a) => (
                 <option key={a.id} value={a.id}>
                   {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
@@ -400,7 +422,11 @@ const FacultyPracticalsPage: React.FC = () => {
           </div>
         </div>
         <div className="flex justify-end">
-          <button type="submit" disabled={saving} className="btn-fintech disabled:opacity-50">
+          <button
+            type="submit"
+            disabled={saving || allocations.length === 0}
+            className="btn-fintech disabled:opacity-50"
+          >
             {saving ? 'Scheduling...' : 'Create Practical'}
           </button>
         </div>
