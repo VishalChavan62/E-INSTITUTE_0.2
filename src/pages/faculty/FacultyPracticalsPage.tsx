@@ -1,6 +1,6 @@
 // src/pages/faculty/FacultyPracticalsPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlaskConical } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import {
@@ -19,7 +19,18 @@ import {
 import { downloadTableExcel } from '../../lib/exportUtils';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import { sanitizeErrorMessage } from '../../lib/security';
-import { AcademicLevel, fetchAllPages, fetchByIdsChunked } from '../../lib/adminHelpers';
+import { AcademicLevel, fetchAllPages, fetchByIdsChunked, isMissingColumnError, normKey } from '../../lib/adminHelpers';
+import {
+  filterPracticalsCombined,
+  formatAllocationTargetLabel,
+  formatPracticalDateBadge,
+  getLocalIsoDate,
+  getPracticalBranchKey,
+  getPracticalSubjectKey,
+  groupPracticalsByDate,
+  partitionBulkPracticalTargets,
+  PracticalRecord,
+} from '../../lib/practicalHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -41,29 +52,39 @@ const FacultyPracticalsPage: React.FC = () => {
   const [facultyLevel, setFacultyLevel] = useState<AcademicLevel | null>(null);
   const [facultyDepartment, setFacultyDepartment] = useState<string | null>(null);
   const [allocations, setAllocations] = useState<FacultyAllocation[]>([]);
-  const [selectedAllocId, setSelectedAllocId] = useState('');
+  const [selectedAllocIds, setSelectedAllocIds] = useState<string[]>([]);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semMigrationPending, setSemMigrationPending] = useState(false);
+  const [dateFilter, setDateFilter] = useState('');
+  const [branchFilter, setBranchFilter] = useState('');
+  const [classFilter, setClassFilter] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('');
   const [yearFilter, setYearFilter] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('');
 
-  const [practicals, setPracticals] = useState<any[]>([]);
+  const [practicals, setPracticals] = useState<PracticalRecord[]>([]);
   const [attendanceList, setAttendanceList] = useState<any[]>([]);
   const [submissions, setSubmissions] = useState<any[]>([]);
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     title: '',
     description: '',
-    practical_date: '',
+    practical_date: getLocalIsoDate(0),
     practical_time: '',
     max_marks: '25',
-  });
+  }));
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const createLockRef = useRef(false);
   const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [bulkSummary, setBulkSummary] = useState<{
+    created: string[];
+    skipped: string[];
+    failed: string[];
+  } | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -84,22 +105,37 @@ const FacultyPracticalsPage: React.FC = () => {
     setFacultyLevel(ctx.academicLevel);
     setFacultyDepartment(ctx.department);
     setAllocations(practicalAllocations);
-    setSelectedAllocId((prev) =>
-      prev && practicalAllocations.some((a) => a.id === prev)
-        ? prev
-        : practicalAllocations[0]?.id ?? ''
-    );
+    setSelectedAllocIds((prev) => {
+      const validPrev = prev.filter((id) => practicalAllocations.some((a) => a.id === id));
+      return validPrev.length > 0 ? validPrev : practicalAllocations[0] ? [practicalAllocations[0].id] : [];
+    });
 
-    const [pracRes, semRes] = await Promise.all([
-      fetchAllPages<any>((from, to) =>
+    const fetchPracticalsList = async () => {
+      let res = await fetchAllPages<PracticalRecord>((from, to) =>
         supabase
           .from('practicals')
-          .select('id,title,description,subject_name,year,branch,semester,class_name,practical_date,practical_time,max_marks')
+          .select('id,faculty_id,title,description,subject_id,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date,practical_time,max_marks')
           .eq('faculty_id', ctx.facultyId!)
           .order('practical_date', { ascending: false })
           .order('id')
           .range(from, to)
-      ),
+      );
+      if (res.error && isMissingColumnError(res.error)) {
+        res = await fetchAllPages<PracticalRecord>((from, to) =>
+          supabase
+            .from('practicals')
+            .select('id,faculty_id,title,description,subject_name,year,branch,semester,class_name,practical_date,practical_time,max_marks')
+            .eq('faculty_id', ctx.facultyId!)
+            .order('practical_date', { ascending: false })
+            .order('id')
+            .range(from, to)
+        );
+      }
+      return res;
+    };
+
+    const [pracRes, semRes] = await Promise.all([
+      fetchPracticalsList(),
       fetchSemestersSafe(),
     ]);
 
@@ -143,17 +179,36 @@ const FacultyPracticalsPage: React.FC = () => {
     if (role === 'FACULTY') loadData();
   }, [role, loadData]);
 
+  const toggleAllocSelection = (id: string) => {
+    setSelectedAllocIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
-    const alloc = allocations.find((a) => a.id === selectedAllocId);
-    if (!facultyId || !alloc) {
-      setError('Please select an assigned subject / class.');
+    setBulkSummary(null);
+
+    const selectedAllocs = allocations.filter((a) => selectedAllocIds.includes(a.id));
+    if (!facultyId || selectedAllocs.length === 0) {
+      setError('Please select at least one assigned class / subject.');
       return;
     }
-    if (!isSubjectAllowedInSection(alloc.subject_type, 'PRACTICAL')) {
-      setError('Selected subject is not assigned for Practicals.');
+
+    const cleanTitle = form.title.trim();
+    if (!cleanTitle) {
+      setError('Practical title is required.');
+      return;
+    }
+    if (!form.practical_date) {
+      setError('Please select a practical date.');
+      return;
+    }
+    if (!form.practical_time) {
+      setError('Please select a practical time.');
       return;
     }
 
@@ -163,47 +218,145 @@ const FacultyPracticalsPage: React.FC = () => {
       return;
     }
 
-    const comboCheck = validateYearSemesterCombination(alloc.year, alloc.semester, semesters, {
-      academicLevel: alloc.academic_level ?? facultyLevel,
-    });
-    if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
-      setError(comboCheck.error || 'Selected allocation does not have a valid Academic Year and Semester.');
+    // Validate each selected class-subject allocation individually
+    const invalidAllocErrors: string[] = [];
+    const validComboMap = new Map<string, { year: string; semester: string }>();
+    for (const alloc of selectedAllocs) {
+      if (!isSubjectAllowedInSection(alloc.subject_type, 'PRACTICAL')) {
+        invalidAllocErrors.push(`${formatAllocationTargetLabel(alloc)}: not a Practical/Both subject.`);
+        continue;
+      }
+      const comboCheck = validateYearSemesterCombination(alloc.year, alloc.semester, semesters, {
+        academicLevel: alloc.academic_level ?? facultyLevel,
+      });
+      if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
+        invalidAllocErrors.push(
+          `${formatAllocationTargetLabel(alloc)}: ${comboCheck.error || 'invalid Year/Semester.'}`
+        );
+        continue;
+      }
+      validComboMap.set(alloc.id, { year: comboCheck.year, semester: comboCheck.semester });
+    }
+    if (invalidAllocErrors.length > 0) {
+      setError(invalidAllocErrors.join(' '));
       return;
     }
 
+    createLockRef.current = true;
     setSaving(true);
-    const { error: insErr } = await mutateWithOptionalScope(
-      {
-        faculty_id: facultyId,
-        title: form.title.trim(),
-        description: form.description.trim() || null,
-        subject_name: alloc.subject_name,
-        year: comboCheck.year,
-        branch: alloc.branch,
-        semester: comboCheck.semester,
-        class_name: alloc.class_name,
-        practical_date: form.practical_date,
-        practical_time: form.practical_time,
-        max_marks: marks,
-      },
-      { branchId: alloc.branch_id, academicLevel: alloc.academic_level },
-      async (payload) =>
-        await mutateWithOptionalFields(
-          payload,
-          { subject_id: alloc.subject_id ?? null },
-          async (withSubPayload) => await supabase.from('practicals').insert(withSubPayload)
-        )
-    );
-    setSaving(false);
+    try {
+      // Fresh server-side query for this faculty & date before inserting (avoids stale-tab duplicates)
+      let freshRes = await fetchAllPages<PracticalRecord>((from, to) =>
+        supabase
+          .from('practicals')
+          .select('id,faculty_id,title,subject_id,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date,practical_time,max_marks')
+          .eq('faculty_id', facultyId)
+          .eq('practical_date', form.practical_date)
+          .order('id')
+          .range(from, to)
+      );
+      if (freshRes.error && isMissingColumnError(freshRes.error)) {
+        freshRes = await fetchAllPages<PracticalRecord>((from, to) =>
+          supabase
+            .from('practicals')
+            .select('id,faculty_id,title,subject_name,year,branch,semester,class_name,practical_date,practical_time,max_marks')
+            .eq('faculty_id', facultyId)
+            .eq('practical_date', form.practical_date)
+            .order('id')
+            .range(from, to)
+        );
+      }
 
-    if (insErr) {
-      setError(sanitizeErrorMessage(insErr, 'Failed to create practical.'));
-      return;
+      if (freshRes.error) {
+        setError(sanitizeErrorMessage(freshRes.error, 'Unable to verify existing practicals before saving.'));
+        return;
+      }
+
+      const { toCreate, skippedDuplicates } = partitionBulkPracticalTargets({
+        selectedAllocations: selectedAllocs,
+        existingPracticals: freshRes.data ?? practicals,
+        title: cleanTitle,
+        practicalDate: form.practical_date,
+      });
+
+      const created: string[] = [];
+      const skipped: string[] = skippedDuplicates.map(
+        ({ alloc, existingTitle }) =>
+          `${formatAllocationTargetLabel(alloc)} (duplicate "${existingTitle}" on ${form.practical_date})`
+      );
+      const failed: string[] = [];
+
+      for (const alloc of toCreate) {
+        const combo = validComboMap.get(alloc.id)!;
+        const { error: insErr } = await mutateWithOptionalScope(
+          {
+            faculty_id: facultyId,
+            title: cleanTitle,
+            description: form.description.trim() || null,
+            subject_name: alloc.subject_name,
+            year: combo.year,
+            branch: alloc.branch,
+            semester: combo.semester,
+            class_name: alloc.class_name,
+            practical_date: form.practical_date,
+            practical_time: form.practical_time,
+            max_marks: marks,
+          },
+          { branchId: alloc.branch_id, academicLevel: alloc.academic_level },
+          async (payload) =>
+            await mutateWithOptionalFields(
+              payload,
+              { subject_id: alloc.subject_id ?? null },
+              async (withSubPayload) => await supabase.from('practicals').insert(withSubPayload)
+            )
+        );
+
+        if (insErr) {
+          failed.push(
+            `${formatAllocationTargetLabel(alloc)}: ${sanitizeErrorMessage(insErr, 'Failed to create practical.')}`
+          );
+        } else {
+          created.push(formatAllocationTargetLabel(alloc));
+        }
+      }
+
+      setBulkSummary({ created, skipped, failed });
+
+      if (created.length > 0 && skipped.length === 0 && failed.length === 0) {
+        setSuccess(
+          created.length === 1
+            ? `Practical scheduled for ${created[0]} on ${form.practical_date}.`
+            : `Practical scheduled for ${created.length} assigned classes on ${form.practical_date}.`
+        );
+      } else if (created.length > 0) {
+        setSuccess(
+          `Created for ${created.length} class(es)${skipped.length > 0 ? `, skipped ${skipped.length} duplicate(s)` : ''}${failed.length > 0 ? `, ${failed.length} failed` : ''}.`
+        );
+      } else if (skipped.length > 0 && failed.length === 0) {
+        setError(
+          `No practical created: duplicate already exists for all selected class(es) on ${form.practical_date}.`
+        );
+      } else if (failed.length > 0) {
+        setError(`Failed to create practical: ${failed.join(' | ')}`);
+      }
+
+      if (created.length > 0 && failed.length === 0) {
+        setForm((prev) => ({
+          ...prev,
+          title: '',
+          description: '',
+          practical_time: '',
+          max_marks: '25',
+        }));
+      }
+
+      if (created.length > 0) {
+        await loadData();
+      }
+    } finally {
+      createLockRef.current = false;
+      setSaving(false);
     }
-
-    setSuccess('Practical scheduled successfully.');
-    setForm({ title: '', description: '', practical_date: '', practical_time: '', max_marks: '25' });
-    loadData();
   };
 
   const confirmDelete = async () => {
@@ -247,14 +400,78 @@ const FacultyPracticalsPage: React.FC = () => {
     setSuccess(`Saved ${marks}/${maxMarks} marks for ${sub.student?.name ?? 'student'}.`);
   };
 
+  const branchFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    [...practicals, ...allocations].forEach((item) => {
+      const key = getPracticalBranchKey(item);
+      if (!map.has(key)) {
+        const lvl = item.academic_level
+          ? `${item.academic_level === 'DIPLOMA' ? 'Diploma' : 'Degree'} · `
+          : '';
+        map.set(key, `${lvl}${item.branch}`);
+      }
+    });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [practicals, allocations]);
+
+  const classFilterOptions = useMemo(() => {
+    const list = [...practicals, ...allocations]
+      .filter((item) => !branchFilter || getPracticalBranchKey(item) === branchFilter)
+      .map((item) => String(item.class_name ?? '').trim())
+      .filter(Boolean);
+    return [...new Set(list)].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+    );
+  }, [practicals, allocations, branchFilter]);
+
+  const subjectFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    [...practicals, ...allocations]
+      .filter(
+        (item) =>
+          (!branchFilter || getPracticalBranchKey(item) === branchFilter) &&
+          (!classFilter || normKey(item.class_name) === normKey(classFilter))
+      )
+      .forEach((item) => {
+        const key = getPracticalSubjectKey(item);
+        if (!map.has(key)) {
+          map.set(key, item.subject_name);
+        }
+      });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [practicals, allocations, branchFilter, classFilter]);
+
   const filteredPracticals = useMemo(
     () =>
-      practicals.filter(
-        (p) =>
-          matchesYearFilter(p.year, yearFilter) &&
-          matchesSemesterFilter(p.semester, semesterFilter)
+      filterPracticalsCombined(
+        practicals,
+        {
+          date: dateFilter,
+          branchKey: branchFilter,
+          className: classFilter,
+          subjectKey: subjectFilter,
+          year: yearFilter,
+          semester: semesterFilter,
+        },
+        {
+          matchesYear: matchesYearFilter,
+          matchesSemester: matchesSemesterFilter,
+        }
       ),
-    [practicals, yearFilter, semesterFilter]
+    [practicals, dateFilter, branchFilter, classFilter, subjectFilter, yearFilter, semesterFilter]
+  );
+
+  const practicalGroupsByDate = useMemo(
+    () => groupPracticalsByDate(filteredPracticals),
+    [filteredPracticals]
+  );
+
+  const hasAnyFilter = Boolean(
+    dateFilter || branchFilter || classFilter || subjectFilter || yearFilter || semesterFilter
   );
 
   const filteredAttendance = useMemo(
@@ -332,38 +549,100 @@ const FacultyPracticalsPage: React.FC = () => {
       <SemesterMigrationNotice show={semMigrationPending} />
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}
+      {bulkSummary && (bulkSummary.created.length > 0 || bulkSummary.skipped.length > 0 || bulkSummary.failed.length > 0) && (
+        <div
+          role="status"
+          className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-xs space-y-2 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80"
+        >
+          {bulkSummary.created.length > 0 && (
+            <p className="text-emerald-700 dark:text-emerald-300">
+              <strong>Created ({bulkSummary.created.length}):</strong> {bulkSummary.created.join(' · ')}
+            </p>
+          )}
+          {bulkSummary.skipped.length > 0 && (
+            <p className="text-amber-700 dark:text-amber-300">
+              <strong>Skipped Duplicates ({bulkSummary.skipped.length}):</strong> {bulkSummary.skipped.join(' · ')}
+            </p>
+          )}
+          {bulkSummary.failed.length > 0 && (
+            <p className="text-rose-700 dark:text-rose-300">
+              <strong>Failed ({bulkSummary.failed.length}):</strong> {bulkSummary.failed.join(' · ')}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Create Practical */}
       <form onSubmit={handleCreate} className="no-print card-fintech space-y-4">
-        <h2 className="section-title">Schedule Practical</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="section-title">Schedule Practical (Single or Multiple Assigned Classes)</h2>
+          <span className="badge-cyan tabular-nums">
+            {selectedAllocIds.length} class{selectedAllocIds.length === 1 ? '' : 'es'} selected
+          </span>
+        </div>
         {!loading && allocations.length === 0 && (
           <p role="status" className="alert-warn text-xs sm:text-sm">
             No Practical or Both subjects are currently allocated to you.
           </p>
         )}
+
+        {/* Assigned Classes Multi-Select Checklist */}
+        {allocations.length > 0 && (
+          <fieldset className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <legend className="form-label !mb-0">1. Select Assigned Subject / Class(es) *</legend>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedAllocIds(allocations.map((a) => a.id))}
+                  className="btn-inline-action text-xs text-[#2563EB] dark:text-[#00E5FF]"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAllocIds([])}
+                  className="btn-inline-action text-xs"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {allocations.map((a) => {
+                const checked = selectedAllocIds.includes(a.id);
+                return (
+                  <label
+                    key={a.id}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${
+                      checked
+                        ? 'border-[#2563EB] bg-[#EFF6FF]/80 text-[#0B122C] dark:border-[#00E5FF]/60 dark:bg-[#172554]/80 dark:text-[#F4F7FF]'
+                        : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] hover:border-[#93C5FD] dark:border-[#3B82F6]/20 dark:bg-[#111B40]/60 dark:text-[#B8C7E8]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleAllocSelection(a.id)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#2563EB]"
+                    />
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="block font-semibold text-[#0B122C] dark:text-[#F4F7FF] break-words">
+                        {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)}
+                      </span>
+                      <span className="block text-[11px] text-[#475569] dark:text-[#B8C7E8]">
+                        {a.academic_level ? `${a.academic_level === 'DIPLOMA' ? 'Diploma' : 'Degree'} · ` : ''}
+                        {`${a.branch} · ${formatAcademicYearLabel(a.year, 'short')} ${formatSemesterLabel(a.semester, semesters, 'short')} · ${a.class_name}`}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div>
-            <label htmlFor="prac-alloc" className="form-label">Subject / Class *</label>
-            <select
-              id="prac-alloc"
-              required
-              disabled={allocations.length === 0}
-              value={selectedAllocId}
-              onChange={(e) => setSelectedAllocId(e.target.value)}
-              className="w-full disabled:opacity-65"
-            >
-              <option value="">
-                {allocations.length === 0
-                  ? 'No Practical or Both subjects allocated'
-                  : 'Select Assigned Subject / Class'}
-              </option>
-              {allocations.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
-                </option>
-              ))}
-            </select>
-          </div>
           <div>
             <label htmlFor="prac-title" className="form-label">Practical Title *</label>
             <input
@@ -424,10 +703,14 @@ const FacultyPracticalsPage: React.FC = () => {
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={saving || allocations.length === 0}
+            disabled={saving || allocations.length === 0 || selectedAllocIds.length === 0}
             className="btn-fintech disabled:opacity-50"
           >
-            {saving ? 'Scheduling...' : 'Create Practical'}
+            {saving
+              ? 'Scheduling...'
+              : selectedAllocIds.length > 1
+                ? `Create Practical (${selectedAllocIds.length} Classes)`
+                : 'Create Practical'}
           </button>
         </div>
       </form>
@@ -436,9 +719,128 @@ const FacultyPracticalsPage: React.FC = () => {
         <LoadingSkeleton rows={5} />
       ) : (
         <div className="space-y-6">
-          <div className="no-print card-fintech flex flex-wrap items-end justify-between gap-3">
-            <div className="flex flex-wrap items-end gap-3 flex-1">
-              <div className="w-full sm:w-56">
+          <div className="no-print card-fintech space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDateFilter(getLocalIsoDate(0))}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    dateFilter === getLocalIsoDate(0)
+                      ? 'bg-[#2563EB] text-white'
+                      : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                  }`}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDateFilter(getLocalIsoDate(1))}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    dateFilter === getLocalIsoDate(1)
+                      ? 'bg-[#2563EB] text-white'
+                      : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                  }`}
+                >
+                  Tomorrow
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDateFilter('')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    !dateFilter
+                      ? 'bg-[#2563EB] text-white'
+                      : 'border border-[#CBD5E1] bg-white text-[#475569] hover:text-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                  }`}
+                >
+                  All Dates
+                </button>
+              </div>
+              {hasAnyFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('');
+                    setBranchFilter('');
+                    setClassFilter('');
+                    setSubjectFilter('');
+                    setYearFilter('');
+                    setSemesterFilter('');
+                  }}
+                  className="btn-inline-action text-xs"
+                >
+                  Clear All Filters
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label htmlFor="prac-date-filter" className="form-label">Filter by Date</label>
+                <input
+                  id="prac-date-filter"
+                  type="date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label htmlFor="prac-branch-filter" className="form-label">Filter by Branch</label>
+                <select
+                  id="prac-branch-filter"
+                  value={branchFilter}
+                  onChange={(e) => {
+                    setBranchFilter(e.target.value);
+                    setClassFilter('');
+                    setSubjectFilter('');
+                  }}
+                  className="w-full"
+                >
+                  <option value="">All Assigned Branches</option>
+                  {branchFilterOptions.map((b) => (
+                    <option key={b.value} value={b.value}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="prac-class-filter" className="form-label">Filter by Class</label>
+                <select
+                  id="prac-class-filter"
+                  value={classFilter}
+                  onChange={(e) => {
+                    setClassFilter(e.target.value);
+                    setSubjectFilter('');
+                  }}
+                  className="w-full"
+                >
+                  <option value="">All Classes</option>
+                  {classFilterOptions.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="prac-subject-filter" className="form-label">Filter by Subject</label>
+                <select
+                  id="prac-subject-filter"
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="w-full"
+                >
+                  <option value="">All Subjects</option>
+                  {subjectFilterOptions.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label htmlFor="prac-year-filter" className="form-label">Filter by Academic Year</label>
                 <AcademicYearSelect
                   id="prac-year-filter"
@@ -455,7 +857,7 @@ const FacultyPracticalsPage: React.FC = () => {
                   existingValues={practicals.map((p) => p.year)}
                 />
               </div>
-              <div className="w-full sm:w-64">
+              <div>
                 <label htmlFor="prac-sem-filter" className="form-label">Filter Practicals &amp; Reports by Semester</label>
                 <SemesterSelect
                   id="prac-sem-filter"
@@ -469,71 +871,76 @@ const FacultyPracticalsPage: React.FC = () => {
                 />
               </div>
             </div>
-            {(yearFilter || semesterFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setYearFilter('');
-                  setSemesterFilter('');
-                }}
-                className="btn-inline-action text-xs"
-              >
-                Clear Filter
-              </button>
-            )}
           </div>
 
-          {/* Practicals List */}
-          <div>
-            <h2 className="section-title mb-3">Scheduled Practicals ({filteredPracticals.length})</h2>
-            {filteredPracticals.length === 0 ? (
+          {/* Date-Wise Practicals List */}
+          <div className="space-y-4">
+            <h2 className="section-title">Scheduled Practicals ({filteredPracticals.length})</h2>
+            {practicalGroupsByDate.length === 0 ? (
               <EmptyState
                 icon={FlaskConical}
                 title="No practicals scheduled"
                 message={
-                  semesterFilter
-                    ? 'No practicals found for the selected semester.'
+                  hasAnyFilter
+                    ? 'No practicals match your selected date, branch, class, subject, or semester filters.'
                     : 'Schedule a practical above for your allocated lab classes.'
                 }
                 compact
               />
             ) : (
-              <div className="table-shell" role="region" aria-label="Scheduled practicals" tabIndex={0}>
-                <table className="min-w-[660px]">
-                  <caption className="sr-only">Scheduled faculty practicals</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Title</th>
-                      <th scope="col">Subject / Class</th>
-                      <th scope="col">Date &amp; Time</th>
-                      <th scope="col">Marks</th>
-                      <th scope="col" className="no-print text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredPracticals.map((p) => (
-                      <tr key={p.id}>
-                        <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{p.title}</td>
-                        <td className="text-[#475569] dark:text-[#B8C7E8]">{`${p.subject_name} (${p.year} ${p.branch} ${formatSemesterLabel(p.semester, semesters, 'short')} ${p.class_name})`}</td>
-                        <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{`${p.practical_date} ${p.practical_time?.slice(0, 5) ?? ''}`}</td>
-                        <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF] tabular-nums">{p.max_marks}</td>
-                        <td className="no-print text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget(p);
-                            }}
-                            className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              practicalGroupsByDate.map((group) => (
+                <section
+                  key={group.date}
+                  aria-label={`Practicals on ${group.date}`}
+                  className="space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="inline-flex items-center gap-2 text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                      <Calendar className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
+                      <span className="tabular-nums">{formatPracticalDateBadge(group.date)}</span>
+                    </h3>
+                    <span className="badge-cyan tabular-nums">
+                      {group.items.length} practical{group.items.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="table-shell" role="region" aria-label={`Scheduled practicals for ${group.date}`} tabIndex={0}>
+                    <table className="min-w-[660px]">
+                      <caption className="sr-only">Scheduled faculty practicals for {group.date}</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Title</th>
+                          <th scope="col">Subject / Class</th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Marks</th>
+                          <th scope="col" className="no-print text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.items.map((p) => (
+                          <tr key={p.id}>
+                            <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{p.title}</td>
+                            <td className="text-[#475569] dark:text-[#B8C7E8]">{`${p.subject_name} (${p.academic_level ? `${p.academic_level === 'DIPLOMA' ? 'Diploma' : 'Degree'} · ` : ''}${p.year} ${p.branch} ${formatSemesterLabel(p.semester, semesters, 'short')} ${p.class_name})`}</td>
+                            <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{p.practical_time?.slice(0, 5) ?? '—'}</td>
+                            <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF] tabular-nums">{p.max_marks}</td>
+                            <td className="no-print text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget(p);
+                                }}
+                                className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                              >
+                                Delete
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              ))
             )}
           </div>
 

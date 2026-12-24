@@ -43,6 +43,7 @@ import {
 import { ThemeContext } from '../components/ThemeProvider';
 import { AuthContext, Role } from '../context/AuthContext';
 import BrandLogo from './common/BrandLogo';
+import NotificationBell from './common/NotificationBell';
 
 interface NavSubItem {
   label: string;
@@ -366,6 +367,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <NotificationBell />
           <button
             type="button"
             onClick={toggleTheme}

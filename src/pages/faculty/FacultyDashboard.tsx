@@ -20,7 +20,14 @@ import {
   fetchFacultyAdjustmentsSafe,
   getLocalIsoToday,
 } from '../../lib/adjustmentHelpers';
+import {
+  confirmPracticalConductedRpc,
+  fetchPracticalCompletionsSafe,
+  isPracticalComplianceEligible,
+  PracticalCompletionRow,
+} from '../../lib/complianceHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
+import FacultyAdjustmentsInbox from '../../components/faculty/FacultyAdjustmentsInbox';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
@@ -62,6 +69,10 @@ const FacultyDashboard: React.FC = () => {
   const [allocations, setAllocations] = useState<any[]>([]);
   const [scheduleDate, setScheduleDate] = useState<string>(() => getLocalIsoToday());
   const [dailyAdjustments, setDailyAdjustments] = useState<FacultyAdjustmentRow[]>([]);
+  const [dailyCompletions, setDailyCompletions] = useState<PracticalCompletionRow[]>([]);
+  const [dailyAdjReloadKey, setDailyAdjReloadKey] = useState(0);
+  const [confirmingSlotKey, setConfirmingSlotKey] = useState<string | null>(null);
+  const [compActionMsg, setCompActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [adjMigrationPending, setAdjMigrationPending] = useState(false);
   const [loadingDailyAdj, setLoadingDailyAdj] = useState(false);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
@@ -95,12 +106,20 @@ const FacultyDashboard: React.FC = () => {
       }
       if (ctx.facultyId) {
         setFacultyId(ctx.facultyId);
-        const ttRes = await supabase
+        let ttRes = await supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name)')
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name),subject:subject_id(id,subject_type)')
           .eq('faculty_id', ctx.facultyId)
           .order('day_of_week')
           .order('start_time');
+        if (ttRes.error && String(ttRes.error?.code ?? '') === 'PGRST200') {
+          ttRes = (await supabase
+            .from('timetables')
+            .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name)')
+            .eq('faculty_id', ctx.facultyId)
+            .order('day_of_week')
+            .order('start_time')) as any;
+        }
         if (ttRes.error) setError(sanitizeErrorMessage(ttRes.error, 'Failed to load schedule data.'));
         setTimetable(ttRes.data ?? []);
         setAllocations(ctx.allocations);
@@ -115,18 +134,21 @@ const FacultyDashboard: React.FC = () => {
     let cancelled = false;
     const loadDailyAdj = async () => {
       setLoadingDailyAdj(true);
-      const res = await fetchFacultyAdjustmentsSafe({
-        facultyId,
-        adjustmentDate: scheduleDate,
-        includeCancelled: false,
-      });
+      const [res, compRes] = await Promise.all([
+        fetchFacultyAdjustmentsSafe({
+          facultyId,
+          adjustmentDate: scheduleDate,
+          statuses: ['ACCEPTED'],
+        }),
+        fetchPracticalCompletionsSafe({
+          scheduledDate: scheduleDate,
+          facultyId,
+        }),
+      ]);
       if (!cancelled) {
-        setAdjMigrationPending(res.migrationPending);
-        if (res.error) {
-          setDailyAdjustments([]);
-        } else {
-          setDailyAdjustments(res.data);
-        }
+        setAdjMigrationPending(res.migrationPending || compRes.migrationPending);
+        setDailyAdjustments(res.error ? [] : res.data);
+        setDailyCompletions(compRes.error ? [] : compRes.data);
         setLoadingDailyAdj(false);
       }
     };
@@ -134,7 +156,29 @@ const FacultyDashboard: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [role, facultyId, scheduleDate]);
+  }, [role, facultyId, scheduleDate, dailyAdjReloadKey]);
+
+  const completedTimetableIds = React.useMemo(
+    () => new Set(dailyCompletions.map((c) => c.timetable_id)),
+    [dailyCompletions]
+  );
+
+  const handleConfirmConducted = async (slotKey: string, timetableId: string) => {
+    if (confirmingSlotKey) return;
+    setConfirmingSlotKey(slotKey);
+    setCompActionMsg(null);
+    const res = await confirmPracticalConductedRpc({
+      timetableId,
+      scheduledDate: scheduleDate,
+    });
+    setConfirmingSlotKey(null);
+    if (res.error) {
+      setCompActionMsg({ type: 'err', text: res.error });
+      return;
+    }
+    setCompActionMsg({ type: 'ok', text: `Practical completion confirmed for ${scheduleDate}.` });
+    setDailyAdjReloadKey((k) => k + 1);
+  };
 
   const dailySchedule = React.useMemo(
     () =>
@@ -295,8 +339,8 @@ const FacultyDashboard: React.FC = () => {
             <h2 className="section-title">Daily Schedule &amp; Date-Wise Adjustments</h2>
             <p className="mt-0.5 text-xs text-[#475569] dark:text-[#B8C7E8]">
               {dailySchedule.weekday
-                ? `${scheduleDate} · ${dailySchedule.weekday} — reflects active substitute adjustments without altering your weekly timetable.`
-                : 'Select a date to view effective lectures and substitute adjustments.'}
+                ? `${scheduleDate} · ${dailySchedule.weekday} — reflects accepted substitute adjustments without altering your weekly timetable.`
+                : 'Select a date to view effective lectures and accepted substitute adjustments.'}
             </p>
           </div>
           <div className="no-print w-full sm:w-auto">
@@ -313,7 +357,13 @@ const FacultyDashboard: React.FC = () => {
 
         {adjMigrationPending && (
           <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
-            Date-wise adjustment records are pending database Migration 042. Showing regular weekly slots only.
+            Adjustment approval and practical completion confirmation require Migration 042/043. Showing regular weekly slots only.
+          </p>
+        )}
+
+        {compActionMsg && (
+          <p role={compActionMsg.type === 'err' ? 'alert' : 'status'} className={compActionMsg.type === 'err' ? 'alert-error text-xs' : 'alert-success text-xs'}>
+            {compActionMsg.text}
           </p>
         )}
 
@@ -360,14 +410,30 @@ const FacultyDashboard: React.FC = () => {
                         </div>
                       )}
                     </div>
-                    {slot.kind === 'SUBSTITUTE' && slot.adjustmentId && (
-                      <Link
-                        to={`/faculty/attendance?adjustmentId=${encodeURIComponent(slot.adjustmentId)}`}
-                        className="no-print btn-fintech text-xs shrink-0"
-                      >
-                        Mark Attendance
-                      </Link>
-                    )}
+                    <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+                      {isPracticalComplianceEligible(slot.subjectType) && (
+                        completedTimetableIds.has(slot.timetableId) ? (
+                          <span className="badge-green">Conducted Confirmed</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={confirmingSlotKey === slot.key || adjMigrationPending}
+                            onClick={() => handleConfirmConducted(slot.key, slot.timetableId)}
+                            className="inline-flex min-h-[38px] items-center rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/40 dark:bg-emerald-950/35 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                          >
+                            {confirmingSlotKey === slot.key ? 'Confirming...' : 'Confirm Conducted'}
+                          </button>
+                        )
+                      )}
+                      {slot.kind === 'SUBSTITUTE' && slot.adjustmentId && (
+                        <Link
+                          to={`/faculty/attendance?adjustmentId=${encodeURIComponent(slot.adjustmentId)}`}
+                          className="btn-fintech text-xs shrink-0"
+                        >
+                          Mark Attendance
+                        </Link>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -403,6 +469,14 @@ const FacultyDashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {facultyId && (
+        <FacultyAdjustmentsInbox
+          facultyId={facultyId}
+          semesters={semesters}
+          onChanged={() => setDailyAdjReloadKey((k) => k + 1)}
+        />
+      )}
 
       <div className="card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

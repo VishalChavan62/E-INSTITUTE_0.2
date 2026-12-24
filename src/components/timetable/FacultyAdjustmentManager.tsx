@@ -27,11 +27,13 @@ import {
   computeReplacementAvailability,
   createFacultyAdjustmentRpc,
   FacultyAdjustmentRow,
+  FacultyAdjustmentStatus,
   fetchFacultyAdjustmentsSafe,
   getLocalIsoToday,
   getSingleRel,
   getWeekdayFromIsoDate,
   isSundayIsoDate,
+  OPEN_ADJUSTMENT_STATUSES,
   TimetableLectureRow,
 } from '../../lib/adjustmentHelpers';
 import {
@@ -63,7 +65,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
   const [courseFilter, setCourseFilter] = useState<'ALL' | AcademicLevel>('ALL');
   const [branchFilterId, setBranchFilterId] = useState('');
   const [classFilter, setClassFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'CANCELLED' | 'ALL'>('ACTIVE');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | FacultyAdjustmentStatus>('ALL');
 
   const [selectedLectureId, setSelectedLectureId] = useState('');
   const [replacementFacultyId, setReplacementFacultyId] = useState('');
@@ -230,22 +232,22 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
     [dateLectures, selectedLectureId]
   );
 
-  const activeAdjustmentsForDate = useMemo(
+  const openAdjustmentsForDate = useMemo(
     () =>
       adjustments.filter(
-        (a) => a.adjustment_date === selectedDate && a.status === 'ACTIVE'
+        (a) => a.adjustment_date === selectedDate && OPEN_ADJUSTMENT_STATUSES.includes(a.status)
       ),
     [adjustments, selectedDate]
   );
 
-  const activeAdjByTimetableId = useMemo(() => {
+  const openAdjByTimetableId = useMemo(() => {
     const map = new Map<string, FacultyAdjustmentRow>();
-    activeAdjustmentsForDate.forEach((a) => map.set(a.timetable_id, a));
+    openAdjustmentsForDate.forEach((a) => map.set(a.timetable_id, a));
     return map;
-  }, [activeAdjustmentsForDate]);
+  }, [openAdjustmentsForDate]);
 
-  const selectedLectureActiveAdj = selectedLecture
-    ? activeAdjByTimetableId.get(selectedLecture.id) ?? null
+  const selectedLectureOpenAdj = selectedLecture
+    ? openAdjByTimetableId.get(selectedLecture.id) ?? null
     : null;
 
   const replacementOptions = useMemo(() => {
@@ -254,7 +256,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
       lecture: selectedLecture,
       adjustmentDate: selectedDate,
       allLectures,
-      activeAdjustmentsForDate,
+      activeAdjustmentsForDate: openAdjustmentsForDate,
       allFaculty,
       facultyBranchesMap,
       branches,
@@ -264,7 +266,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
     selectedDate,
     isSunday,
     allLectures,
-    activeAdjustmentsForDate,
+    openAdjustmentsForDate,
     allFaculty,
     facultyBranchesMap,
     branches,
@@ -327,9 +329,9 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
       return;
     }
 
-    if (selectedLectureActiveAdj) {
+    if (selectedLectureOpenAdj) {
       setError(
-        `An active adjustment already exists for this lecture on ${selectedDate}. Cancel it first before reassigning.`
+        `An open (${selectedLectureOpenAdj.status}) adjustment already exists for this lecture on ${selectedDate}. Cancel it first before creating a new request.`
       );
       return;
     }
@@ -365,11 +367,14 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
       }
 
       setSuccess(
-        `Adjustment saved for ${selectedLecture.subject_name} on ${selectedDate} (${selectedWeekday}). Original timetable remains unchanged.`
+        `Adjustment request sent (PENDING) for ${selectedLecture.subject_name} on ${selectedDate} (${selectedWeekday}). Transfer occurs only after substitute faculty accepts.`
       );
       setReplacementFacultyId('');
       setReason('');
       await loadData();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('e-institute:notifications-updated'));
+      }
     } finally {
       submitLockRef.current = false;
       setSaving(false);
@@ -391,6 +396,9 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
     setCancelTarget(null);
     setSuccess('Adjustment cancelled. Original faculty schedule restored for that date.');
     await loadData();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('e-institute:notifications-updated'));
+    }
   };
 
   const legacyCount = useMemo(
@@ -403,7 +411,8 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
     return <p className="alert-error">Access denied.</p>;
   }
 
-  const activeCount = adjustments.filter((a) => a.status === 'ACTIVE').length;
+  const openCount = adjustments.filter((a) => OPEN_ADJUSTMENT_STATUSES.includes(a.status)).length;
+  const legacyActiveStatusCount = adjustments.filter((a) => a.status === 'ACTIVE').length;
 
   return (
     <div className="space-y-6">
@@ -412,16 +421,22 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
         subtitle={
           mode === 'HOD' && hodScope && !hodScope.invalid
             ? formatHodScopeLabel(hodScope)
-            : 'Assign a same-branch substitute faculty for a specific date without modifying the permanent timetable.'
+            : 'Send same-branch substitute requests. Responsibility transfers only after substitute acceptance.'
         }
-        badge={<span className="badge-amethyst tabular-nums">{activeCount} active</span>}
+        badge={<span className="badge-amethyst tabular-nums">{openCount} open</span>}
         backTo={mode === 'HOD' ? '/hod' : '/timetable-coordinator'}
         backLabel="Back to Dashboard"
       />
 
       {migrationPending && (
         <div role="status" className="alert-warn text-xs sm:text-sm">
-          <strong>Database Setup Pending:</strong> Migration 042 (`public.faculty_adjustments`) is not applied yet. Adjustments cannot be saved until applied in Supabase.
+          <strong>Database Setup Pending:</strong> Migration 042/043 (`public.faculty_adjustments`) is not applied yet. Adjustments cannot be saved until applied in Supabase.
+        </div>
+      )}
+
+      {legacyActiveStatusCount > 0 && (
+        <div role="status" className="alert-warn text-xs sm:text-sm">
+          <strong>Legacy ACTIVE Adjustments Detected:</strong> {legacyActiveStatusCount} record(s) carry status `ACTIVE` from Migration 042. They are preserved untouched and NOT auto-converted to `ACCEPTED` for attendance or compliance transfer.
         </div>
       )}
 
@@ -437,7 +452,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
       {/* Date & Scope Selection + Create Adjustment Form */}
       <form onSubmit={handleSaveAdjustment} className="no-print card-fintech space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="section-title">Assign Substitute Faculty</h2>
+          <h2 className="section-title">Request Substitute Faculty</h2>
           {selectedWeekday && (
             <span className={isSunday ? 'badge-rose' : 'badge-cyan'}>
               <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
@@ -555,9 +570,9 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                 {dateLectures.map((l) => {
                   const facName = getSingleRel(l.faculty)?.name ?? 'Unassigned';
                   const roomName = getSingleRel(l.classroom)?.name ?? 'No Room';
-                  const activeAdj = activeAdjByTimetableId.get(l.id);
-                  const replName = activeAdj
-                    ? getSingleRel(activeAdj.replacement_faculty)?.name ?? 'Substitute'
+                  const openAdj = openAdjByTimetableId.get(l.id);
+                  const replName = openAdj
+                    ? getSingleRel(openAdj.replacement_faculty)?.name ?? 'Substitute'
                     : null;
                   const resolved = resolveRecordBranch(
                     { branch_id: l.branch_id, academic_level: l.academic_level, branchName: l.branch },
@@ -566,7 +581,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                   const lvl = l.academic_level ?? resolved?.academic_level ?? null;
                   return (
                     <option key={l.id} value={l.id}>
-                      {`${l.start_time.slice(0, 5)}–${l.end_time.slice(0, 5)} | ${l.subject_name} (${lvl ? `${lvl} · ` : ''}${l.branch} Sem-${l.semester} ${l.class_name}) | Room: ${roomName} | Original: ${facName}${replName ? ` [ADJUSTED → ${replName}]` : ''}`}
+                      {`${l.start_time.slice(0, 5)}–${l.end_time.slice(0, 5)} | ${l.subject_name} (${lvl ? `${lvl} · ` : ''}${l.branch} Sem-${l.semester} ${l.class_name}) | Room: ${roomName} | Original: ${facName}${replName && openAdj ? ` [${openAdj.status} → ${replName}]` : ''}`}
                     </option>
                   );
                 })}
@@ -587,9 +602,9 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                   <strong className="text-[#0B122C] dark:text-[#F4F7FF]">Room:</strong>{' '}
                   {getSingleRel(selectedLecture.classroom)?.name ?? '—'}
                 </span>
-                {selectedLectureActiveAdj && (
-                  <span className="badge-amber">
-                    Already Adjusted → {getSingleRel(selectedLectureActiveAdj.replacement_faculty)?.name ?? 'Substitute'}
+                {selectedLectureOpenAdj && (
+                  <span className={selectedLectureOpenAdj.status === 'ACCEPTED' ? 'badge-green' : 'badge-amber'}>
+                    {selectedLectureOpenAdj.status} → {getSingleRel(selectedLectureOpenAdj.replacement_faculty)?.name ?? 'Substitute'}
                   </span>
                 )}
               </div>
@@ -604,7 +619,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                 required
                 disabled={
                   !selectedLecture ||
-                  Boolean(selectedLectureActiveAdj) ||
+                  Boolean(selectedLectureOpenAdj) ||
                   replacementOptions.length === 0
                 }
                 value={replacementFacultyId}
@@ -614,8 +629,8 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                 <option value="">
                   {!selectedLecture
                     ? 'Select a lecture first'
-                    : selectedLectureActiveAdj
-                      ? 'Cancel existing adjustment first'
+                    : selectedLectureOpenAdj
+                      ? `Cancel existing ${selectedLectureOpenAdj.status} adjustment first`
                       : replacementOptions.length === 0
                         ? 'No eligible same-branch faculty found'
                         : availableReplacementCount === 0
@@ -635,12 +650,12 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                   </option>
                 ))}
               </select>
-              {selectedLecture && !selectedLectureActiveAdj && replacementOptions.length === 0 && (
+              {selectedLecture && !selectedLectureOpenAdj && replacementOptions.length === 0 && (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                   No eligible replacement faculty exists in this lecture&apos;s branch. Cross-branch substitution is blocked.
                 </p>
               )}
-              {selectedLecture && !selectedLectureActiveAdj && replacementOptions.length > 0 && availableReplacementCount === 0 && (
+              {selectedLecture && !selectedLectureOpenAdj && replacementOptions.length > 0 && availableReplacementCount === 0 && (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                   Every same-branch faculty member has a conflicting lecture or adjustment during this time slot.
                 </p>
@@ -662,7 +677,10 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
           </div>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-[#64748B] dark:text-[#8294BC]">
+            Creates a PENDING request. Substitute faculty must accept before lecture transfer.
+          </span>
           <button
             type="submit"
             disabled={
@@ -670,12 +688,12 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
               migrationPending ||
               isSunday ||
               !selectedLecture ||
-              Boolean(selectedLectureActiveAdj) ||
+              Boolean(selectedLectureOpenAdj) ||
               availableReplacementCount === 0
             }
             className="btn-fintech disabled:opacity-50"
           >
-            {saving ? 'Saving Adjustment...' : 'Save Adjustment'}
+            {saving ? 'Sending Request...' : 'Send Adjustment Request'}
           </button>
         </div>
       </form>
@@ -691,12 +709,15 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
             <select
               id="adj-status-filter"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'ACTIVE' | 'CANCELLED' | 'ALL')}
+              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | FacultyAdjustmentStatus)}
               className="text-xs"
             >
-              <option value="ACTIVE">Active Only</option>
-              <option value="CANCELLED">Cancelled Only</option>
               <option value="ALL">All Statuses</option>
+              <option value="PENDING">Pending</option>
+              <option value="ACCEPTED">Accepted</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="ACTIVE">Legacy Active</option>
+              <option value="CANCELLED">Cancelled</option>
             </select>
           </div>
         </div>
@@ -720,8 +741,8 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                   <th scope="col">Lecture</th>
                   <th scope="col">Original Faculty</th>
                   <th scope="col">Substitute Faculty</th>
-                  <th scope="col">Reason</th>
-                  <th scope="col">Status</th>
+                  <th scope="col">Created By / Reason</th>
+                  <th scope="col">Status / Decision</th>
                   <th scope="col" className="no-print text-right">Actions</th>
                 </tr>
               </thead>
@@ -731,6 +752,17 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                   const origName = getSingleRel(a.original_faculty)?.name ?? '—';
                   const replName = getSingleRel(a.replacement_faculty)?.name ?? '—';
                   const roomName = tt ? getSingleRel(tt.classroom)?.name : null;
+                  const canCancel = OPEN_ADJUSTMENT_STATUSES.includes(a.status);
+                  const badgeCls =
+                    a.status === 'ACCEPTED'
+                      ? 'badge-green'
+                      : a.status === 'PENDING'
+                        ? 'badge-amber'
+                        : a.status === 'REJECTED'
+                          ? 'badge-rose'
+                          : a.status === 'ACTIVE'
+                            ? 'badge-cyan'
+                            : 'badge-neutral';
                   return (
                     <tr key={a.id}>
                       <td className="tabular-nums font-semibold whitespace-nowrap">
@@ -752,16 +784,31 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                       </td>
                       <td className="text-[#475569] dark:text-[#B8C7E8]">{origName}</td>
                       <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{replName}</td>
-                      <td className="text-[#475569] dark:text-[#B8C7E8] max-w-[200px] break-words">
-                        {a.reason ?? '—'}
+                      <td className="text-[#475569] dark:text-[#B8C7E8] max-w-[210px] break-words text-xs">
+                        {a.created_by_role && (
+                          <div className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">
+                            {a.created_by_role === 'TIME_TABLE_COORDINATOR' ? 'TTC' : a.created_by_role}
+                          </div>
+                        )}
+                        <div>{a.reason ?? '—'}</div>
                       </td>
-                      <td>
-                        <span className={a.status === 'ACTIVE' ? 'badge-green' : 'badge-neutral'}>
-                          {a.status}
+                      <td className="text-xs">
+                        <span className={badgeCls}>
+                          {a.status === 'ACTIVE' ? 'ACTIVE (LEGACY)' : a.status}
                         </span>
+                        {a.responded_at && (
+                          <div className="mt-0.5 text-[11px] tabular-nums text-[#64748B] dark:text-[#8294BC]">
+                            {a.responded_at.slice(0, 16).replace('T', ' ')}
+                          </div>
+                        )}
+                        {a.rejection_reason && (
+                          <div className="mt-0.5 max-w-[180px] break-words text-[11px] text-rose-600 dark:text-rose-400">
+                            {a.rejection_reason}
+                          </div>
+                        )}
                       </td>
                       <td className="no-print whitespace-nowrap text-right">
-                        {a.status === 'ACTIVE' ? (
+                        {canCancel ? (
                           <button
                             type="button"
                             disabled={migrationPending}
@@ -771,10 +818,10 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                             }}
                             className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
                           >
-                            Cancel Adjustment
+                            Cancel
                           </button>
                         ) : (
-                          <span className="text-xs text-[#64748B] dark:text-[#8294BC]">Restored</span>
+                          <span className="text-xs text-[#64748B] dark:text-[#8294BC]">Closed</span>
                         )}
                       </td>
                     </tr>

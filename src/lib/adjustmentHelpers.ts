@@ -6,6 +6,7 @@ import {
   BranchRow,
   facultyMatchesBranch,
   fetchAllPages,
+  isMissingColumnError,
   isSameCourseBranch,
 } from './adminHelpers';
 import { sanitizeErrorMessage } from './security';
@@ -27,11 +28,18 @@ export interface TimetableLectureRow {
   classroom_id?: string | null;
   faculty?: { id?: string; name?: string } | { id?: string; name?: string }[] | null;
   classroom?: { id?: string; name?: string } | { id?: string; name?: string }[] | null;
+  subject?: { id?: string; subject_type?: string | null } | { id?: string; subject_type?: string | null }[] | null;
   adjusted_at?: string | null;
   original_faculty_id?: string | null;
 }
 
-export type FacultyAdjustmentStatus = 'ACTIVE' | 'CANCELLED';
+export type FacultyAdjustmentStatus = 'PENDING' | 'ACTIVE' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
+
+export const OPEN_ADJUSTMENT_STATUSES: readonly FacultyAdjustmentStatus[] = [
+  'PENDING',
+  'ACTIVE',
+  'ACCEPTED',
+];
 
 export interface FacultyAdjustmentRow {
   id: string;
@@ -44,7 +52,11 @@ export interface FacultyAdjustmentRow {
   branch_id: string | null;
   academic_level: AcademicLevel | null;
   created_by?: string | null;
+  created_by_role?: string | null;
   created_at?: string;
+  responded_by?: string | null;
+  responded_at?: string | null;
+  rejection_reason?: string | null;
   cancelled_by?: string | null;
   cancelled_at?: string | null;
   timetable?: TimetableLectureRow | TimetableLectureRow[] | null;
@@ -73,6 +85,7 @@ export interface EffectiveDailyScheduleSlot {
   semester: string;
   class_name: string;
   classroomName: string | null;
+  subjectType: string | null;
   kind: 'REGULAR' | 'SUBSTITUTE' | 'ADJUSTED_OUT';
   otherFacultyName: string | null;
   reason: string | null;
@@ -197,13 +210,14 @@ export function computeReplacementAvailability(params: {
   if (!lectureBranch) return [];
 
   const lectureById = new Map(allLectures.map((l) => [l.id, l]));
-  const activeOnly = activeAdjustmentsForDate.filter(
-    (a) => a.adjustment_date === adjustmentDate && a.status === 'ACTIVE'
+  // Only ACCEPTED adjustments free an outgoing slot or block an incoming substitute slot
+  const acceptedOnly = activeAdjustmentsForDate.filter(
+    (a) => a.adjustment_date === adjustmentDate && a.status === 'ACCEPTED'
   );
 
-  // Slots where a faculty member is already substituted out on adjustmentDate (so they are free!)
+  // Slots where a faculty member is confirmed substituted out on adjustmentDate (so they are free!)
   const outgoingReplacedSet = new Set(
-    activeOnly.map((a) => `${a.original_faculty_id}|${a.timetable_id}`)
+    acceptedOnly.map((a) => `${a.original_faculty_id}|${a.timetable_id}`)
   );
 
   const eligible = allFaculty.filter((f) => {
@@ -231,8 +245,8 @@ export function computeReplacementAvailability(params: {
         };
       }
 
-      // Conflict 2: already substituting another overlapping lecture on adjustmentDate
-      const subClash = activeOnly.find((adj) => {
+      // Conflict 2: already accepted substitution for another overlapping lecture on adjustmentDate
+      const subClash = acceptedOnly.find((adj) => {
         if (adj.replacement_faculty_id !== f.id) return false;
         const joinedTt = getSingleRel(adj.timetable) ?? lectureById.get(adj.timetable_id);
         if (!joinedTt) return false;
@@ -260,8 +274,8 @@ export function computeReplacementAvailability(params: {
 }
 
 /**
- * Merges permanent weekly timetable rows with ACTIVE date-wise adjustments for a specific date.
- * Cancelled adjustments are ignored so the original faculty's schedule is restored automatically.
+ * Merges permanent weekly timetable rows with ACCEPTED date-wise adjustments for a specific date.
+ * PENDING, legacy ACTIVE, REJECTED, and CANCELLED rows do NOT transfer lecture responsibility.
  */
 export function buildDailyEffectiveSchedule(params: {
   selectedDate: string;
@@ -279,13 +293,13 @@ export function buildDailyEffectiveSchedule(params: {
     return { weekday, effectiveSlots: [], adjustedOutSlots: [] };
   }
 
-  const activeForDate = adjustments.filter(
-    (a) => a.adjustment_date === selectedDate && a.status === 'ACTIVE'
+  const acceptedForDate = adjustments.filter(
+    (a) => a.adjustment_date === selectedDate && a.status === 'ACCEPTED'
   );
   const outgoingByTimetableId = new Map<string, FacultyAdjustmentRow>();
   const incomingForFaculty: FacultyAdjustmentRow[] = [];
 
-  for (const adj of activeForDate) {
+  for (const adj of acceptedForDate) {
     if (adj.original_faculty_id === facultyId) {
       outgoingByTimetableId.set(adj.timetable_id, adj);
     }
@@ -300,6 +314,7 @@ export function buildDailyEffectiveSchedule(params: {
   for (const tt of weeklyTimetable) {
     if (String(tt.day_of_week).trim() !== weekday) continue;
     const room = getSingleRel(tt.classroom)?.name ?? null;
+    const subjectType = getSingleRel(tt.subject)?.subject_type ?? null;
     const outgoing = outgoingByTimetableId.get(tt.id);
 
     if (outgoing) {
@@ -318,6 +333,7 @@ export function buildDailyEffectiveSchedule(params: {
         semester: tt.semester,
         class_name: tt.class_name,
         classroomName: room,
+        subjectType,
         kind: 'ADJUSTED_OUT',
         otherFacultyName: getSingleRel(outgoing.replacement_faculty)?.name ?? null,
         reason: outgoing.reason,
@@ -338,6 +354,7 @@ export function buildDailyEffectiveSchedule(params: {
         semester: tt.semester,
         class_name: tt.class_name,
         classroomName: room,
+        subjectType,
         kind: 'REGULAR',
         otherFacultyName: null,
         reason: null,
@@ -365,6 +382,7 @@ export function buildDailyEffectiveSchedule(params: {
       semester: tt.semester,
       class_name: tt.class_name,
       classroomName: getSingleRel(tt.classroom)?.name ?? null,
+      subjectType: getSingleRel(tt.subject)?.subject_type ?? null,
       kind: 'SUBSTITUTE',
       otherFacultyName: getSingleRel(adj.original_faculty)?.name ?? null,
       reason: adj.reason,
@@ -387,28 +405,43 @@ export async function fetchFacultyAdjustmentsSafe(options?: {
   facultyId?: string | null;
   adjustmentId?: string | null;
   includeCancelled?: boolean;
+  statuses?: FacultyAdjustmentStatus[];
 }): Promise<{ data: FacultyAdjustmentRow[]; migrationPending: boolean; error: string | null }> {
-  const selectCols =
+  const extendedSelectCols =
+    'id,timetable_id,adjustment_date,original_faculty_id,replacement_faculty_id,reason,status,branch_id,academic_level,created_by,created_by_role,created_at,responded_by,responded_at,rejection_reason,cancelled_by,cancelled_at,timetable:timetable_id(id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,classroom:classroom_id(id,name),subject:subject_id(id,subject_type)),original_faculty:original_faculty_id(id,name),replacement_faculty:replacement_faculty_id(id,name)';
+  const legacySelectCols =
     'id,timetable_id,adjustment_date,original_faculty_id,replacement_faculty_id,reason,status,branch_id,academic_level,created_by,created_at,cancelled_by,cancelled_at,timetable:timetable_id(id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,classroom:classroom_id(id,name)),original_faculty:original_faculty_id(id,name),replacement_faculty:replacement_faculty_id(id,name)';
 
-  const { data, error } = await fetchAllPages<FacultyAdjustmentRow>((from, to) => {
-    let q = supabase
-      .from('faculty_adjustments')
-      .select(selectCols)
-      .order('adjustment_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .order('id')
-      .range(from, to);
+  const runQuery = (selectCols: string) =>
+    fetchAllPages<FacultyAdjustmentRow>((from, to) => {
+      let q = supabase
+        .from('faculty_adjustments')
+        .select(selectCols)
+        .order('adjustment_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, to);
 
-    if (options?.adjustmentId) q = q.eq('id', options.adjustmentId);
-    if (options?.adjustmentDate) q = q.eq('adjustment_date', options.adjustmentDate);
-    if (options?.branchId) q = q.eq('branch_id', options.branchId);
-    if (!options?.includeCancelled) q = q.eq('status', 'ACTIVE');
-    if (options?.facultyId) {
-      q = q.or(`original_faculty_id.eq.${options.facultyId},replacement_faculty_id.eq.${options.facultyId}`);
-    }
-    return q;
-  });
+      if (options?.adjustmentId) q = q.eq('id', options.adjustmentId);
+      if (options?.adjustmentDate) q = q.eq('adjustment_date', options.adjustmentDate);
+      if (options?.branchId) q = q.eq('branch_id', options.branchId);
+      if (options?.statuses && options.statuses.length > 0) {
+        q = q.in('status', options.statuses);
+      } else if (!options?.includeCancelled) {
+        q = q.eq('status', 'ACCEPTED');
+      }
+      if (options?.facultyId) {
+        q = q.or(`original_faculty_id.eq.${options.facultyId},replacement_faculty_id.eq.${options.facultyId}`);
+      }
+      return q;
+    });
+
+  let { data, error } = await runQuery(extendedSelectCols);
+  if (error && (isMissingColumnError(error) || String(error?.code ?? '') === 'PGRST200')) {
+    const fallback = await runQuery(legacySelectCols);
+    data = fallback.data;
+    error = fallback.error;
+  }
 
   if (error) {
     if (isAdjustmentTableMissingError(error)) {
@@ -422,6 +455,27 @@ export async function fetchFacultyAdjustmentsSafe(options?: {
   }
 
   return { data: data ?? [], migrationPending: false, error: null };
+}
+
+export async function respondFacultyAdjustmentRpc(
+  adjustmentId: string,
+  decision: 'ACCEPTED' | 'REJECTED',
+  rejectionReason?: string | null
+): Promise<{ status: string | null; ok: boolean; error: string | null }> {
+  const { data, error } = await supabase.rpc('respond_faculty_adjustment', {
+    p_adjustment_id: adjustmentId,
+    p_decision: decision,
+    p_rejection_reason: rejectionReason?.trim() || null,
+  });
+
+  if (error) {
+    return {
+      status: null,
+      ok: false,
+      error: sanitizeErrorMessage(error, 'Failed to respond to faculty adjustment.'),
+    };
+  }
+  return { status: data ? String(data) : decision, ok: true, error: null };
 }
 
 export async function createFacultyAdjustmentRpc(params: {

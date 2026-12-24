@@ -358,11 +358,11 @@ const FacultyAttendancePage: React.FC = () => {
       const adjRes = await fetchFacultyAdjustmentsSafe({
         adjustmentId: adjustmentIdParam,
         facultyId,
-        includeCancelled: false,
+        statuses: ['ACCEPTED'],
       });
       if (cancelled) return;
       if (adjRes.migrationPending) {
-        setSubstituteError('Date-wise faculty adjustments require Migration 042 to be applied.');
+        setSubstituteError('Date-wise faculty adjustments require Migration 042/043 to be applied.');
         setStudents([]);
         return;
       }
@@ -372,8 +372,8 @@ const FacultyAttendancePage: React.FC = () => {
         return;
       }
       const adj = adjRes.data[0] ?? null;
-      if (!adj || adj.status !== 'ACTIVE' || adj.replacement_faculty_id !== facultyId) {
-        setSubstituteError('Unauthorized: No active adjustment assigns this lecture to your account.');
+      if (!adj || adj.status !== 'ACCEPTED' || adj.replacement_faculty_id !== facultyId) {
+        setSubstituteError('Unauthorized: No accepted adjustment assigns this lecture to your account.');
         setStudents([]);
         return;
       }
@@ -496,7 +496,7 @@ const FacultyAttendancePage: React.FC = () => {
     // Substitute lecture attendance mode (strict server-side authorization via RPC)
     if (adjustmentIdParam) {
       if (!facultyId || !substituteAdj || substituteError) {
-        setError(substituteError || 'Active substitute lecture authorization is required.');
+        setError(substituteError || 'Accepted substitute lecture authorization is required.');
         return;
       }
       if (students.length === 0) {
@@ -569,129 +569,129 @@ const FacultyAttendancePage: React.FC = () => {
     setSaving(true);
     try {
 
-    // 1. Campus Geofencing verification
-    const geo = await verifyCampusLocation();
-    setGeoStatus(geo);
-    if (!geo.allowed || geo.lat === undefined || geo.lng === undefined) {
-      setError(geo.reason ?? 'Attendance blocked: you must be inside campus to record attendance.');
-      setSaving(false);
-      return;
-    }
+      // 1. Campus Geofencing verification
+      const geo = await verifyCampusLocation();
+      setGeoStatus(geo);
+      if (!geo.allowed || geo.lat === undefined || geo.lng === undefined) {
+        setError(geo.reason ?? 'Attendance blocked: you must be inside campus to record attendance.');
+        setSaving(false);
+        return;
+      }
 
-    // 2. Duplicate lecture check
-    let dupQuery = supabase
-      .from('theory_attendance_sessions')
-      .select('id')
-      .eq('faculty_id', facultyId)
-      .eq('branch', selectedAlloc.branch)
-      .eq('class_name', selectedAlloc.class_name)
-      .eq('subject_name', selectedAlloc.subject_name)
-      .eq('lecture_date', lectureDate)
-      .eq('start_time', startTime)
-      .eq('end_time', endTime);
-    if (selectedAlloc.branch_id) {
-      dupQuery = dupQuery.eq('branch_id', selectedAlloc.branch_id);
-    }
-    const { data: existingSess } = await dupQuery.maybeSingle();
+      // 2. Duplicate lecture check
+      let dupQuery = supabase
+        .from('theory_attendance_sessions')
+        .select('id')
+        .eq('faculty_id', facultyId)
+        .eq('branch', selectedAlloc.branch)
+        .eq('class_name', selectedAlloc.class_name)
+        .eq('subject_name', selectedAlloc.subject_name)
+        .eq('lecture_date', lectureDate)
+        .eq('start_time', startTime)
+        .eq('end_time', endTime);
+      if (selectedAlloc.branch_id) {
+        dupQuery = dupQuery.eq('branch_id', selectedAlloc.branch_id);
+      }
+      const { data: existingSess } = await dupQuery.maybeSingle();
 
-    if (existingSess) {
-      setError('Attendance for this exact lecture (Branch, Class, Subject, Date, Time) has already been recorded.');
-      setSaving(false);
-      return;
-    }
+      if (existingSess) {
+        setError('Attendance for this exact lecture (Branch, Class, Subject, Date, Time) has already been recorded.');
+        setSaving(false);
+        return;
+      }
 
-    // 3. Create session & records atomically via migration 031 RPC when available
-    const attendanceEntries = students.map((s) => ({
-      student_id: s.id,
-      status: presentIds.has(s.id) ? 'PRESENT' : 'ABSENT',
-    }));
+      // 3. Create session & records atomically via migration 031 RPC when available
+      const attendanceEntries = students.map((s) => ({
+        student_id: s.id,
+        status: presentIds.has(s.id) ? 'PRESENT' : 'ABSENT',
+      }));
 
-    const { data: atomicSessionId, error: atomicErr } = await supabase.rpc('save_theory_attendance_atomic', {
-      p_faculty_id: facultyId,
-      p_subject_allocation_id: selectedAlloc.id,
-      p_subject_id: selectedAlloc.subject_id ?? null,
-      p_subject_name: selectedAlloc.subject_name,
-      p_year: comboCheck.year,
-      p_branch: selectedAlloc.branch,
-      p_branch_id: selectedAlloc.branch_id ?? null,
-      p_academic_level: selectedAlloc.academic_level ?? null,
-      p_semester: comboCheck.semester,
-      p_class_name: selectedAlloc.class_name,
-      p_lecture_date: lectureDate,
-      p_start_time: startTime,
-      p_end_time: endTime,
-      p_faculty_lat: geo.lat,
-      p_faculty_lng: geo.lng,
-      p_records: attendanceEntries,
-    });
+      const { data: atomicSessionId, error: atomicErr } = await supabase.rpc('save_theory_attendance_atomic', {
+        p_faculty_id: facultyId,
+        p_subject_allocation_id: selectedAlloc.id,
+        p_subject_id: selectedAlloc.subject_id ?? null,
+        p_subject_name: selectedAlloc.subject_name,
+        p_year: comboCheck.year,
+        p_branch: selectedAlloc.branch,
+        p_branch_id: selectedAlloc.branch_id ?? null,
+        p_academic_level: selectedAlloc.academic_level ?? null,
+        p_semester: comboCheck.semester,
+        p_class_name: selectedAlloc.class_name,
+        p_lecture_date: lectureDate,
+        p_start_time: startTime,
+        p_end_time: endTime,
+        p_faculty_lat: geo.lat,
+        p_faculty_lng: geo.lng,
+        p_records: attendanceEntries,
+      });
 
-    if (!atomicErr && atomicSessionId) {
-      setSaving(false);
-      setSuccess(
-        `Attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
+      if (!atomicErr && atomicSessionId) {
+        setSaving(false);
+        setSuccess(
+          `Attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
+        );
+        setSelectedSessionId(String(atomicSessionId));
+        await loadFacultyAndReports();
+        return;
+      }
+
+      if (atomicErr && !isRpcMissingError(atomicErr, 'save_theory_attendance_atomic')) {
+        setSaving(false);
+        setError(sanitizeErrorMessage(atomicErr, 'Failed to save attendance session.'));
+        return;
+      }
+
+      // Fallback when migration 031 is not yet applied
+      const { data: sessionRow, error: sessErr } = await mutateWithOptionalScope(
+        {
+          faculty_id: facultyId,
+          subject_allocation_id: selectedAlloc.id,
+          subject_name: selectedAlloc.subject_name,
+          year: comboCheck.year,
+          branch: selectedAlloc.branch,
+          semester: comboCheck.semester,
+          class_name: selectedAlloc.class_name,
+          lecture_date: lectureDate,
+          start_time: startTime,
+          end_time: endTime,
+          faculty_lat: geo.lat,
+          faculty_lng: geo.lng,
+        },
+        { branchId: selectedAlloc.branch_id, academicLevel: selectedAlloc.academic_level },
+        async (payload) =>
+          await mutateWithOptionalFields(
+            payload,
+            { subject_id: selectedAlloc.subject_id ?? null },
+            async (withSubPayload) =>
+              await supabase
+                .from('theory_attendance_sessions')
+                .insert(withSubPayload)
+                .select('id')
+                .single()
+          )
       );
-      setSelectedSessionId(String(atomicSessionId));
-      await loadFacultyAndReports();
-      return;
-    }
 
-    if (atomicErr && !isRpcMissingError(atomicErr, 'save_theory_attendance_atomic')) {
+      if (sessErr || !sessionRow) {
+        setError(sanitizeErrorMessage(sessErr, 'Failed to save attendance session.'));
+        setSaving(false);
+        return;
+      }
+
+      // 4. Save selected as PRESENT and remaining as ABSENT
+      const payload = attendanceEntries.map((entry) => ({
+        session_id: sessionRow.id,
+        student_id: entry.student_id,
+        status: entry.status,
+      }));
+
+      const { error: recErr } = await supabase.from('theory_attendance_records').insert(payload);
+      if (recErr) {
+        await supabase.from('theory_attendance_sessions').delete().eq('id', sessionRow.id);
+        setSaving(false);
+        setError(sanitizeErrorMessage(recErr, 'Failed to save attendance records. Session was rolled back.'));
+        return;
+      }
       setSaving(false);
-      setError(sanitizeErrorMessage(atomicErr, 'Failed to save attendance session.'));
-      return;
-    }
-
-    // Fallback when migration 031 is not yet applied
-    const { data: sessionRow, error: sessErr } = await mutateWithOptionalScope(
-      {
-        faculty_id: facultyId,
-        subject_allocation_id: selectedAlloc.id,
-        subject_name: selectedAlloc.subject_name,
-        year: comboCheck.year,
-        branch: selectedAlloc.branch,
-        semester: comboCheck.semester,
-        class_name: selectedAlloc.class_name,
-        lecture_date: lectureDate,
-        start_time: startTime,
-        end_time: endTime,
-        faculty_lat: geo.lat,
-        faculty_lng: geo.lng,
-      },
-      { branchId: selectedAlloc.branch_id, academicLevel: selectedAlloc.academic_level },
-      async (payload) =>
-        await mutateWithOptionalFields(
-          payload,
-          { subject_id: selectedAlloc.subject_id ?? null },
-          async (withSubPayload) =>
-            await supabase
-              .from('theory_attendance_sessions')
-              .insert(withSubPayload)
-              .select('id')
-              .single()
-        )
-    );
-
-    if (sessErr || !sessionRow) {
-      setError(sanitizeErrorMessage(sessErr, 'Failed to save attendance session.'));
-      setSaving(false);
-      return;
-    }
-
-    // 4. Save selected as PRESENT and remaining as ABSENT
-    const payload = attendanceEntries.map((entry) => ({
-      session_id: sessionRow.id,
-      student_id: entry.student_id,
-      status: entry.status,
-    }));
-
-    const { error: recErr } = await supabase.from('theory_attendance_records').insert(payload);
-    if (recErr) {
-      await supabase.from('theory_attendance_sessions').delete().eq('id', sessionRow.id);
-      setSaving(false);
-      setError(sanitizeErrorMessage(recErr, 'Failed to save attendance records. Session was rolled back.'));
-      return;
-    }
-    setSaving(false);
 
       setSuccess(
         `Attendance saved: ${presentIds.size} Present, ${students.length - presentIds.size} Absent.`
@@ -1069,119 +1069,119 @@ const FacultyAttendancePage: React.FC = () => {
               )
             ) : (
               <>
-            {allocations.length === 0 && (
-              <p role="status" className="alert-warn text-xs sm:text-sm">
-                No Theory or Both subjects are currently allocated to you.
-              </p>
-            )}
+                {allocations.length === 0 && (
+                  <p role="status" className="alert-warn text-xs sm:text-sm">
+                    No Theory or Both subjects are currently allocated to you.
+                  </p>
+                )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <label htmlFor="att-branch" className="form-label">1. Branch *</label>
-                <select
-                  id="att-branch"
-                  required
-                  disabled={allocations.length === 0}
-                  value={selectedBranch}
-                  onChange={(e) => handleBranchChange(e.target.value)}
-                  className="w-full disabled:opacity-65"
-                >
-                  <option value="">Select Branch</option>
-                  {branchOptions.map((b) => (
-                    <option key={b.value} value={b.value}>{b.label}</option>
-                  ))}
-                </select>
-              </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label htmlFor="att-branch" className="form-label">1. Branch *</label>
+                    <select
+                      id="att-branch"
+                      required
+                      disabled={allocations.length === 0}
+                      value={selectedBranch}
+                      onChange={(e) => handleBranchChange(e.target.value)}
+                      className="w-full disabled:opacity-65"
+                    >
+                      <option value="">Select Branch</option>
+                      {branchOptions.map((b) => (
+                        <option key={b.value} value={b.value}>{b.label}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div>
-                <label htmlFor="att-class" className="form-label">2. Class *</label>
-                <select
-                  id="att-class"
-                  required
-                  disabled={allocations.length === 0 || classOptions.length === 0}
-                  value={selectedClass}
-                  onChange={(e) => handleClassChange(e.target.value)}
-                  className="w-full disabled:opacity-65"
-                >
-                  <option value="">Select Class</option>
-                  {classOptions.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <label htmlFor="att-class" className="form-label">2. Class *</label>
+                    <select
+                      id="att-class"
+                      required
+                      disabled={allocations.length === 0 || classOptions.length === 0}
+                      value={selectedClass}
+                      onChange={(e) => handleClassChange(e.target.value)}
+                      className="w-full disabled:opacity-65"
+                    >
+                      <option value="">Select Class</option>
+                      {classOptions.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div>
-                <label htmlFor="att-year-sem" className="form-label">3. Year &amp; Semester *</label>
-                <select
-                  id="att-year-sem"
-                  required
-                  disabled={!selectedBranch || !selectedClass || yearSemOptions.length === 0}
-                  value={selectedYearSemKey}
-                  onChange={(e) => handleYearSemChange(e.target.value)}
-                  className="w-full disabled:opacity-65"
-                >
-                  <option value="">Select Year &amp; Semester</option>
-                  {yearSemOptions.map((ys) => (
-                    <option key={ys.key} value={ys.key}>{ys.label}</option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <label htmlFor="att-year-sem" className="form-label">3. Year &amp; Semester *</label>
+                    <select
+                      id="att-year-sem"
+                      required
+                      disabled={!selectedBranch || !selectedClass || yearSemOptions.length === 0}
+                      value={selectedYearSemKey}
+                      onChange={(e) => handleYearSemChange(e.target.value)}
+                      className="w-full disabled:opacity-65"
+                    >
+                      <option value="">Select Year &amp; Semester</option>
+                      {yearSemOptions.map((ys) => (
+                        <option key={ys.key} value={ys.key}>{ys.label}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div>
-                <label htmlFor="att-subject" className="form-label">4. Subject *</label>
-                <select
-                  id="att-subject"
-                  required
-                  disabled={!selectedBranch || !selectedClass || subjectOptions.length === 0}
-                  value={selectedAllocId}
-                  onChange={(e) => setSelectedAllocId(e.target.value)}
-                  className="w-full disabled:opacity-65"
-                >
-                  <option value="">Select Subject</option>
-                  {subjectOptions.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${formatSemesterLabel(a.semester, semesters, 'short')}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div>
+                    <label htmlFor="att-subject" className="form-label">4. Subject *</label>
+                    <select
+                      id="att-subject"
+                      required
+                      disabled={!selectedBranch || !selectedClass || subjectOptions.length === 0}
+                      value={selectedAllocId}
+                      onChange={(e) => setSelectedAllocId(e.target.value)}
+                      className="w-full disabled:opacity-65"
+                    >
+                      <option value="">Select Subject</option>
+                      {subjectOptions.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)} · {`${formatAcademicYearLabel(a.year, 'short')} ${formatSemesterLabel(a.semester, semesters, 'short')}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div>
-                <label htmlFor="att-date" className="form-label">Date *</label>
-                <input
-                  id="att-date"
-                  type="date"
-                  required
-                  value={lectureDate}
-                  onChange={(e) => setLectureDate(e.target.value)}
-                  className="w-full"
-                />
-              </div>
+                  <div>
+                    <label htmlFor="att-date" className="form-label">Date *</label>
+                    <input
+                      id="att-date"
+                      type="date"
+                      required
+                      value={lectureDate}
+                      onChange={(e) => setLectureDate(e.target.value)}
+                      className="w-full"
+                    />
+                  </div>
 
-              <div>
-                <label htmlFor="att-start" className="form-label">4. Lecture Start Time *</label>
-                <input
-                  id="att-start"
-                  type="time"
-                  required
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full"
-                />
-              </div>
+                  <div>
+                    <label htmlFor="att-start" className="form-label">4. Lecture Start Time *</label>
+                    <input
+                      id="att-start"
+                      type="time"
+                      required
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full"
+                    />
+                  </div>
 
-              <div>
-                <label htmlFor="att-end" className="form-label">Lecture End Time *</label>
-                <input
-                  id="att-end"
-                  type="time"
-                  required
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="w-full"
-                />
-              </div>
-            </div>
+                  <div>
+                    <label htmlFor="att-end" className="form-label">Lecture End Time *</label>
+                    <input
+                      id="att-end"
+                      type="time"
+                      required
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
               </>
             )}
 
