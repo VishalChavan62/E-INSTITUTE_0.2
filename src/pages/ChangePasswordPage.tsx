@@ -117,14 +117,14 @@ const ChangePasswordPage: React.FC = () => {
                 onChange={(e) => setNewPassword(e.target.value)}
                 autoComplete="new-password"
                 placeholder="Enter a new strong password"
-                className="w-full !pr-11"
+                className="w-full !pr-12"
               />
               <button
                 type="button"
                 onClick={() => setShowNew((s) => !s)}
                 aria-pressed={showNew}
                 aria-label={showNew ? 'Hide password' : 'Show password'}
-                className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg text-[#64748B] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:text-[#00E5FF]"
+                className="absolute inset-y-0 right-1 flex w-11 items-center justify-center rounded-lg text-[#64748B] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:text-[#00E5FF]"
               >
                 {showNew ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
               </button>

@@ -451,7 +451,7 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
         </div>
 
         {/* Summary Counters (Calculated strictly from all registered lab records) */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
           <div className="rounded-xl border border-[#D4E0F4] bg-[#F2F6FC] p-3 dark:border-[#3B82F6]/25 dark:bg-[#111B40]">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#3E4C6E] dark:text-[#B8C7E8]">
               Total Systems
@@ -495,7 +495,7 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
         </div>
 
         {/* Independent Filter Buttons & Search */}
-        <div className="flex flex-col gap-3 border-t border-[#D4E0F4]/80 pt-3.5 lg:flex-row lg:items-center lg:justify-between dark:border-[#3B82F6]/20">
+        <div className="flex flex-col gap-3 border-t border-[#D4E0F4]/80 pt-3.5 xl:flex-row xl:items-center xl:justify-between dark:border-[#3B82F6]/20">
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter laboratory systems">
             {filterChips.map((chip) => {
               const active = filterKey === chip.key;
@@ -530,7 +530,7 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
             })}
           </div>
 
-          <div className="relative w-full lg:max-w-xs">
+          <div className="relative w-full xl:max-w-xs">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5F6F94] dark:text-[#8294BC]"
               aria-hidden="true"
@@ -801,7 +801,7 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#5F6F94] dark:text-[#8294BC]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5F6F94] dark:text-[#8294BC]">
                       <span className="inline-flex items-center gap-1 tabular-nums">
                         <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span>Updated {formatDateTimeShort(pc.updated_at)}</span>

@@ -795,7 +795,7 @@ const InstituteSessionsPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           <div>
             <label htmlFor="sess-year" className="form-label">Academic Year</label>
             <AcademicYearSelect

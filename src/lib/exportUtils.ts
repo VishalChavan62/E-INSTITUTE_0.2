@@ -1,5 +1,6 @@
 // src/lib/exportUtils.ts
 import type * as XlsxType from 'xlsx';
+import { REPORT_TEMPLATE_CONFIG } from './reportFormatters';
 import { sanitizeSpreadsheetCell } from './security';
 
 export interface TabularExportOptions {
@@ -31,7 +32,7 @@ function escapeCsvCell(val: unknown): string {
 
 function buildWorksheet(XLSX: typeof XlsxType, options: TabularExportOptions): XlsxType.WorkSheet {
   const {
-    instituteName = 'E-Institute',
+    instituteName = REPORT_TEMPLATE_CONFIG.institute.name,
     title,
     filtersSummary,
     columns,

@@ -1,5 +1,10 @@
 // src/lib/reportGenerator.ts
 import { triggerBlobDownload } from './exportUtils';
+import {
+  buildCustomReportDocumentHtml,
+  buildHtmlDataTable,
+  loadReportImages,
+} from './reportFormatters';
 import { escapeHtml, sanitizeReportHtmlTemplate, sanitizeSpreadsheetCell } from './security';
 
 export interface ReportTemplateRecord {
@@ -79,40 +84,48 @@ export const generateReportFromTemplate = async (
   }
 
   if (schema.type === 'html') {
-    let html = sanitizeReportHtmlTemplate(schema.html ?? '<html><body>{{rows}}</body></html>');
     const keys = records.length > 0 ? Object.keys(records[0]) : [];
-    const tableHtml = `
-      <table border="1" cellspacing="0" cellpadding="6" style="width:100%;border-collapse:collapse;border:1pt solid #000000;font-family:'Times New Roman',Times,serif;font-size:10pt;">
-        <thead style="display:table-header-group;"><tr>${keys.map((k) => `<th style="border:1pt solid #000000;background:#f1f5f9;padding:5pt 6pt;font-weight:bold;">${escapeHtml(k)}</th>`).join('')}</tr></thead>
-        <tbody>
-          ${records
-            .map(
-              (r) =>
-                `<tr style="page-break-inside:avoid;">${keys.map((k) => `<td style="border:1pt solid #000000;padding:4.5pt 6pt;">${escapeHtml(String(r[k] ?? ''))}</td>`).join('')}</tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    `;
+    const tableHtml = buildHtmlDataTable({
+      title: template.name,
+      columns: keys,
+      rows: records.map((r) => keys.map((k) => String(r[k] ?? ''))),
+      academicLevel: context?.academicLevel ?? 'ALL',
+      department: context?.department ?? null,
+      academicYear: context?.academicYear ?? null,
+      semester: context?.semester ?? null,
+    });
+    const rawTpl = schema.html ? sanitizeReportHtmlTemplate(schema.html) : '';
     const deptText = context?.department ? escapeHtml(context.department) : 'All Departments';
     const courseText = escapeHtml(context?.academicLevel ?? 'ALL');
     const yearText = context?.academicYear ? escapeHtml(context.academicYear) : 'All';
     const semText = context?.semester ? escapeHtml(String(context.semester)) : 'All';
-    const baseStyle = `<style>body,p,td,th,div{font-family:"Times New Roman",Times,serif;color:#000000;}p{text-align:justify;line-height:1.45;}@media print{thead{display:table-header-group;}tr{page-break-inside:avoid;}}</style>`;
-    if (/<\/head>/i.test(html)) {
-      html = html.replace(/<\/head>/i, `${baseStyle}</head>`);
-    } else {
-      html = `${baseStyle}${html}`;
-    }
+    const innerHtml = rawTpl
+      ? rawTpl
+          .replace(/<!doctype[^>]*>/gi, '')
+          .replace(/<\/?(?:html|head|body)[^>]*>/gi, '')
+          .replace(/\{\{title\}\}/gi, escapeHtml(template.name))
+          .replace(/\{\{generated_at\}\}/gi, escapeHtml(new Date().toLocaleString()))
+          .replace(/\{\{department\}\}/gi, deptText)
+          .replace(/\{\{course_type\}\}/gi, courseText)
+          .replace(/\{\{academic_year\}\}/gi, yearText)
+          .replace(/\{\{semester\}\}/gi, semText)
+          .replace(/\{\{rows\}\}/gi, tableHtml)
+      : tableHtml;
 
-    html = html
-      .replace(/\{\{title\}\}/gi, escapeHtml(template.name))
-      .replace(/\{\{generated_at\}\}/gi, escapeHtml(new Date().toLocaleString()))
-      .replace(/\{\{department\}\}/gi, deptText)
-      .replace(/\{\{course_type\}\}/gi, courseText)
-      .replace(/\{\{academic_year\}\}/gi, yearText)
-      .replace(/\{\{semester\}\}/gi, semText)
-      .replace(/\{\{rows\}\}/gi, tableHtml);
+    const assets = await loadReportImages();
+    const html = buildCustomReportDocumentHtml(
+      {
+        title: template.name,
+        columns: keys,
+        rows: records.map((r) => keys.map((k) => String(r[k] ?? ''))),
+        academicLevel: context?.academicLevel ?? 'ALL',
+        department: context?.department ?? null,
+        academicYear: context?.academicYear ?? null,
+        semester: context?.semester ?? null,
+      },
+      assets,
+      innerHtml,
+    );
 
     triggerBlobDownload(new Blob([html], { type: 'text/html;charset=utf-8;' }), `${safeName}.html`);
     return;
@@ -122,12 +135,12 @@ export const generateReportFromTemplate = async (
     const fields = schema.fields && schema.fields.length > 0 ? schema.fields : null;
     const mapped = fields
       ? records.map((rec) => {
-          const obj: Record<string, any> = {};
-          fields.forEach((f) => {
-            obj[f] = resolveFieldValue(rec, f);
-          });
-          return obj;
-        })
+        const obj: Record<string, any> = {};
+        fields.forEach((f) => {
+          obj[f] = resolveFieldValue(rec, f);
+        });
+        return obj;
+      })
       : records;
 
     triggerBlobDownload(

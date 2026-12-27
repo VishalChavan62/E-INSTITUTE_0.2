@@ -228,7 +228,7 @@ const PracticalCompliancePanel: React.FC = () => {
         {error && <p role="alert" className="alert-error text-xs">{error}</p>}
         {success && <p role="status" className="alert-success text-xs">{success}</p>}
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
           <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3 dark:border-[#3B82F6]/25 dark:bg-[#111B40]">
             <div className="text-[11px] font-semibold text-[#475569] dark:text-[#B8C7E8]">Total Defaulters</div>
             <div className="mt-1 text-xl font-bold tabular-nums text-rose-600 dark:text-rose-400">{counts.total}</div>

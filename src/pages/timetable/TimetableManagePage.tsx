@@ -9,6 +9,7 @@ import { mutateWithOptionalScope } from '../../lib/hodHelpers';
 import { fetchActiveSubjectAllocationsSafe, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { BranchSelect, CourseTypeSelect } from '../../components/common/BranchSubjectSelect';
 import MultiBranchTimetableForm from '../../components/timetable/MultiBranchTimetableForm';
+import EditWeeklyLectureModal, { EditableTimetableEntry } from '../../components/timetable/EditWeeklyLectureModal';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -51,7 +52,20 @@ const TimetableManagePage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [editingEntry, setEditingEntry] = useState<EditableTimetableEntry | null>(null);
   const [createMode, setCreateMode] = useState<'SINGLE' | 'MULTI'>('SINGLE');
+
+  // Independent read-only display & PDF filters (never coupled to creation form state)
+  const [displayFilters, setDisplayFilters] = useState({
+    academic_level: 'ALL' as 'ALL' | AcademicLevel,
+    branch_id: '',
+    year: '',
+    semester: '',
+    class_name: '',
+    faculty_id: '',
+    subject_name: '',
+    day_of_week: '',
+  });
 
   const [form, setForm] = useState({
     academic_level: '' as '' | AcademicLevel,
@@ -76,7 +90,7 @@ const TimetableManagePage: React.FC = () => {
       fetchAllPages<any>((from, to) =>
         supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,faculty:faculty_id(name),classroom:classroom_id(name)')
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,original_faculty_id,adjusted_at,faculty:faculty_id(name),classroom:classroom_id(name)')
           .order('branch')
           .order('semester')
           .order('class_name')
@@ -233,27 +247,109 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
     return matched.length > 0 ? matched : classroomOpts;
   }, [classroomOpts, branches, form.academic_level, form.branch_id, form.branch]);
 
-  const exportEntries = useMemo(() => {
+  const displayBranchOptions = useMemo(
+    () =>
+      displayFilters.academic_level === 'ALL'
+        ? branches
+        : branches.filter((b) => b.academic_level === displayFilters.academic_level),
+    [branches, displayFilters.academic_level]
+  );
+
+  const displayYearOptions = useMemo(
+    () =>
+      Array.from(new Set(entries.map((e) => String(e.year ?? '').trim()).filter(Boolean)))
+        .sort((a, b) => getAcademicYearSortKey(a) - getAcademicYearSortKey(b) || a.localeCompare(b)),
+    [entries]
+  );
+
+  const displaySemesterOptions = useMemo(
+    () =>
+      Array.from(new Set(entries.map((e) => String(e.semester ?? '').trim()).filter(Boolean)))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    [entries]
+  );
+
+  const displayClassOptions = useMemo(
+    () => Array.from(new Set(entries.map((e) => String(e.class_name ?? '').trim()).filter(Boolean))).sort(),
+    [entries]
+  );
+
+  const displaySubjectOptions = useMemo(
+    () => Array.from(new Set(entries.map((e) => String(e.subject_name ?? '').trim()).filter(Boolean))).sort(),
+    [entries]
+  );
+
+  const displayFacultyOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    entries.forEach((e) => {
+      if (e.faculty_id && e.faculty?.name) map.set(e.faculty_id, e.faculty.name);
+    });
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [entries]);
+
+  const hasActiveDisplayFilters = Boolean(
+    displayFilters.academic_level !== 'ALL' ||
+      displayFilters.branch_id ||
+      displayFilters.year ||
+      displayFilters.semester ||
+      displayFilters.class_name ||
+      displayFilters.faculty_id ||
+      displayFilters.subject_name ||
+      displayFilters.day_of_week
+  );
+
+  const filteredEntries = useMemo(() => {
     return entries.filter((e) => {
       const resolved = resolveRecordBranch(
         { branch_id: e.branch_id, academic_level: e.academic_level, branchName: e.branch },
         branches
       );
-      if (form.academic_level) {
+      if (displayFilters.academic_level !== 'ALL') {
         const lvl = e.academic_level ?? resolved?.academic_level ?? null;
-        if (lvl && lvl !== form.academic_level) return false;
+        if (lvl !== displayFilters.academic_level) return false;
       }
-      if (form.branch_id) {
-        if (resolved?.id !== form.branch_id && normKey(e.branch) !== normKey(form.branch)) return false;
-      } else if (form.branch && normKey(e.branch) !== normKey(form.branch)) {
-        return false;
+      if (displayFilters.branch_id) {
+        const target = branches.find((b) => b.id === displayFilters.branch_id);
+        if (
+          resolved?.id !== displayFilters.branch_id &&
+          e.branch_id !== displayFilters.branch_id &&
+          (!target || normKey(e.branch) !== normKey(target.branch_name))
+        ) {
+          return false;
+        }
       }
-      if (form.year && !matchesYearFilter(e.year, form.year)) return false;
-      if (form.semester && !matchesSemesterFilter(e.semester, form.semester)) return false;
-      if (form.class_name && normKey(e.class_name) !== normKey(form.class_name)) return false;
+      if (displayFilters.year && !matchesYearFilter(e.year, displayFilters.year)) return false;
+      if (displayFilters.semester && !matchesSemesterFilter(e.semester, displayFilters.semester)) return false;
+      if (displayFilters.class_name && normKey(e.class_name) !== normKey(displayFilters.class_name)) return false;
+      if (displayFilters.faculty_id && e.faculty_id !== displayFilters.faculty_id) return false;
+      if (displayFilters.subject_name && normKey(e.subject_name) !== normKey(displayFilters.subject_name)) return false;
+      if (displayFilters.day_of_week && e.day_of_week !== displayFilters.day_of_week) return false;
       return true;
     });
-  }, [entries, branches, form.academic_level, form.branch_id, form.branch, form.year, form.semester, form.class_name]);
+  }, [entries, branches, displayFilters]);
+
+  const displayBranchObj = useMemo(
+    () => (displayFilters.branch_id ? branches.find((b) => b.id === displayFilters.branch_id) ?? null : null),
+    [branches, displayFilters.branch_id]
+  );
+
+  const displayFilterSummary = useMemo(() => {
+    const parts: string[] = ['Permanent Weekly (Mon–Sat)'];
+    if (displayFilters.academic_level !== 'ALL') parts.push(`Level: ${displayFilters.academic_level}`);
+    if (displayBranchObj) parts.push(`Branch: ${displayBranchObj.branch_name}`);
+    if (displayFilters.year) parts.push(`Year: ${formatAcademicYearLabel(displayFilters.year, 'short')}`);
+    if (displayFilters.semester) parts.push(`Sem: ${formatSemesterLabel(displayFilters.semester, semesters, 'short')}`);
+    if (displayFilters.class_name) parts.push(`Class: ${displayFilters.class_name}`);
+    if (displayFilters.faculty_id) {
+      const fName = displayFacultyOptions.find((f) => f.id === displayFilters.faculty_id)?.name;
+      if (fName) parts.push(`Faculty: ${fName}`);
+    }
+    if (displayFilters.subject_name) parts.push(`Subject: ${displayFilters.subject_name}`);
+    if (displayFilters.day_of_week) parts.push(`Day: ${displayFilters.day_of_week}`);
+    return parts.join(' | ');
+  }, [displayFilters, displayBranchObj, semesters, displayFacultyOptions]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -402,21 +498,23 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
         backLabel="Back to Dashboard"
         actions={
           <PdfPrintButtons
-            title="Master Timetable"
-            academicLevel={form.academic_level || 'ALL'}
-            department={form.branch || null}
-            branchId={form.branch_id || null}
+            title="Master Weekly Timetable"
+            subtitle={displayFilterSummary}
+            periodLabel="Permanent Weekly (Mon–Sat)"
+            academicLevel={displayFilters.academic_level}
+            department={displayBranchObj?.branch_name ?? null}
+            branchId={displayFilters.branch_id || null}
             branches={branches}
-            academicYear={form.year || null}
-            semester={form.semester || null}
-            reportClassName={form.class_name || null}
+            academicYear={displayFilters.year || null}
+            semester={displayFilters.semester || null}
+            reportClassName={displayFilters.class_name || null}
             columns={['Branch / Sem / Class', 'Day', 'Start Time', 'End Time', 'Subject', 'Assigned Faculty', 'Classroom']}
-            rows={exportEntries.map((e) => [
+            rows={filteredEntries.map((e) => [
               `${e.branch} / Sem-${e.semester} / ${e.class_name}`,
               e.day_of_week,
               e.start_time?.slice(0, 5) ?? '-',
               e.end_time?.slice(0, 5) ?? '-',
-              e.subject_name,
+              `${e.subject_name}${e.original_faculty_id || e.adjusted_at ? ' (Legacy Pre-042 Override)' : ''}`,
               e.faculty?.name ?? '-',
               e.classroom?.name ?? '-',
             ])}
@@ -729,59 +827,245 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
           message="Create master timetable lectures above once allocations exist."
         />
       ) : (
-        <div className="table-shell" role="region" aria-label="Master timetable lectures" tabIndex={0}>
-          <table className="min-w-[780px]">
-            <caption className="sr-only">Master timetable lectures</caption>
-            <thead>
-              <tr>
-                <th scope="col">Branch / Sem / Class</th>
-                <th scope="col">Day</th>
-                <th scope="col">Time</th>
-                <th scope="col">Subject</th>
-                <th scope="col">Assigned Faculty</th>
-                <th scope="col">Classroom</th>
-                <th scope="col" className="no-print text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((e) => (
-                <tr key={e.id}>
-                  <td className="text-[#475569] dark:text-[#B8C7E8]">
-                    {(() => {
-                      const mb = resolveRecordBranch(
-                        { branch_id: e.branch_id, academic_level: e.academic_level, branchName: e.branch },
-                        branches
-                      );
-                      const lvl = e.academic_level ?? mb?.academic_level;
-                      return `${lvl ? `${lvl} · ` : ''}${e.branch} / Sem-${e.semester} / ${e.class_name}`;
-                    })()}
-                  </td>
-                  <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{e.day_of_week}</td>
-                  <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{`${e.start_time?.slice(0, 5) ?? ''} - ${e.end_time?.slice(0, 5) ?? ''}`}</td>
-                  <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{e.subject_name}</td>
-                  <td className="text-[#475569] dark:text-[#B8C7E8]">{e.faculty?.name ?? '-'}</td>
-                  <td className="text-[#475569] dark:text-[#B8C7E8]">{e.classroom?.name ?? '-'}</td>
-                  <td className="no-print text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError(null);
-                        setDeleteTarget({
-                          id: e.id,
-                          label: `${e.subject_name} (${e.day_of_week} ${e.start_time?.slice(0, 5)}-${e.end_time?.slice(0, 5)})`,
-                        });
-                      }}
-                      className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-3">
+          <div className="no-print card-fintech space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
+                  Display Filters (Read-Only)
+                </h2>
+                <span className="badge-cyan tabular-nums">
+                  {filteredEntries.length} / {entries.length} slots
+                </span>
+              </div>
+              {hasActiveDisplayFilters && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDisplayFilters({
+                      academic_level: 'ALL',
+                      branch_id: '',
+                      year: '',
+                      semester: '',
+                      class_name: '',
+                      faculty_id: '',
+                      subject_name: '',
+                      day_of_week: '',
+                    })
+                  }
+                  className="btn-inline-action text-xs text-[#2563EB] dark:text-[#00E5FF]"
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label htmlFor="ttd-level" className="form-label text-[11px]">Course Type</label>
+                <select
+                  id="ttd-level"
+                  value={displayFilters.academic_level}
+                  onChange={(e) =>
+                    setDisplayFilters((prev) => ({
+                      ...prev,
+                      academic_level: e.target.value as 'ALL' | AcademicLevel,
+                      branch_id: '',
+                    }))
+                  }
+                  className="w-full text-xs"
+                >
+                  <option value="ALL">All Levels</option>
+                  <option value="DIPLOMA">Diploma</option>
+                  <option value="DEGREE">Degree</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-branch" className="form-label text-[11px]">Branch</label>
+                <select
+                  id="ttd-branch"
+                  value={displayFilters.branch_id}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, branch_id: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Branches</option>
+                  {displayBranchOptions.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {`${b.academic_level} · ${b.branch_name}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-year" className="form-label text-[11px]">Academic Year</label>
+                <select
+                  id="ttd-year"
+                  value={displayFilters.year}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, year: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Years</option>
+                  {displayYearOptions.map((y) => (
+                    <option key={y} value={y}>{formatAcademicYearLabel(y, 'short')}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-sem" className="form-label text-[11px]">Semester</label>
+                <select
+                  id="ttd-sem"
+                  value={displayFilters.semester}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, semester: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Semesters</option>
+                  {displaySemesterOptions.map((s) => (
+                    <option key={s} value={s}>{formatSemesterLabel(s, semesters, 'short')}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-class" className="form-label text-[11px]">Class / Division</label>
+                <select
+                  id="ttd-class"
+                  value={displayFilters.class_name}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, class_name: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Classes</option>
+                  {displayClassOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-fac" className="form-label text-[11px]">Faculty</label>
+                <select
+                  id="ttd-fac"
+                  value={displayFilters.faculty_id}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, faculty_id: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Faculty</option>
+                  {displayFacultyOptions.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-sub" className="form-label text-[11px]">Subject</label>
+                <select
+                  id="ttd-sub"
+                  value={displayFilters.subject_name}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, subject_name: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Subjects</option>
+                  {displaySubjectOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ttd-day" className="form-label text-[11px]">Day</label>
+                <select
+                  id="ttd-day"
+                  value={displayFilters.day_of_week}
+                  onChange={(e) => setDisplayFilters((prev) => ({ ...prev, day_of_week: e.target.value }))}
+                  className="w-full text-xs"
+                >
+                  <option value="">All Days</option>
+                  {DAYS.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {filteredEntries.length === 0 ? (
+            <EmptyState
+              icon={Calendar}
+              title="No matching timetable lectures"
+              message="Adjust the display filters above to view saved weekly lectures."
+              compact
+            />
+          ) : (
+            <div className="table-shell" role="region" aria-label="Master timetable lectures" tabIndex={0}>
+              <table className="min-w-[780px]">
+                <caption className="sr-only">Master weekly timetable lectures</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Branch / Sem / Class</th>
+                    <th scope="col">Day</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Subject</th>
+                    <th scope="col">Assigned Faculty</th>
+                    <th scope="col">Classroom</th>
+                    <th scope="col" className="no-print text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredEntries.map((e) => (
+                    <tr key={e.id}>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">
+                        {(() => {
+                          const mb = resolveRecordBranch(
+                            { branch_id: e.branch_id, academic_level: e.academic_level, branchName: e.branch },
+                            branches
+                          );
+                          const lvl = e.academic_level ?? mb?.academic_level;
+                          return `${lvl ? `${lvl} · ` : ''}${e.branch} / Sem-${e.semester} / ${e.class_name}`;
+                        })()}
+                      </td>
+                      <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{e.day_of_week}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{`${e.start_time?.slice(0, 5) ?? ''} - ${e.end_time?.slice(0, 5) ?? ''}`}</td>
+                      <td>
+                        <span className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{e.subject_name}</span>
+                        {(e.original_faculty_id || e.adjusted_at) && (
+                          <span className="ml-2 badge-amber">Legacy Pre-042 Override</span>
+                        )}
+                      </td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{e.faculty?.name ?? '-'}</td>
+                      <td className="text-[#475569] dark:text-[#B8C7E8]">{e.classroom?.name ?? '-'}</td>
+                      <td className="no-print text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingEntry(e)}
+                            className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget({
+                                id: e.id,
+                                label: `${e.subject_name} (${e.day_of_week} ${e.start_time?.slice(0, 5)}-${e.end_time?.slice(0, 5)})`,
+                              });
+                            }}
+                            className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
+
+      <EditWeeklyLectureModal
+        open={Boolean(editingEntry)}
+        entry={editingEntry}
+        allEntries={entries}
+        subjectAllocs={subjectAllocs}
+        classroomOpts={classroomOpts}
+        branches={branches}
+        semesters={semesters}
+        onClose={() => setEditingEntry(null)}
+        onSaved={async (msg) => {
+          setSuccess(msg);
+          await loadData();
+        }}
+      />
 
       <ConfirmDialog
         open={!!deleteTarget}

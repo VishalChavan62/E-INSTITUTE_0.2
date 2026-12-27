@@ -243,8 +243,8 @@ const MfaEnrollmentPanel: React.FC = () => {
           ))}
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs dark:border-[#3B82F6]/25 dark:bg-[#111B40]">
-          <div className="flex items-center gap-2 text-[#475569] dark:text-[#B8C7E8]">
+        <div className="flex flex-col gap-3 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs sm:flex-row sm:items-center sm:justify-between dark:border-[#3B82F6]/25 dark:bg-[#111B40]">
+          <div className="flex min-w-0 items-center gap-2 text-[#475569] dark:text-[#B8C7E8]">
             <ShieldOff className="h-4 w-4 shrink-0 text-[#64748B] dark:text-[#8294BC]" aria-hidden="true" />
             <span>Authenticator app not configured yet.</span>
           </div>

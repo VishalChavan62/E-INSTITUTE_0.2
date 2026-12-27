@@ -14,7 +14,7 @@ import {
   isMissingColumnError,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
-import { loadReportImages, resolveReportMetadata } from '../../lib/reportFormatters';
+import { buildCustomReportDocumentHtml, loadReportImages } from '../../lib/reportFormatters';
 import { BranchSelect, CourseTypeSelect } from '../../components/common/BranchSubjectSelect';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
@@ -238,73 +238,54 @@ const ActivityListPage: React.FC = () => {
   const handleGenerateHtmlReport = async () => {
     setError(null);
     try {
-    const safeMode = escapeHtml(viewMode);
-    const meta = resolveReportMetadata({
-      title: `Activity Photo Report (${viewMode})`,
-      academicLevel: 'ALL',
-      periodLabel: selectedGroup || undefined,
-      columns: ['Title', 'Speaker Name', 'Event Date', 'Event Time', 'Guest Details', 'Photos'],
-      rows: filteredActivities.map((a) => [
-        a.title ?? '-',
-        a.speaker_name ?? '-',
-        a.activity_date ?? '-',
-        String(a.event_time ?? '').slice(0, 5) || '-',
-        a.guest_details ?? '-',
-        `${(a.photo_urls ?? []).length} photo(s)`,
-      ]),
-    });
-    const assets = await loadReportImages();
-    const headerBannerHtml = assets.degreeBannerDataUrl
-      ? `<div style="text-align:center;margin-bottom:10pt;"><img src="${assets.degreeBannerDataUrl}" alt="AMRIT Letterhead Banner" style="width:100%;max-width:100%;height:auto;display:block;margin:0 auto;" /></div>`
-      : `<div style="text-align:center;border-bottom:1.5pt solid #000;padding-bottom:6pt;margin-bottom:10pt;"><div style="font-size:10pt;">${escapeHtml(meta.mantraLine)} &middot; ${escapeHtml(meta.trustLine)}</div><div style="font-size:14pt;font-weight:bold;">${escapeHtml(meta.instituteTitle)}</div></div>`;
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(meta.reportTitle)}</title>
-  <style>
-    @page { size: A4 portrait; margin: 14mm; }
-    body, p, div, td, th, h1, h2 { font-family: "Times New Roman", Times, serif; color: #000000; }
-    p { text-align: justify; line-height: 1.45; }
-  </style>
-</head>
-<body style="font-family:'Times New Roman',Times,serif;padding:20px;color:#000000;">
-  ${headerBannerHtml}
-  <table style="width:100%;border-collapse:collapse;border:none;margin-bottom:8pt;">
-    <tr>
-      <td style="border:none;font-size:12pt;font-weight:bold;text-align:left;">DEPARTMENT : - ${escapeHtml(meta.departmentHeading)}</td>
-      <td style="border:none;font-size:12pt;font-weight:bold;text-align:right;">DATE:- ${escapeHtml(meta.dateDisplay)}</td>
-    </tr>
-  </table>
-  <div style="text-align:center;font-size:12pt;font-weight:bold;margin:8pt 0 6pt 0;text-transform:uppercase;">
-    TITLE:- E-INSTITUTE ACTIVITY PHOTO REPORT (${safeMode})
-  </div>
-  <p style="font-size:11pt;text-align:justify;margin:6pt 0 12pt 0;">
-    ${escapeHtml(meta.summaryParagraph)}
-  </p>
-  ${filteredActivities
-        .map(
-          (a) => `
-    <div style="border:1pt solid #000000;padding:10pt;margin-bottom:12pt;page-break-inside:avoid;">
+      const assets = await loadReportImages();
+      const cardsHtml =
+        filteredActivities.length > 0
+          ? filteredActivities
+              .map(
+                (a) => `
+    <div style="border:1pt solid #000000;padding:10pt;margin-bottom:12pt;page-break-inside:avoid;break-inside:avoid;">
       <div style="font-size:11.5pt;font-weight:bold;margin-bottom:4pt;">${escapeHtml(a.title ?? '')}</div>
       <p style="margin:2pt 0;font-size:10.5pt;text-align:justify;"><strong>Speaker:</strong> ${escapeHtml(a.speaker_name ?? '-')} &nbsp;|&nbsp; <strong>Date &amp; Time:</strong> ${escapeHtml(a.activity_date ?? '')} ${escapeHtml(String(a.event_time ?? '').slice(0, 5))}</p>
       <p style="margin:2pt 0 6pt 0;font-size:10.5pt;text-align:justify;"><strong>Guest Details:</strong> ${escapeHtml(a.guest_details ?? '-')}</p>
       <div>
         ${(a.photo_urls ?? [])
-              .map((p: string) => {
-                const rawSrc = photoSignedUrls[p] || p;
-                if (!isSafeMediaUrl(rawSrc)) return '';
-                return `<img src="${escapeHtml(rawSrc)}" alt="Event Photo" style="max-width: 190px; max-height: 140px; margin-right: 8px; border: 0.5pt solid #444;" />`;
-              })
-              .join('')}
+          .map((p: string) => {
+            const rawSrc = photoSignedUrls[p] || p;
+            if (!isSafeMediaUrl(rawSrc)) return '';
+            return `<img src="${escapeHtml(rawSrc)}" alt="Event Photo" style="max-width: 190px; max-height: 140px; margin-right: 8px; border: 0.5pt solid #444;" />`;
+          })
+          .join('')}
       </div>
     </div>`
-        )
-        .join('')}
-</body>
-</html>`;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
-    triggerBlobDownload(blob, `activity_report_${viewMode.toLowerCase()}.html`);
+              )
+              .join('')
+          : `<p style="text-align:center;font-size:10pt;">No activities available for the selected filters.</p>`;
+
+      const html = buildCustomReportDocumentHtml(
+        {
+          title: `Activity Photo Report (${viewMode})`,
+          academicLevel: courseFilter,
+          department: activeBranchObj?.branch_name ?? null,
+          branchId: branchFilterId || null,
+          branches,
+          periodLabel: selectedGroup || (viewMode !== 'ALL' ? viewMode : 'All Activities'),
+          subtitle: selectedGroup || undefined,
+          columns: ['Title', 'Speaker Name', 'Event Date', 'Event Time', 'Guest Details', 'Photos'],
+          rows: filteredActivities.map((a) => [
+            a.title ?? '-',
+            a.speaker_name ?? '-',
+            a.activity_date ?? '-',
+            String(a.event_time ?? '').slice(0, 5) || '-',
+            a.guest_details ?? '-',
+            `${(a.photo_urls ?? []).length} photo(s)`,
+          ]),
+        },
+        assets,
+        cardsHtml,
+      );
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+      triggerBlobDownload(blob, `activity_report_${viewMode.toLowerCase()}.html`);
     } catch (err) {
       setError(sanitizeErrorMessage(err, 'Failed to generate HTML photo report.'));
     }
@@ -334,7 +315,7 @@ const ActivityListPage: React.FC = () => {
 
       {/* View Filter & Report Generation */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 card-fintech">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <select
             aria-label="Filter activities by view mode"
             value={viewMode}
@@ -342,6 +323,7 @@ const ActivityListPage: React.FC = () => {
               setViewMode(e.target.value as ListView);
               setSelectedGroup('');
             }}
+            className="w-full sm:w-auto"
           >
             <option value="ALL">All Activities</option>
             <option value="WEEK">Week-wise Activity List</option>
@@ -353,6 +335,7 @@ const ActivityListPage: React.FC = () => {
               aria-label="Filter activities by group"
               value={selectedGroup}
               onChange={(e) => setSelectedGroup(e.target.value)}
+              className="w-full sm:w-auto"
             >
               <option value="">All {viewMode === 'WEEK' ? 'Weeks' : 'Semesters'}</option>
               {groupOptions.map((g) => (
@@ -361,7 +344,7 @@ const ActivityListPage: React.FC = () => {
             </select>
           )}
 
-          <div className="w-40">
+          <div className="w-full sm:w-44">
             <CourseTypeSelect
               id="act-list-level"
               mode="filter"
@@ -372,7 +355,7 @@ const ActivityListPage: React.FC = () => {
               }}
             />
           </div>
-          <div className="w-48">
+          <div className="w-full sm:w-52">
             <BranchSelect
               id="act-list-branch"
               mode="filter"

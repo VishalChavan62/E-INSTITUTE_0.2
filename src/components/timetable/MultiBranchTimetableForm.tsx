@@ -514,7 +514,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     aria-label={`${row.branch_name} academic year`}
                     value={row.year}
                     onChange={(e) => updateDraft(idx, { year: e.target.value, semester: '', class_name: '', faculty_id: '', subject_id: null })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     <option value="">Academic Year *</option>
                     {years.map((y) => <option key={y} value={y}>{formatAcademicYearLabel(y, 'short')}</option>)}
@@ -524,7 +524,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     aria-label={`${row.branch_name} semester`}
                     value={row.semester}
                     onChange={(e) => updateDraft(idx, { semester: e.target.value, class_name: '', faculty_id: '', subject_id: null })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     <option value="">Semester *</option>
                     {sems.map((s) => <option key={s} value={s}>{formatSemesterLabel(s, semesters, 'short')}</option>)}
@@ -547,7 +547,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                         subject_id: matched?.subject_id ?? null,
                       });
                     }}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     <option value="">Class / Division *</option>
                     {classes.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -561,7 +561,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                       const picked = facultyOpts.find((f) => f.id === fId);
                       updateDraft(idx, { faculty_id: fId, subject_id: picked?.subject_id ?? row.subject_id });
                     }}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     <option value="">Select Faculty *</option>
                     {facultyOpts.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -571,7 +571,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     aria-label={`${row.branch_name} room`}
                     value={row.classroom_id}
                     onChange={(e) => updateDraft(idx, { classroom_id: e.target.value })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     <option value="">Select Room / Lab *</option>
                     {classroomOpts.map((c) => (
@@ -585,7 +585,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     aria-label={`${row.branch_name} day`}
                     value={row.day_of_week}
                     onChange={(e) => updateDraft(idx, { day_of_week: e.target.value })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   >
                     {DAYS.map((d) => <option key={d} value={d}>{d}</option>)}
                   </select>
@@ -595,7 +595,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     type="time"
                     value={row.start_time}
                     onChange={(e) => updateDraft(idx, { start_time: e.target.value })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   />
 
                   <input
@@ -603,7 +603,7 @@ const MultiBranchTimetableForm: React.FC<MultiBranchTimetableFormProps> = ({
                     type="time"
                     value={row.end_time}
                     onChange={(e) => updateDraft(idx, { end_time: e.target.value })}
-                    className="text-xs"
+                    className="w-full min-w-0 text-xs"
                   />
                 </div>
 

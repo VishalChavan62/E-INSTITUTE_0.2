@@ -76,10 +76,10 @@ const LabStatusPage: React.FC = () => {
     const logRes =
       !allocRes.error && assignedLabIds.length > 0
         ? await supabase
-            .from('lab_status_logs')
-            .select('id,working_systems,non_working_systems,internet_status,system_info,system_features,live_status,semester,status_date,updated_at,lab:lab_id(name)')
-            .in('lab_id', assignedLabIds)
-            .order('updated_at', { ascending: false })
+          .from('lab_status_logs')
+          .select('id,working_systems,non_working_systems,internet_status,system_info,system_features,live_status,semester,status_date,updated_at,lab:lab_id(name)')
+          .in('lab_id', assignedLabIds)
+          .order('updated_at', { ascending: false })
         : { data: [], error: null };
 
     if (allocRes.error || logRes.error || semRes.error) {
@@ -218,7 +218,7 @@ const LabStatusPage: React.FC = () => {
 
       <form onSubmit={handleSubmit} className="no-print card-fintech space-y-4">
         <h2 className="section-title">Submit Lab Status Update</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div>
             <label htmlFor="lab-select" className="form-label">Assigned Lab *</label>
             <select

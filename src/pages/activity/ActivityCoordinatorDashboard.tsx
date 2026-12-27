@@ -123,7 +123,7 @@ const ActivityCoordinatorDashboard: React.FC = () => {
 
       {!loading && (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
-          <div className="min-w-0 xl:col-span-5 card-fintech space-y-4">
+          <div className="min-w-0 xl:col-span-4 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Monthly Event Cadence</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Recent months by recorded campus activity dates</p>
@@ -131,7 +131,7 @@ const ActivityCoordinatorDashboard: React.FC = () => {
             <NeonVerticalBarChart data={actStats.monthBars} primaryLabel="Events" emptyMessage="No activities recorded yet." />
           </div>
 
-          <div className="min-w-0 xl:col-span-3">
+          <div className="min-w-0 xl:col-span-4">
             <NeonDonutCard
               title="Photo Documentation"
               centerValue={actStats.total}

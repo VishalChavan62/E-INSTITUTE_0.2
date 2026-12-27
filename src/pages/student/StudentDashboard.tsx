@@ -257,7 +257,14 @@ const StudentDashboard: React.FC = () => {
                   {student.name}
                 </div>
               </div>
-              <StatCard label="Student ID" value={student.student_code || '—'} accent="cyan" />
+              <div className="card-fintech min-w-0">
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#8294BC]">
+                  Student ID
+                </div>
+                <div className="mt-1.5 break-all text-lg sm:text-xl font-bold tabular-nums text-[#0891B2] dark:text-[#00E5FF]">
+                  {student.student_code || '—'}
+                </div>
+              </div>
               <StatCard label="Roll Number" value={student.roll_no} accent="blue" />
               <div className="card-fintech min-w-0 sm:col-span-2 lg:col-span-2">
                 <div className="text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#8294BC]">
@@ -294,7 +301,7 @@ const StudentDashboard: React.FC = () => {
               </div>
 
               {attendanceCounts.total > 0 ? (
-                <div className="min-w-0 xl:col-span-3">
+                <div className="min-w-0 xl:col-span-4">
                   <NeonDonutCard
                     title="Theory Lecture Split"
                     centerValue={attendanceCounts.total}
@@ -308,7 +315,7 @@ const StudentDashboard: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="min-w-0 xl:col-span-3">
+                <div className="min-w-0 xl:col-span-4">
                   <NeonDonutCard
                     title="Defaulter Tasks"
                     centerValue={defaulterActivities.length}
@@ -331,7 +338,7 @@ const StudentDashboard: React.FC = () => {
                 </div>
               )}
 
-              <div className="min-w-0 md:col-span-2 xl:col-span-5 card-fintech space-y-4">
+              <div className="min-w-0 md:col-span-2 xl:col-span-4 card-fintech space-y-4">
                 <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
                   <h2 className="section-title">Weekly Lecture Schedule</h2>
                   <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Scheduled lectures across Monday–Saturday</p>

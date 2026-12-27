@@ -342,19 +342,19 @@ const TimetableReportPanel: React.FC<TimetableReportPanelProps> = ({ mode, embed
             academicLevel={effectiveLevel}
             existingValues={existingSemesters}
           />
-          <select aria-label="Filter by class" value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="text-xs">
+          <select aria-label="Filter by class" value={classFilter} onChange={(e) => setClassFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Classes</option>
             {classOptions.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
-          <select aria-label="Filter by subject" value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)} className="text-xs">
+          <select aria-label="Filter by subject" value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Subjects</option>
             {subjectOptions.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
-          <select aria-label="Filter by faculty" value={facultyFilter} onChange={(e) => setFacultyFilter(e.target.value)} className="text-xs">
+          <select aria-label="Filter by faculty" value={facultyFilter} onChange={(e) => setFacultyFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Faculty</option>
             {facultyOptions.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
-          <select aria-label="Filter by day" value={dayFilter} onChange={(e) => setDayFilter(e.target.value)} className="text-xs">
+          <select aria-label="Filter by day" value={dayFilter} onChange={(e) => setDayFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Days</option>
             {DAYS.map((d) => <option key={d} value={d}>{d}</option>)}
           </select>

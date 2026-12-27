@@ -26,6 +26,7 @@ interface PdfPrintButtonsProps {
   orientation?: 'portrait' | 'landscape' | 'auto';
   className?: string;
   showDocButton?: boolean;
+  disabled?: boolean;
 }
 
 const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
@@ -49,6 +50,7 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
   orientation = 'auto',
   className = '',
   showDocButton = true,
+  disabled = false,
 }) => {
   const [busyAction, setBusyAction] = useState<'pdf' | 'doc' | 'print' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -79,7 +81,7 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={busyAction !== null}
+          disabled={disabled || busyAction !== null}
           onClick={() => {
             setActionError(null);
             setBusyAction('pdf');
@@ -113,7 +115,7 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
         )}
         <button
           type="button"
-          disabled={busyAction !== null}
+          disabled={disabled || busyAction !== null}
           onClick={() => {
             setActionError(null);
             setBusyAction('print');

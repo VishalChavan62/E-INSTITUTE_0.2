@@ -357,7 +357,7 @@ const FacultyDefaultersPage: React.FC = () => {
       ) : (
         <div className="space-y-6">
           <div className="no-print card-fintech flex flex-wrap items-end justify-between gap-3">
-            <div className="flex flex-wrap items-end gap-3 flex-1">
+            <div className="flex flex-wrap items-end gap-3 flex-1 min-w-0">
               <div className="w-full sm:w-56">
                 <label htmlFor="defaulter-year-filter" className="form-label">Filter by Academic Year</label>
                 <AcademicYearSelect

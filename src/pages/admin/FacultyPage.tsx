@@ -1248,23 +1248,23 @@ export const FacultyForm: React.FC = () => {
                         return (
                           <label
                             key={b.id}
-                            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition ${
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition ${
                               checked
                                 ? 'border-[#2563EB] bg-[#EFF6FF] text-[#0B122C] dark:border-[#00E5FF]/60 dark:bg-[#172554] dark:text-white'
                                 : 'border-slate-200 text-[#475569] hover:border-slate-300 dark:border-[#1E3266] dark:text-[#B8C7E8]'
                             }`}
                           >
-                            <span className="flex items-center gap-2 font-semibold">
+                            <span className="flex min-w-0 items-center gap-2 font-semibold">
                               <input
                                 type="checkbox"
                                 checked={checked}
                                 onChange={() => toggleBranchSelection(b.id)}
                               />
-                              <span>
+                              <span className="break-words">
                                 {b.branch_name} <span className="font-mono text-[11px] opacity-75">({b.branch_code})</span>
                               </span>
                             </span>
-                            <span className="text-[10px] font-bold uppercase tracking-wide">
+                            <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide">
                               {wasAlreadyAssigned ? 'Already Assigned' : checked ? 'Assigned' : 'Not Assigned'}
                             </span>
                           </label>
@@ -1306,13 +1306,13 @@ export const FacultyForm: React.FC = () => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimum 8 strong characters"
-                    className="w-full pr-10"
+                    className="w-full !pr-12"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="btn-inline-action absolute right-1.5 top-1/2 -translate-y-1/2 p-1"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#475569] hover:bg-[#EFF6FF] dark:text-[#B8C7E8] dark:hover:bg-[#172554]"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                   </button>

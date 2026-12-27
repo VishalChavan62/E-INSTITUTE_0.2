@@ -406,7 +406,7 @@ const BranchesPage: React.FC = () => {
 
       {/* Filters Ribbon */}
       <div className="no-print card-fintech !p-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="sm:col-span-2">
             <label htmlFor="branch-search" className="form-label">Search Branch / Code / HOD</label>
             <div className="relative">
@@ -680,7 +680,7 @@ const BranchesPage: React.FC = () => {
           </div>
         ) : dependencies ? (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-4">
               {[
                 { label: 'HODs', val: dependencies.hods },
                 { label: 'Faculty', val: dependencies.faculty },

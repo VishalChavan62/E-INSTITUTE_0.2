@@ -54,9 +54,82 @@ export interface ResolvedReportMetadata {
   summaryParagraph: string;
 }
 
-const DEFAULT_INSTITUTE_NAME = 'Atma Malik Institute of Technology & Research (AMRIT)';
-const DEFAULT_MANTRA = '!! Sabka Malik Atma !!';
-const DEFAULT_TRUST = "Vishwatmak Jangli Maharaj Ashram Trust's";
+/**
+ * Single centralized report template configuration controlling ALL PDF, DOC, Print, HTML,
+ * and default Excel headers across E-INSTITUTE. Edit this object once to update every report.
+ */
+export const REPORT_TEMPLATE_CONFIG = {
+  institute: {
+    name: 'Atma Malik Institute of Technology & Research (AMRIT)',
+    mantraLine: '!! Sabka Malik Atma !!',
+    trustLine: "Vishwatmak Jangli Maharaj Ashram Trust's",
+    addressLine: '', // Optional institute address; when set, renders across all PDF/DOC/Print/HTML reports.
+  },
+  assets: {
+    diplomaSealUrl: '/reports/amrit-seal.png',
+    degreeBannerUrl: '/reports/amrit-degree-banner.jpg',
+    degreeBannerAspectRatio: 1264 / 255,
+  },
+  typography: {
+    htmlFontFamily: "'Times New Roman', Times, serif",
+    pdfFontFamily: 'times',
+    titlePt: 12,
+    metadataPt: 11,
+    filterPt: 9.5,
+    summaryPt: 10.5,
+    tableHeaderPt: 10,
+    tableBodyPt: 9.5,
+    footerPt: 8.5,
+    pdfTableBodyPt: 9,
+    pdfTableWideBodyPt: 8,
+  },
+  colors: {
+    text: '#000000',
+    mutedText: '#333333',
+    filterText: '#222222',
+    tableHeaderBg: '#f1f5f9',
+    tableAltRowBg: '#fafafa',
+    border: '#000000',
+    footerRule: '#94a3b8',
+    textRgb: [0, 0, 0] as readonly [number, number, number],
+    headerBgRgb: [241, 245, 249] as readonly [number, number, number],
+    altRowBgRgb: [250, 250, 250] as readonly [number, number, number],
+    filterTextRgb: [45, 55, 72] as readonly [number, number, number],
+    footerTextRgb: [55, 65, 81] as readonly [number, number, number],
+    footerRuleRgb: [148, 163, 184] as readonly [number, number, number],
+  },
+  layout: {
+    pageFormat: 'a4' as const,
+    pdfMarginXMm: 14,
+    pdfBottomMarginMm: 16,
+    pdfBorderWidthMm: 0.25,
+    pdfHeaderBorderWidthMm: 0.3,
+    pdfMaxLandscapeBannerMm: 195,
+    printPageMarginCss: '11mm 12mm 14mm 12mm',
+    wordDiplomaMarginCss: '36mm 14mm 18mm 14mm',
+    wordDegreeMarginCss: '38mm 18mm 20mm 18mm',
+    landscapeColumnThreshold: 7,
+    wideColumnThreshold: 8,
+  },
+  footer: {
+    showPageNumbers: true,
+    formatPageNumber: (page: number, total: number) => `Page ${page} of ${total}`,
+  },
+} as const;
+
+export function shouldUseLandscape(
+  options: Pick<PdfReportOptions, 'orientation' | 'columns'>,
+): boolean {
+  return (
+    options.orientation === 'landscape' ||
+    (options.orientation !== 'portrait' &&
+      options.columns.length > REPORT_TEMPLATE_CONFIG.layout.landscapeColumnThreshold)
+  );
+}
+
+const DEFAULT_INSTITUTE_NAME = REPORT_TEMPLATE_CONFIG.institute.name;
+const DEFAULT_MANTRA = REPORT_TEMPLATE_CONFIG.institute.mantraLine;
+const DEFAULT_TRUST = REPORT_TEMPLATE_CONFIG.institute.trustLine;
 
 const DEPARTMENT_DISPLAY_MAP: Record<string, string> = {
   computer: 'Computer Engineering',
@@ -430,8 +503,8 @@ export function loadReportImages(): Promise<ReportImageAssets> {
   }
   if (!cachedAssetsPromise) {
     cachedAssetsPromise = Promise.all([
-      fetchAsDataUrl('/reports/amrit-seal.png', 'image/png'),
-      fetchAsDataUrl('/reports/amrit-degree-banner.jpg', 'image/jpeg'),
+      fetchAsDataUrl(REPORT_TEMPLATE_CONFIG.assets.diplomaSealUrl, 'image/png'),
+      fetchAsDataUrl(REPORT_TEMPLATE_CONFIG.assets.degreeBannerUrl, 'image/jpeg'),
     ]).then(([diplomaSealDataUrl, degreeBannerDataUrl]) => {
       if (!diplomaSealDataUrl && !degreeBannerDataUrl) {
         // Avoid permanently caching transient offline failures for the entire session.
@@ -496,22 +569,28 @@ function buildLetterheadHtml(
   forWord: boolean,
   landscape = false,
 ): string {
+  const { typography, colors, institute, assets: assetCfg } = REPORT_TEMPLATE_CONFIG;
+  const addrHtml = institute.addressLine.trim()
+    ? `<div style="font-size:9pt;color:${colors.mutedText};margin-top:1pt;">${escapeReportHtml(institute.addressLine.trim())}</div>`
+    : '';
+
   if (meta.formatKind === 'DIPLOMA') {
     const sealHtml = assets.diplomaSealDataUrl
       ? `<img src="${assets.diplomaSealDataUrl}" alt="AMRIT Seal" width="76" height="76" style="width:${forWord ? '56pt' : '20mm'};height:${forWord ? '56pt' : '20mm'};object-fit:contain;display:block;margin:0 auto;" />`
       : `<div style="font-size:9pt;font-weight:bold;text-align:center;">AMRIT</div>`;
 
     return `
-      <table style="width:100%;border-collapse:collapse;border:1pt solid #000000;font-family:'Times New Roman',Times,serif;margin-bottom:${forWord ? '6pt' : '3mm'};">
+      <table style="width:100%;border-collapse:collapse;border:1pt solid ${colors.border};font-family:${typography.htmlFontFamily};margin-bottom:${forWord ? '6pt' : '3mm'};">
         <tr>
-          <td style="width:16%;border-top:1pt solid #000000;border-bottom:1pt solid #000000;border-left:1pt solid #000000;border-right:none;padding:4pt 6pt;text-align:center;vertical-align:middle;">
+          <td style="width:16%;border-top:1pt solid ${colors.border};border-bottom:1pt solid ${colors.border};border-left:1pt solid ${colors.border};border-right:none;padding:4pt 6pt;text-align:center;vertical-align:middle;">
             ${sealHtml}
           </td>
-          <td style="width:84%;border-top:1pt solid #000000;border-bottom:1pt solid #000000;border-right:1pt solid #000000;border-left:none;padding:5pt 8pt;text-align:center;vertical-align:middle;line-height:1.3;">
-            <div style="font-size:10.5pt;color:#000000;">${escapeReportHtml(meta.mantraLine)}</div>
-            <div style="font-size:10.5pt;color:#000000;">${escapeReportHtml(meta.trustLine)}</div>
-            <div style="font-size:13pt;font-weight:bold;color:#000000;">${escapeReportHtml(meta.instituteTitle)}</div>
-            <div style="font-size:11pt;font-weight:bold;color:#000000;">${escapeReportHtml(meta.departmentHeading)}</div>
+          <td style="width:84%;border-top:1pt solid ${colors.border};border-bottom:1pt solid ${colors.border};border-right:1pt solid ${colors.border};border-left:none;padding:5pt 8pt;text-align:center;vertical-align:middle;line-height:1.3;">
+            <div style="font-size:10.5pt;color:${colors.text};">${escapeReportHtml(meta.mantraLine)}</div>
+            <div style="font-size:10.5pt;color:${colors.text};">${escapeReportHtml(meta.trustLine)}</div>
+            <div style="font-size:13pt;font-weight:bold;color:${colors.text};">${escapeReportHtml(meta.instituteTitle)}</div>
+            <div style="font-size:11pt;font-weight:bold;color:${colors.text};">${escapeReportHtml(meta.departmentHeading)}</div>
+            ${addrHtml}
           </td>
         </tr>
       </table>`;
@@ -519,97 +598,101 @@ function buildLetterheadHtml(
 
   if (assets.degreeBannerDataUrl) {
     const wordWidthMm = landscape ? 245 : 174;
-    const wordHeightMm = Math.round((wordWidthMm / (1264 / 255)) * 10) / 10;
+    const wordHeightMm = Math.round((wordWidthMm / assetCfg.degreeBannerAspectRatio) * 10) / 10;
     const imgStyle = forWord
       ? `width:${wordWidthMm}mm;height:${wordHeightMm}mm;display:block;margin:0 auto;`
       : `width:100%;max-width:100%;height:auto;display:block;margin:0 auto;`;
     return `
       <div style="width:100%;text-align:center;margin-bottom:${forWord ? '6pt' : '3mm'};">
         <img src="${assets.degreeBannerDataUrl}" alt="AMRIT Letterhead Banner" width="${forWord ? Math.round(wordWidthMm * 3.78) : 660}" height="${forWord ? Math.round(wordHeightMm * 3.78) : 133}" style="${imgStyle}" />
+        ${addrHtml}
       </div>`;
   }
 
   return `
-    <div style="width:100%;border-bottom:1.5pt solid #000000;padding-bottom:6pt;margin-bottom:${forWord ? '6pt' : '3mm'};text-align:center;font-family:'Times New Roman',Times,serif;">
-      <div style="font-size:10pt;color:#000000;">${escapeReportHtml(meta.mantraLine)} &middot; ${escapeReportHtml(meta.trustLine)}</div>
-      <div style="font-size:14pt;font-weight:bold;color:#000000;">${escapeReportHtml(meta.instituteTitle)}</div>
-      <div style="font-size:11pt;font-weight:bold;color:#000000;">${escapeReportHtml(meta.departmentHeading)}</div>
+    <div style="width:100%;border-bottom:1.5pt solid ${colors.border};padding-bottom:6pt;margin-bottom:${forWord ? '6pt' : '3mm'};text-align:center;font-family:${typography.htmlFontFamily};">
+      <div style="font-size:10pt;color:${colors.text};">${escapeReportHtml(meta.mantraLine)} &middot; ${escapeReportHtml(meta.trustLine)}</div>
+      <div style="font-size:14pt;font-weight:bold;color:${colors.text};">${escapeReportHtml(meta.instituteTitle)}</div>
+      <div style="font-size:11pt;font-weight:bold;color:${colors.text};">${escapeReportHtml(meta.departmentHeading)}</div>
+      ${addrHtml}
     </div>`;
 }
 
 function buildMetadataAndTitleHtml(meta: ResolvedReportMetadata): string {
+  const { typography, colors } = REPORT_TEMPLATE_CONFIG;
   if (meta.formatKind === 'DIPLOMA') {
     return `
-      <table style="width:100%;border-collapse:collapse;border:none;font-family:'Times New Roman',Times,serif;margin:4pt 0 6pt 0;">
+      <table style="width:100%;border-collapse:collapse;border:none;font-family:${typography.htmlFontFamily};margin:4pt 0 6pt 0;">
         <tr>
-          <td style="border:none;padding:2pt 0;font-size:12pt;text-align:left;width:42%;vertical-align:baseline;color:#000000;">
+          <td style="border:none;padding:2pt 0;font-size:${typography.metadataPt}pt;text-align:left;width:42%;vertical-align:baseline;color:${colors.text};">
             <strong>Academic Year:</strong> ${escapeReportHtml(meta.academicSessionYear)}
           </td>
-          <td style="border:none;padding:2pt 0;font-size:12pt;text-align:center;width:32%;vertical-align:baseline;color:#000000;">
+          <td style="border:none;padding:2pt 0;font-size:${typography.metadataPt}pt;text-align:center;width:32%;vertical-align:baseline;color:${colors.text};">
             <strong>SEM:</strong> ${escapeReportHtml(meta.semesterDisplay)}
           </td>
-          <td style="border:none;padding:2pt 0;font-size:12pt;text-align:right;width:26%;vertical-align:baseline;color:#000000;">
+          <td style="border:none;padding:2pt 0;font-size:${typography.metadataPt}pt;text-align:right;width:26%;vertical-align:baseline;color:${colors.text};">
             <strong>Date: -</strong> ${escapeReportHtml(meta.dateDisplay)}
           </td>
         </tr>
       </table>
-      <div style="text-align:center;font-family:'Times New Roman',Times,serif;font-size:12pt;font-weight:bold;color:#000000;margin:8pt 0 6pt 0;text-transform:uppercase;">
+      <div style="text-align:center;font-family:${typography.htmlFontFamily};font-size:${typography.titlePt}pt;font-weight:bold;color:${colors.text};margin:8pt 0 6pt 0;text-transform:uppercase;">
         TITLE : - ${escapeReportHtml(meta.reportTitle)}
       </div>
       ${
         meta.filterSummaryLine
-          ? `<div style="text-align:center;font-family:'Times New Roman',Times,serif;font-size:10pt;color:#222222;margin:0 0 8pt 0;">${escapeReportHtml(meta.filterSummaryLine)}</div>`
+          ? `<div style="text-align:center;font-family:${typography.htmlFontFamily};font-size:${typography.filterPt}pt;color:${colors.filterText};margin:0 0 8pt 0;">${escapeReportHtml(meta.filterSummaryLine)}</div>`
           : ''
       }`;
   }
 
   return `
-    <table style="width:100%;border-collapse:collapse;border:none;font-family:'Times New Roman',Times,serif;margin:4pt 0 4pt 0;">
+    <table style="width:100%;border-collapse:collapse;border:none;font-family:${typography.htmlFontFamily};margin:4pt 0 4pt 0;">
       <tr>
-        <td style="border:none;padding:2pt 0;font-size:12pt;font-weight:bold;text-align:left;width:72%;vertical-align:baseline;color:#000000;">
+        <td style="border:none;padding:2pt 0;font-size:${typography.metadataPt}pt;font-weight:bold;text-align:left;width:72%;vertical-align:baseline;color:${colors.text};">
           DEPARTMENT : - ${escapeReportHtml(meta.departmentHeading)}
         </td>
-        <td style="border:none;padding:2pt 0;font-size:12pt;font-weight:bold;text-align:right;width:28%;vertical-align:baseline;color:#000000;">
+        <td style="border:none;padding:2pt 0;font-size:${typography.metadataPt}pt;font-weight:bold;text-align:right;width:28%;vertical-align:baseline;color:${colors.text};">
           DATE:- ${escapeReportHtml(meta.dateDisplay)}
         </td>
       </tr>
     </table>
-    <div style="text-align:center;font-family:'Times New Roman',Times,serif;font-size:12pt;font-weight:bold;color:#000000;margin:8pt 0 6pt 0;text-transform:uppercase;">
+    <div style="text-align:center;font-family:${typography.htmlFontFamily};font-size:${typography.titlePt}pt;font-weight:bold;color:${colors.text};margin:8pt 0 6pt 0;text-transform:uppercase;">
       TITLE:- ${escapeReportHtml(meta.reportTitle)}
     </div>
     ${
       meta.filterSummaryLine
-        ? `<div style="text-align:center;font-family:'Times New Roman',Times,serif;font-size:10pt;color:#222222;margin:0 0 8pt 0;">${escapeReportHtml(meta.filterSummaryLine)}</div>`
+        ? `<div style="text-align:center;font-family:${typography.htmlFontFamily};font-size:${typography.filterPt}pt;color:${colors.filterText};margin:0 0 8pt 0;">${escapeReportHtml(meta.filterSummaryLine)}</div>`
         : ''
     }`;
 }
 
-function buildDataTableHtml(opts: PdfReportOptions): string {
+export function buildHtmlDataTable(opts: PdfReportOptions): string {
+  const { typography, colors } = REPORT_TEMPLATE_CONFIG;
   const headerCells = opts.columns
     .map((col, idx) => {
       const align = getReportColumnAlignment(col, opts.rows, idx);
-      return `<th style="border:1pt solid #000000;background-color:#f1f5f9;color:#000000;font-family:'Times New Roman',Times,serif;font-size:10pt;font-weight:bold;padding:5pt 6pt;text-align:${align};vertical-align:middle;">${escapeReportHtml(col)}</th>`;
+      return `<th style="border:1pt solid ${colors.border};background-color:${colors.tableHeaderBg};color:${colors.text};font-family:${typography.htmlFontFamily};font-size:${typography.tableHeaderPt}pt;font-weight:bold;padding:5pt 6pt;text-align:${align};vertical-align:middle;">${escapeReportHtml(col)}</th>`;
     })
     .join('');
 
   const bodyRows = opts.rows.length > 0
     ? opts.rows
         .map((row, rowIdx) => {
-          const bg = rowIdx % 2 === 1 ? '#fafafa' : '#ffffff';
+          const bg = rowIdx % 2 === 1 ? colors.tableAltRowBg : '#ffffff';
           const cells = opts.columns
             .map((col, idx) => {
               const align = getReportColumnAlignment(col, opts.rows, idx);
               const val = row[idx] !== undefined && row[idx] !== null && String(row[idx]) !== '' ? String(row[idx]) : '-';
-              return `<td style="border:1pt solid #000000;background-color:${bg};color:#000000;font-family:'Times New Roman',Times,serif;font-size:9.5pt;padding:4.5pt 6pt;text-align:${align};vertical-align:top;word-wrap:break-word;">${escapeReportHtml(val)}</td>`;
+              return `<td style="border:1pt solid ${colors.border};background-color:${bg};color:${colors.text};font-family:${typography.htmlFontFamily};font-size:${typography.tableBodyPt}pt;padding:4.5pt 6pt;text-align:${align};vertical-align:top;word-wrap:break-word;">${escapeReportHtml(val)}</td>`;
             })
             .join('');
           return `<tr style="page-break-inside:avoid;break-inside:avoid;">${cells}</tr>`;
         })
         .join('')
-    : `<tr><td colspan="${Math.max(1, opts.columns.length)}" style="border:1pt solid #000000;padding:12pt;text-align:center;font-family:'Times New Roman',Times,serif;font-size:10pt;color:#444444;">No records available for the selected filters.</td></tr>`;
+    : `<tr><td colspan="${Math.max(1, opts.columns.length)}" style="border:1pt solid ${colors.border};padding:12pt;text-align:center;font-family:${typography.htmlFontFamily};font-size:${typography.tableHeaderPt}pt;color:${colors.mutedText};">No records available for the selected filters.</td></tr>`;
 
   return `
-    <table class="einst-data-table" style="width:100%;border-collapse:collapse;border:1pt solid #000000;font-family:'Times New Roman',Times,serif;margin-top:4pt;">
+    <table class="einst-data-table" style="width:100%;border-collapse:collapse;border:1pt solid ${colors.border};font-family:${typography.htmlFontFamily};margin-top:4pt;">
       <thead style="display:table-header-group;">
         <tr>${headerCells}</tr>
       </thead>
@@ -624,14 +707,19 @@ function buildDataTableHtml(opts: PdfReportOptions): string {
  * Uses an outer borderless frame table so the Diploma/Degree letterhead repeats on every printed page,
  * while keeping normal narrative paragraphs Times New Roman & justified.
  */
-export function buildPrintReportHtml(opts: PdfReportOptions, assets: ReportImageAssets): string {
+export function buildPrintReportHtml(
+  opts: PdfReportOptions,
+  assets: ReportImageAssets,
+  customBodyHtml?: string,
+): string {
+  const { typography, colors } = REPORT_TEMPLATE_CONFIG;
   const meta = resolveReportMetadata(opts);
   const letterhead = buildLetterheadHtml(meta, assets, false);
   const metaAndTitle = buildMetadataAndTitleHtml(meta);
-  const tableHtml = buildDataTableHtml(opts);
+  const mainBody = customBodyHtml ?? buildHtmlDataTable(opts);
 
   return `
-    <div class="einst-print-sheet" data-report-format="${meta.formatKind}" style="font-family:'Times New Roman',Times,serif;color:#000000;background:#ffffff;">
+    <div class="einst-print-sheet" data-report-format="${meta.formatKind}" style="font-family:${typography.htmlFontFamily};color:${colors.text};background:#ffffff;">
       <table class="einst-sheet-frame" style="width:100%;border-collapse:collapse;border:none;">
         <thead class="einst-repeating-letterhead" style="display:table-header-group;">
           <tr>
@@ -644,11 +732,11 @@ export function buildPrintReportHtml(opts: PdfReportOptions, assets: ReportImage
           <tr>
             <td style="border:none;padding:0;">
               ${metaAndTitle}
-              <p class="einst-justified-paragraph" style="font-family:'Times New Roman',Times,serif;font-size:11pt;line-height:1.5;text-align:justify;color:#000000;margin:4pt 0 10pt 0;">
+              <p class="einst-justified-paragraph" style="font-family:${typography.htmlFontFamily};font-size:${typography.summaryPt}pt;line-height:1.5;text-align:justify;color:${colors.text};margin:4pt 0 10pt 0;">
                 ${escapeReportHtml(meta.summaryParagraph)}
               </p>
-              ${tableHtml}
-              <div class="einst-print-signoff" style="margin-top:16pt;padding-top:6pt;border-top:0.5pt solid #cbd5e1;display:flex;justify-content:space-between;font-family:'Times New Roman',Times,serif;font-size:9pt;color:#333333;">
+              ${mainBody}
+              <div class="einst-print-signoff" style="margin-top:16pt;padding-top:6pt;border-top:0.5pt solid ${colors.footerRule};display:flex;justify-content:space-between;font-family:${typography.htmlFontFamily};font-size:${typography.footerPt}pt;color:${colors.mutedText};">
                 <span>${escapeReportHtml(meta.departmentHeading)} &middot; ${escapeReportHtml(meta.courseLabel)}</span>
                 <span>Generated: ${escapeReportHtml(meta.dateDisplay)} &middot; Total Records: ${opts.rows.length}</span>
               </div>
@@ -660,18 +748,60 @@ export function buildPrintReportHtml(opts: PdfReportOptions, assets: ReportImage
 }
 
 /**
+ * Generates a standalone HTML report document reusing the exact centralized letterhead,
+ * typography, metadata, justified summary, footer, and print rules.
+ * Used by Activity Photo HTML reports and custom HTML template exports.
+ */
+export function buildCustomReportDocumentHtml(
+  opts: PdfReportOptions,
+  assets: ReportImageAssets,
+  customBodyHtml: string,
+): string {
+  const { typography, colors, layout } = REPORT_TEMPLATE_CONFIG;
+  const meta = resolveReportMetadata(opts);
+  const isLandscape = shouldUseLandscape(opts);
+  const sheetHtml = buildPrintReportHtml(opts, assets, customBodyHtml);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeReportHtml(meta.reportTitle)}</title>
+  <style>
+    @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: ${layout.printPageMarginCss}; }
+    body, p, div, td, th, h1, h2, h3 {
+      font-family: ${typography.htmlFontFamily};
+      color: ${colors.text};
+    }
+    body { margin: 0; padding: 16px; background: #ffffff; }
+    p { text-align: justify; line-height: 1.45; }
+    .einst-data-table thead, .einst-repeating-letterhead { display: table-header-group; }
+    .einst-data-table tr { page-break-inside: avoid; break-inside: avoid; }
+    @media print {
+      body { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  ${sheetHtml}
+</body>
+</html>`;
+}
+
+/**
  * Generates a Microsoft Word (.doc) compatible HTML document modeled on the reference
  * Diploma / Degree DOCX specifications, complete with running header letterhead,
  * Word page numbering footer, Times New Roman typography, and justified body paragraphs.
  */
 export function buildWordReportHtml(opts: PdfReportOptions, assets: ReportImageAssets): string {
+  const { typography, colors, layout } = REPORT_TEMPLATE_CONFIG;
   const meta = resolveReportMetadata(opts);
-  const landscape = opts.orientation === 'landscape' || (opts.orientation !== 'portrait' && opts.columns.length > 7);
+  const landscape = shouldUseLandscape(opts);
   const letterhead = buildLetterheadHtml(meta, assets, true, landscape);
   const metaAndTitle = buildMetadataAndTitleHtml(meta);
-  const tableHtml = buildDataTableHtml(opts);
+  const tableHtml = buildHtmlDataTable(opts);
   const pageSizeCss = landscape ? '297mm 210mm' : '210mm 297mm';
-  const marginCss = meta.formatKind === 'DIPLOMA' ? '36mm 14mm 18mm 14mm' : '38mm 18mm 20mm 18mm';
+  const marginCss = meta.formatKind === 'DIPLOMA' ? layout.wordDiplomaMarginCss : layout.wordDegreeMarginCss;
 
   return `<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office"
@@ -700,12 +830,12 @@ export function buildWordReportHtml(opts: PdfReportOptions, assets: ReportImageA
     }
     div.WordSection1 { page: WordSection1; }
     body, p, div, td, th {
-      font-family: "Times New Roman", Times, serif;
-      color: #000000;
+      font-family: ${typography.htmlFontFamily};
+      color: ${colors.text};
     }
     p.report-summary {
-      font-family: "Times New Roman", Times, serif;
-      font-size: 11pt;
+      font-family: ${typography.htmlFontFamily};
+      font-size: ${typography.summaryPt}pt;
       line-height: 1.45;
       text-align: justify;
       margin: 6pt 0 10pt 0;
@@ -715,10 +845,10 @@ export function buildWordReportHtml(opts: PdfReportOptions, assets: ReportImageA
     table#hrdftrtbl { margin: 0in 0in 0in 900in; width: 1px; height: 1px; overflow: hidden; }
   </style>
 </head>
-<body lang="EN-IN" style="font-family:'Times New Roman',Times,serif;color:#000000;">
+<body lang="EN-IN" style="font-family:${typography.htmlFontFamily};color:${colors.text};">
   <div class="WordSection1" data-report-format="${meta.formatKind}">
     ${metaAndTitle}
-    <p class="report-summary" align="justify" style="font-family:'Times New Roman',Times,serif;font-size:11pt;line-height:1.45;text-align:justify;margin:6pt 0 10pt 0;">
+    <p class="report-summary" align="justify" style="font-family:${typography.htmlFontFamily};font-size:${typography.summaryPt}pt;line-height:1.45;text-align:justify;margin:6pt 0 10pt 0;">
       ${escapeReportHtml(meta.summaryParagraph)}
     </p>
     ${tableHtml}
@@ -731,7 +861,7 @@ export function buildWordReportHtml(opts: PdfReportOptions, assets: ReportImageA
         </td>
         <td>
           <div style="mso-element:footer" id="f1">
-            <table style="width:100%;border-collapse:collapse;border-top:0.5pt solid #999999;font-family:'Times New Roman',Times,serif;font-size:9pt;color:#333333;">
+            <table style="width:100%;border-collapse:collapse;border-top:0.5pt solid ${colors.footerRule};font-family:${typography.htmlFontFamily};font-size:${typography.footerPt}pt;color:${colors.mutedText};">
               <tr>
                 <td style="border:none;padding-top:3pt;text-align:left;">
                   ${escapeReportHtml(meta.departmentHeading)} &middot; ${escapeReportHtml(meta.courseLabel)}

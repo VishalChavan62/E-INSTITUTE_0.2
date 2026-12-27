@@ -185,9 +185,9 @@ export const NeonDonutCard: React.FC<{
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 border-t border-[#E5ECF8] pt-3 dark:border-[#3B82F6]/15">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-[#E5ECF8] pt-3 dark:border-[#3B82F6]/15">
         {arcs.map((a) => (
-          <div key={a.label} className="flex items-center justify-between gap-1.5 text-xs">
+          <div key={a.label} className="flex min-w-0 items-center justify-between gap-1.5 text-xs">
             <span className="flex items-center gap-1.5 min-w-0 text-[#3E4C6E] dark:text-[#B8C7E8]">
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded-full"

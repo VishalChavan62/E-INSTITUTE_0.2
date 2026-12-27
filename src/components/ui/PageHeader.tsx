@@ -21,14 +21,14 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   actions,
 }) => {
   return (
-    <div className="flex flex-col gap-3 border-b border-[#D4E0F4]/90 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-[#3B82F6]/20">
+    <div className="flex flex-col gap-3 border-b border-[#D4E0F4]/90 pb-4 lg:flex-row lg:items-start lg:justify-between dark:border-[#3B82F6]/20">
       <div className="min-w-0 space-y-1">
         {badge && <div className="flex flex-wrap items-center gap-2 pb-0.5">{badge}</div>}
         <h1 className="page-title">{title}</h1>
         {subtitle && <p className="page-subtitle max-w-3xl">{subtitle}</p>}
       </div>
       {(actions || backTo) && (
-        <div className="no-print flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+        <div className="no-print flex flex-wrap items-center gap-2 min-w-0 max-w-full self-start lg:self-center">
           {actions}
           {backTo && (
             <Link to={backTo} className="btn-fintech-secondary text-xs sm:text-sm">

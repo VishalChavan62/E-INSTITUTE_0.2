@@ -85,7 +85,7 @@ const RollGridButton = React.memo<RollGridButtonProps>(
         : 'border-[#CBD5E1] dark:border-[#1E3A8A] bg-white dark:bg-[#111B40] text-[#0B122C] dark:text-[#EFF6FF] hover:border-[#2563EB] hover:text-[#2563EB] dark:hover:border-[#00E5FF] dark:hover:text-[#00E5FF]'
         }`}
     >
-      <div className="flex items-center justify-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-center gap-1">
         <span className="text-sm font-bold tabular-nums">{rollNo}</span>
         <span
           className={`rounded px-1.5 py-0.5 text-[11px] font-bold leading-none ${isPresent
@@ -1252,7 +1252,7 @@ const FacultyAttendancePage: React.FC = () => {
                 className={
                   showNamesInGrid
                     ? 'grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
-                    : 'grid grid-cols-3 gap-2 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-10'
+                    : 'grid grid-cols-3 gap-2 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10'
                 }
               >
                 {students.map((s) => (

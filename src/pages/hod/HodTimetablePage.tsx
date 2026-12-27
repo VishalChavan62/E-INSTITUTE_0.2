@@ -18,6 +18,7 @@ import {
   SubjectAllocationRecord,
 } from '../../lib/subjectHelpers';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
+import EditWeeklyLectureModal, { EditableTimetableEntry } from '../../components/timetable/EditWeeklyLectureModal';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -63,6 +64,7 @@ const HodTimetablePage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [editingEntry, setEditingEntry] = useState<EditableTimetableEntry | null>(null);
 
   const [form, setForm] = useState({
     day_of_week: 'Monday',
@@ -99,7 +101,7 @@ const HodTimetablePage: React.FC = () => {
       fetchAllPages<any>((from, to) =>
         supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,faculty:faculty_id(name),classroom:classroom_id(name)')
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,original_faculty_id,adjusted_at,faculty:faculty_id(name),classroom:classroom_id(name)')
           .ilike('branch', dept)
           .order('day_of_week')
           .order('start_time')
@@ -417,7 +419,7 @@ const HodTimetablePage: React.FC = () => {
       ) : (
         <form onSubmit={handleSubmit} className="no-print card-fintech space-y-4">
           <h2 className="section-title">Schedule Lecture Slot</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <div>
               <label htmlFor="hod-tt-year" className="form-label">Academic Year *</label>
               <select
@@ -670,24 +672,38 @@ const HodTimetablePage: React.FC = () => {
                   <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
                     {`${e.start_time?.slice(0, 5) ?? ''} - ${e.end_time?.slice(0, 5) ?? ''}`}
                   </td>
-                  <td className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{e.subject_name}</td>
+                  <td>
+                    <span className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{e.subject_name}</span>
+                    {(e.original_faculty_id || e.adjusted_at) && (
+                      <span className="ml-2 badge-amber">Legacy Pre-042 Override</span>
+                    )}
+                  </td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{e.faculty?.name ?? '-'}</td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{e.classroom?.name ?? '-'}</td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{`${e.year} / ${e.branch} / ${e.semester} / ${e.class_name}`}</td>
                   <td className="no-print whitespace-nowrap text-right">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError(null);
-                        setDeleteTarget({
-                          id: e.id,
-                          label: `${e.subject_name} on ${e.day_of_week} (${e.start_time?.slice(0, 5)} - ${e.end_time?.slice(0, 5)})`,
-                        });
-                      }}
-                      className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                    >
-                      Delete
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingEntry(e)}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget({
+                            id: e.id,
+                            label: `${e.subject_name} on ${e.day_of_week} (${e.start_time?.slice(0, 5)} - ${e.end_time?.slice(0, 5)})`,
+                          });
+                        }}
+                        className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -695,6 +711,22 @@ const HodTimetablePage: React.FC = () => {
           </table>
         </div>
       )}
+
+      <EditWeeklyLectureModal
+        open={Boolean(editingEntry)}
+        entry={editingEntry}
+        allEntries={allTimetableSlots}
+        classEntries={entries}
+        subjectAllocs={allocs}
+        classroomOpts={classroomOpts}
+        branches={branches}
+        semesters={semesters}
+        onClose={() => setEditingEntry(null)}
+        onSaved={async (msg) => {
+          setSuccess(msg);
+          await loadData();
+        }}
+      />
 
       <ConfirmDialog
         open={!!deleteTarget}

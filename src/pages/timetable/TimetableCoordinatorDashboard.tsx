@@ -14,6 +14,7 @@ interface TimetableSummaryRow {
   branch: string | null;
   semester: number | null;
   adjusted_at: string | null;
+  original_faculty_id: string | null;
 }
 
 const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -31,7 +32,7 @@ const TimetableCoordinatorDashboard: React.FC = () => {
       setError(null);
       const { data, error: fetchErr } = await supabase
         .from('timetables')
-        .select('id,day_of_week,branch,semester,adjusted_at')
+        .select('id,day_of_week,branch,semester,adjusted_at,original_faculty_id')
         .range(0, 1999);
 
       if (fetchErr) {
@@ -46,7 +47,7 @@ const TimetableCoordinatorDashboard: React.FC = () => {
 
   const ttStats = useMemo(() => {
     const totalSlots = slots.length;
-    const adjustedCount = slots.filter((s) => Boolean(s.adjusted_at)).length;
+    const adjustedCount = slots.filter((s) => Boolean(s.adjusted_at || s.original_faculty_id)).length;
     const regularCount = Math.max(0, totalSlots - adjustedCount);
     const branchCounts = new Map<string, number>();
     const dayCounts = new Map<string, number>();
@@ -110,17 +111,17 @@ const TimetableCoordinatorDashboard: React.FC = () => {
         <StatCard label="Total Timetable Lectures" value={loading ? '…' : ttStats.totalSlots} accent="blue" hint="Scheduled weekly slots" />
         <StatCard label="Regular Faculty Slots" value={loading ? '…' : ttStats.regularCount} accent="cyan" hint="Primary assignments" />
         <StatCard
-          label="Adjusted Faculty Lectures"
+          label="Legacy Pre-042 Overrides"
           value={loading ? '…' : ttStats.adjustedCount}
           accent={ttStats.adjustedCount > 0 ? 'magenta' : 'emerald'}
-          hint="Temporary replacements"
+          hint="Historic 007 in-place markers"
         />
         <StatCard label="Branches Scheduled" value={loading ? '…' : ttStats.branchesCovered} accent="purple" hint="Active timetable branches" />
       </div>
 
       {!loading && (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
-          <div className="min-w-0 xl:col-span-5 card-fintech space-y-4">
+          <div className="min-w-0 xl:col-span-4 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
               <h2 className="section-title">Weekly Lecture Distribution</h2>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Scheduled timetable volume across Monday–Saturday</p>
@@ -128,16 +129,16 @@ const TimetableCoordinatorDashboard: React.FC = () => {
             <NeonVerticalBarChart data={ttStats.dayBars} primaryLabel="Lectures" emptyMessage="No timetable slots scheduled yet." />
           </div>
 
-          <div className="min-w-0 xl:col-span-3">
+          <div className="min-w-0 xl:col-span-4">
             <NeonDonutCard
               title="Assignment Mix"
               centerValue={ttStats.totalSlots}
               centerCaption="Total Slots"
-              badgeText={`${ttStats.adjustedCount} Adjusted`}
+              badgeText={`${ttStats.adjustedCount} Legacy Override${ttStats.adjustedCount === 1 ? '' : 's'}`}
               badgeAccent={ttStats.adjustedCount > 0 ? 'magenta' : 'cyan'}
               segments={[
                 { label: 'Regular Assigned', value: ttStats.regularCount, accent: 'cyan' },
-                { label: 'Adjusted Faculty', value: ttStats.adjustedCount, accent: 'magenta' },
+                { label: 'Legacy Pre-042 Override', value: ttStats.adjustedCount, accent: 'magenta' },
               ]}
             />
           </div>

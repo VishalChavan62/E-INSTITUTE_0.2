@@ -233,8 +233,8 @@ const HodClassroomsPage: React.FC = () => {
               className="w-full"
             />
           </div>
-          <div className="flex gap-2">
-            <button type="submit" disabled={saving || !hodDepartment} className="btn-fintech flex-1 disabled:opacity-50">
+          <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4 lg:justify-end">
+            <button type="submit" disabled={saving || !hodDepartment} className="btn-fintech disabled:opacity-50">
               {saving ? 'Saving...' : editingId ? 'Update Classroom' : 'Add Classroom'}
             </button>
             {editingId && (

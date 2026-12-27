@@ -162,7 +162,7 @@
   }
 
   td {
-    @apply px-4 py-3 text-[#0B132B] border-b border-[#E5ECF8] align-middle dark:text-[#F4F7FF] dark:border-[#3B82F6]/15 transition-colors;
+    @apply px-3 py-2.5 sm:px-4 sm:py-3 text-[#0B132B] border-b border-[#E5ECF8] align-middle dark:text-[#F4F7FF] dark:border-[#3B82F6]/15 transition-colors;
   }
 
   tbody tr:last-child td {

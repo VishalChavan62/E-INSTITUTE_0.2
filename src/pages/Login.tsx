@@ -978,7 +978,7 @@ const Login: React.FC = () => {
                   <span>Refresh</span>
                 </button>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="grid grid-cols-[auto_1fr] items-center gap-3">
                 <div className="shrink-0 select-none rounded-lg border border-[#93C5FD] bg-white px-3.5 py-2 text-sm font-bold tracking-wider text-[#0B122C] shadow-glass-sm dark:border-[#00E5FF]/35 dark:bg-[#080D24] dark:text-[#00E5FF]">
                   {botChallenge.question} = ?
                 </div>
@@ -993,7 +993,7 @@ const Login: React.FC = () => {
                   autoComplete="off"
                   placeholder="Answer"
                   aria-label={`Solve ${botChallenge.question}`}
-                  className="w-full font-semibold"
+                  className="w-full min-w-0 font-semibold"
                   value={botAnswer}
                   onFocus={markHumanInteraction}
                   onChange={(e) => {
@@ -1075,7 +1075,7 @@ const Login: React.FC = () => {
             </div>
 
             <div>
-              <div className="mb-1.5 flex items-center justify-between">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="student_password" className="form-label !mb-0">
                   Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
                 </label>
@@ -1098,7 +1098,7 @@ const Login: React.FC = () => {
                   required
                   autoComplete="current-password"
                   placeholder="Temporary or personal password"
-                  className="w-full pl-10 pr-10"
+                  className="w-full pl-10 !pr-12"
                   value={password}
                   onKeyUp={handleKeyActivity}
                   onFocus={markHumanInteraction}
@@ -1259,7 +1259,7 @@ const Login: React.FC = () => {
                 </div>
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="recovery_temp_password" className="form-label !mb-0">
                       Initial Temporary Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
                     </label>
@@ -1282,7 +1282,7 @@ const Login: React.FC = () => {
                       required
                       autoComplete="off"
                       placeholder="Original issued temporary password"
-                      className="w-full pl-10 pr-10"
+                      className="w-full pl-10 !pr-12"
                       value={recoveryPassword}
                       onKeyUp={handleKeyActivity}
                       onFocus={markHumanInteraction}
@@ -1368,7 +1368,7 @@ const Login: React.FC = () => {
                 </div>
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="recovery_new_password" className="form-label !mb-0">
                       New Personal Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
                     </label>
@@ -1391,7 +1391,7 @@ const Login: React.FC = () => {
                       required
                       autoComplete="new-password"
                       placeholder="Enter new strong password"
-                      className="w-full pl-10 pr-10"
+                      className="w-full pl-10 !pr-12"
                       value={newPassword}
                       onKeyUp={handleKeyActivity}
                       onChange={(e) => setNewPassword(e.target.value)}

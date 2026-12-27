@@ -278,11 +278,11 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
                 {parsed.missingOptionalEmailCount} Blank Email (Optional)
               </span>
             </div>
-            <span className="text-xs text-[#64748B] dark:text-[#B8C7E8] font-mono">{fileName}</span>
+            <span className="min-w-0 max-w-full break-all text-xs text-[#64748B] dark:text-[#B8C7E8] font-mono">{fileName}</span>
           </div>
 
           {parsed.sheets.length > 0 && (
-            <div className="overflow-x-auto">
+            <div className="table-shell" role="region" aria-label="Parsed Excel sheets summary" tabIndex={0}>
               <table className="min-w-[540px] text-xs">
                 <caption className="sr-only">Parsed Excel sheets summary</caption>
                 <thead>

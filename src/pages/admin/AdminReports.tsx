@@ -1,18 +1,16 @@
 // src/pages/admin/AdminReports.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  FileDown,
   FileSpreadsheet,
   FileText,
-  Printer,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
-import type { PdfReportOptions } from '../../lib/reportFormatters';
 import PageHeader from '../../components/ui/PageHeader';
+import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import TimetableReportPanel from '../../components/timetable/TimetableReportPanel';
 import AdjustmentReportPanel from '../../components/timetable/AdjustmentReportPanel';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -866,7 +864,7 @@ const AdminReports: React.FC = () => {
       {/* Report Selector + Exports Toolbar */}
       <div className="no-print card-fintech !p-5 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-          <div className="flex-1 max-w-xl">
+          <div className="flex-1 min-w-0 max-w-xl">
             <label htmlFor="report-select" className="form-label">Select Report</label>
             <select
               id="report-select"
@@ -881,50 +879,23 @@ const AdminReports: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <PdfPrintButtons
               disabled={reportOutput.rows.length === 0}
-              onClick={() => {
-                setError(null);
-                void import('../../lib/docPrintExport')
-                  .then(({ printReport }) => printReport(reportPdfOptions as PdfReportOptions))
-                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to open print preview.')));
-              }}
-              className="btn-fintech-secondary text-xs"
-            >
-              <Printer className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-              <span>Print</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={reportOutput.rows.length === 0}
-              onClick={() => {
-                setError(null);
-                void import('../../lib/pdfExport')
-                  .then(({ downloadTablePdf }) => downloadTablePdf(reportPdfOptions as PdfReportOptions))
-                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate PDF report.')));
-              }}
-              className="btn-fintech text-xs"
-            >
-              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Save as PDF</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={reportOutput.rows.length === 0}
-              onClick={() => {
-                setError(null);
-                void import('../../lib/docPrintExport')
-                  .then(({ downloadTableDoc }) => downloadTableDoc(reportPdfOptions as PdfReportOptions))
-                  .catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate DOC report.')));
-              }}
-              className="btn-fintech-secondary text-xs"
-            >
-              <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-              <span>Export DOC</span>
-            </button>
+              instituteName={reportPdfOptions.instituteName}
+              title={reportPdfOptions.title}
+              subtitle={reportPdfOptions.subtitle}
+              academicLevel={reportPdfOptions.academicLevel}
+              department={reportPdfOptions.department}
+              branchId={reportPdfOptions.branchId}
+              branches={reportPdfOptions.branches}
+              academicYear={reportPdfOptions.academicYear}
+              semester={reportPdfOptions.semester}
+              reportClassName={reportPdfOptions.className}
+              periodLabel={reportPdfOptions.periodLabel}
+              columns={reportPdfOptions.columns}
+              rows={reportPdfOptions.rows}
+              filename={reportPdfOptions.filename}
+            />
 
             <button
               type="button"
@@ -1085,7 +1056,7 @@ const AdminReports: React.FC = () => {
               <input id="rep-daily" type="date" value={dailyDate} onChange={(e) => setDailyDate(e.target.value)} className="w-full" />
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:col-span-2">
               <div>
                 <label htmlFor="rep-from" className="form-label">From Date</label>
                 <input id="rep-from" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full" />
@@ -1103,7 +1074,7 @@ const AdminReports: React.FC = () => {
       <section className="card-fintech space-y-4">
         <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
                 {instituteName}
               </div>

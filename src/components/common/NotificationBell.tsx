@@ -191,7 +191,7 @@ const NotificationBell: React.FC = () => {
           aria-label="In-app notifications"
           className="fixed inset-x-3 top-[4.5rem] z-50 rounded-xl border border-[#CBD5E1] bg-white p-3.5 shadow-2xl dark:border-[#1E3A8A] dark:bg-[#0B122C] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5 dark:border-[#1E3A8A]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5 dark:border-[#1E3A8A]">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
                 Notifications

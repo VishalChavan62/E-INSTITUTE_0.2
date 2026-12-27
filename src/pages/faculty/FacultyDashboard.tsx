@@ -116,14 +116,14 @@ const FacultyDashboard: React.FC = () => {
         setFacultyId(ctx.facultyId);
         let ttRes = await supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name),subject:subject_id(id,subject_type)')
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,original_faculty_id,classroom:classroom_id(id,name),subject:subject_id(id,subject_type)')
           .eq('faculty_id', ctx.facultyId)
           .order('day_of_week')
           .order('start_time');
         if (ttRes.error && String(ttRes.error?.code ?? '') === 'PGRST200') {
           ttRes = (await supabase
             .from('timetables')
-            .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,classroom:classroom_id(id,name)')
+            .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,adjusted_at,original_faculty_id,classroom:classroom_id(id,name)')
             .eq('faculty_id', ctx.facultyId)
             .order('day_of_week')
             .order('start_time')) as any;
@@ -241,7 +241,7 @@ const FacultyDashboard: React.FC = () => {
       if (d) dayCounts.set(d, (dayCounts.get(d) ?? 0) + 1);
       const sub = String(t.subject_name ?? '').trim();
       if (sub) subjectCounts.set(sub, (subjectCounts.get(sub) ?? 0) + 1);
-      if (t.adjusted_at) adjustedCount += 1;
+      if (t.adjusted_at || t.original_faculty_id) adjustedCount += 1;
     });
 
     const uniqueSubjects = new Set(allocations.map((a) => String(a.subject_name ?? '').trim()).filter(Boolean));
@@ -301,10 +301,10 @@ const FacultyDashboard: React.FC = () => {
           <StatCard label="Weekly Lectures" value={facMetrics.weeklyLectures} accent="cyan" hint="Filtered timetable slots" />
           <StatCard label={`Today (${facMetrics.todayName})`} value={facMetrics.todayLectures} accent="purple" hint="Scheduled today" />
           <StatCard
-            label="Adjusted Slots"
+            label="Legacy Pre-042 Overrides"
             value={facMetrics.adjustedCount}
             accent={facMetrics.adjustedCount > 0 ? 'magenta' : 'emerald'}
-            hint={facMetrics.adjustedCount > 0 ? 'Assigned replacements' : 'Standard schedule'}
+            hint={facMetrics.adjustedCount > 0 ? 'Old 007 in-place marker (read-only)' : 'Standard weekly schedule'}
           />
         </div>
       )}
@@ -418,7 +418,7 @@ const FacultyDashboard: React.FC = () => {
                         </div>
                       )}
                     </div>
-                    <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="no-print flex flex-wrap items-center gap-2 max-w-full">
                       {slot.kind === 'REGULAR' && !isLectureDateTimePastIst(scheduleDate, slot.end_time) && (
                         <button
                           type="button"
@@ -578,7 +578,7 @@ const FacultyDashboard: React.FC = () => {
                 t.day_of_week,
                 t.start_time?.slice(0, 5) ?? '-',
                 t.end_time?.slice(0, 5) ?? '-',
-                `${t.subject_name}${t.adjusted_at ? ' (Adjusted)' : ''}`,
+                `${t.subject_name}${t.adjusted_at || t.original_faculty_id ? ' (Legacy Pre-042 Override)' : ''}`,
                 `${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`,
               ])}
               filename="faculty_timetable"
@@ -601,7 +601,7 @@ const FacultyDashboard: React.FC = () => {
             <div className="space-y-2.5 md:hidden">
               {filteredTimetable.map((t) => (
                 <div key={t.id} className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-[#2563EB] dark:text-[#00E5FF]">
                       {t.day_of_week}
                     </span>
@@ -611,7 +611,7 @@ const FacultyDashboard: React.FC = () => {
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">{t.subject_name}</span>
-                    {t.adjusted_at && <span className="badge-green">Adjusted</span>}
+                    {(t.adjusted_at || t.original_faculty_id) && <span className="badge-amber">Legacy Pre-042 Override</span>}
                   </div>
                   <div className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
                     {`${t.year ? `${t.year} / ` : ''}${t.branch} / ${formatSemesterLabel(t.semester, semesters, 'short')} / ${t.class_name}`}
@@ -663,9 +663,9 @@ const FacultyDashboard: React.FC = () => {
                       </td>
                       <td>
                         <span className="font-semibold text-[#2563EB] dark:text-[#00E5FF]">{t.subject_name}</span>
-                        {t.adjusted_at && (
-                          <span className="ml-2 badge-green">
-                            Adjusted
+                        {(t.adjusted_at || t.original_faculty_id) && (
+                          <span className="ml-2 badge-amber">
+                            Legacy Pre-042 Override
                           </span>
                         )}
                       </td>

@@ -94,6 +94,7 @@ const StudentCredentialModal: React.FC<StudentCredentialModalProps> = ({
       open={Boolean(student)}
       onClose={onClose}
       title={isReissue ? 'Reissue Student Login Credential' : 'Issue Student Login Credential'}
+      maxWidthClass="max-w-lg"
     >
       {student && (
         <div className="space-y-4 text-xs sm:text-sm">

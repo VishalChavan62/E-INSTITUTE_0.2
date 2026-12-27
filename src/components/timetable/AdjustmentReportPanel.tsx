@@ -321,7 +321,7 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
       )}
       {error && <p role="alert" className="alert-error text-xs">{error}</p>}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <div className="rounded-xl border border-[#CBD5E1] bg-white p-3 dark:border-[#3B82F6]/25 dark:bg-[#111B40]">
           <div className="text-[11px] font-semibold text-[#475569] dark:text-[#B8C7E8]">Total</div>
           <div className="mt-1 text-xl font-bold tabular-nums text-[#0B122C] dark:text-[#F4F7FF]">{totals.total}</div>
@@ -383,12 +383,12 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          <select aria-label="Academic year filter" value={yearFilter} onChange={(e) => setYearFilter(e.target.value)} className="text-xs">
+          <select aria-label="Academic year filter" value={yearFilter} onChange={(e) => setYearFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Academic Years</option>
             {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
           </select>
-          <input aria-label="From date" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="text-xs" />
-          <input aria-label="To date" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="text-xs" />
+          <input aria-label="From date" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-full min-w-0 text-xs" />
+          <input aria-label="To date" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="w-full min-w-0 text-xs" />
           {mode !== 'HOD' && (
             <BranchSelect
               id="adjrep-branch"
@@ -400,19 +400,19 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
               academicLevel="ALL"
             />
           )}
-          <select aria-label="Faculty filter" value={facultyFilter} onChange={(e) => setFacultyFilter(e.target.value)} className="text-xs">
+          <select aria-label="Faculty filter" value={facultyFilter} onChange={(e) => setFacultyFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Faculty</option>
             {facultyOptions.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
-          <select aria-label="Subject filter" value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)} className="text-xs">
+          <select aria-label="Subject filter" value={subjectFilter} onChange={(e) => setSubjectFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Subjects</option>
             {subjectOptions.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
-          <select aria-label="Semester filter" value={semesterFilter} onChange={(e) => setSemesterFilter(e.target.value)} className="text-xs">
+          <select aria-label="Semester filter" value={semesterFilter} onChange={(e) => setSemesterFilter(e.target.value)} className="w-full min-w-0 text-xs">
             <option value="">All Semesters</option>
             {semesterOptions.map((s) => <option key={s} value={s}>{formatSemesterLabel(s, semesters, 'short')}</option>)}
           </select>
-          <select aria-label="Status filter" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'ALL' | FacultyAdjustmentStatus)} className="text-xs">
+          <select aria-label="Status filter" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'ALL' | FacultyAdjustmentStatus)} className="w-full min-w-0 text-xs">
             <option value="ALL">All Statuses</option>
             <option value="PENDING">Pending</option>
             <option value="ACCEPTED">Accepted</option>

@@ -160,18 +160,18 @@ const HodFacultyReportsPage: React.FC = () => {
     const rows =
       reportMode === 'FACULTY_LIST'
         ? facultyList.map((f) => ({
-            name: f.name,
-            email: f.email,
-            department: f.department ?? '',
-          }))
+          name: f.name,
+          email: f.email,
+          department: f.department ?? '',
+        }))
         : defaulters.map((d) => ({
-            name: d.faculty?.name ?? '',
-            email: d.faculty?.email ?? '',
-            department: d.faculty?.department ?? '',
-            reason: d.reason,
-            period_type: d.period_type,
-            report_date: d.report_date,
-          }));
+          name: d.faculty?.name ?? '',
+          email: d.faculty?.email ?? '',
+          department: d.faculty?.department ?? '',
+          reason: d.reason,
+          period_type: d.period_type,
+          report_date: d.report_date,
+        }));
     void generateReportFromTemplate(tpl, rows, {
       academicLevel: hodScope?.academicLevel ?? 'ALL',
       department: hodScope?.branchName ?? null,
@@ -200,11 +200,11 @@ const HodFacultyReportsPage: React.FC = () => {
               reportMode === 'FACULTY_LIST'
                 ? facultyList.map((f) => [f.name, f.email, f.department ?? '-'])
                 : defaulters.map((d) => [
-                    d.faculty?.name ?? '-',
-                    d.reason,
-                    d.period_type,
-                    d.report_date,
-                  ])
+                  d.faculty?.name ?? '-',
+                  d.reason,
+                  d.period_type,
+                  d.report_date,
+                ])
             }
             filename={reportMode === 'FACULTY_LIST' ? 'hod_faculty_list_report' : 'hod_faculty_defaulter_report'}
           />
@@ -214,7 +214,7 @@ const HodFacultyReportsPage: React.FC = () => {
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}
 
-      <div className="no-print card-fintech grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+      <div className="no-print card-fintech grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 sm:items-end">
         <div>
           <label htmlFor="hod-fr-mode" className="form-label">Report Type</label>
           <select
@@ -246,7 +246,7 @@ const HodFacultyReportsPage: React.FC = () => {
             type="button"
             disabled={!selectedTemplateId}
             onClick={handleGenerate}
-            className="btn-fintech w-full disabled:opacity-50"
+            className="btn-fintech w-full sm:col-span-2 lg:col-span-1 disabled:opacity-50"
           >
             Generate &amp; Download Report
           </button>
@@ -256,7 +256,7 @@ const HodFacultyReportsPage: React.FC = () => {
       {/* Add Faculty Defaulter */}
       <form onSubmit={handleAddDefaulter} className="no-print card-fintech space-y-4">
         <h2 className="section-title">Record Faculty Defaulter Entry</h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sm:items-end">
           <div>
             <label htmlFor="hod-fr-fac" className="form-label">Faculty Member *</label>
             <select

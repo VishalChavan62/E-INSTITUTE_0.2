@@ -442,7 +442,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
 
       {legacyCount > 0 && (
         <div role="status" className="alert-warn text-xs sm:text-sm">
-          <strong>Legacy Adjustments Detected:</strong> {legacyCount} timetable row(s) still carry older in-place adjustment markers (`original_faculty_id` / `adjusted_at`). Existing records were preserved unchanged for manual review.
+          <strong>Legacy Pre-042 Overrides Detected:</strong> {legacyCount} timetable row(s) still carry older in-place adjustment markers (`original_faculty_id` / `adjusted_at`). Existing records were preserved unchanged for manual review.
         </div>
       )}
 

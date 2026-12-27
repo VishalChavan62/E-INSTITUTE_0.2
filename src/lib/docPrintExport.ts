@@ -5,6 +5,8 @@ import {
   buildWordReportHtml,
   loadReportImages,
   PdfReportOptions,
+  REPORT_TEMPLATE_CONFIG,
+  shouldUseLandscape,
 } from './reportFormatters';
 
 export function sanitizeBaseFilename(title: string, filename?: string): string {
@@ -42,9 +44,7 @@ export const printReport = async (options?: PdfReportOptions): Promise<void> => 
 
   const assets = await loadReportImages();
   const html = buildPrintReportHtml(options, assets);
-  const isLandscape =
-    options.orientation === 'landscape' ||
-    (options.orientation !== 'portrait' && options.columns.length > 7);
+  const isLandscape = shouldUseLandscape(options);
 
   let portal = document.getElementById('e-institute-print-portal');
   if (!portal) {
@@ -60,7 +60,7 @@ export const printReport = async (options?: PdfReportOptions): Promise<void> => 
     pageStyle.id = 'einst-print-page-style';
     document.head.appendChild(pageStyle);
   }
-  pageStyle.textContent = `@media print { @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: 11mm 12mm 14mm 12mm; } }`;
+  pageStyle.textContent = `@media print { @page { size: A4 ${isLandscape ? 'landscape' : 'portrait'}; margin: ${REPORT_TEMPLATE_CONFIG.layout.printPageMarginCss}; } }`;
 
   document.body.classList.add('einst-formatted-print');
 

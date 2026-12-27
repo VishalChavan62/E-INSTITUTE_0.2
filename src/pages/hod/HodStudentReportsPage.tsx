@@ -247,7 +247,7 @@ const HodStudentReportsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           <div>
             <label htmlFor="hod-sr-year" className="form-label">Academic Year</label>
             <AcademicYearSelect
@@ -345,13 +345,14 @@ const HodStudentReportsPage: React.FC = () => {
             />
             <span>Defaulters Only (&lt; 75% attendance)</span>
           </label>
-          <div className="flex flex-wrap items-end gap-2.5">
-            <div>
+          <div className="flex flex-wrap items-end gap-2.5 w-full sm:w-auto">
+            <div className="w-full min-w-0 sm:w-auto sm:max-w-xs">
               <label htmlFor="hod-sr-tpl" className="form-label">Custom Template</label>
               <select
                 id="hod-sr-tpl"
                 value={selectedTemplateId}
                 onChange={(e) => setSelectedTemplateId(e.target.value)}
+                className="w-full"
               >
                 <option value="">Select Uploaded Report Format</option>
                 {templates.map((t) => (

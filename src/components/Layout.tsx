@@ -439,7 +439,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                 onClick={toggleSidebarCollapsed}
                 aria-label={sidebarCollapsed ? 'Expand sidebar navigation' : 'Collapse sidebar navigation'}
                 title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className="hidden lg:inline-flex h-11 w-11 mx-auto items-center justify-center rounded-lg text-[#475569] hover:bg-[#EFF6FF] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:bg-[#111B40] dark:hover:text-[#00E5FF]"
+                className={`hidden lg:inline-flex h-11 w-11 items-center justify-center rounded-lg text-[#475569] hover:bg-[#EFF6FF] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:bg-[#111B40] dark:hover:text-[#00E5FF] ${sidebarCollapsed ? 'mx-auto' : ''}`}
               >
                 {sidebarCollapsed ? (
                   <PanelLeftOpen className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
@@ -702,7 +702,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         {/* Main Content Viewport */}
         <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 bg-transparent focus:outline-none">
           <div
-            className={`mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-7 ${
+            className={`mx-auto w-full max-w-7xl 2xl:max-w-[1520px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-7 ${
               mobileTabs.length > 0 ? 'pb-24 md:pb-7' : ''
             }`}
           >

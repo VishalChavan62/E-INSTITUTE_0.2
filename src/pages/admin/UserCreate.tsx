@@ -258,8 +258,8 @@ const UserCreate: React.FC = () => {
     const effectiveFacPrimaryId =
       role === 'FACULTY'
         ? (facultyPrimaryBranchId && facultyBranchIds.includes(facultyPrimaryBranchId)
-            ? facultyPrimaryBranchId
-            : (facultyBranchIds[0] ?? ''))
+          ? facultyPrimaryBranchId
+          : (facultyBranchIds[0] ?? ''))
         : branchId;
     const selectedStaffBranch = isStaffRole
       ? (branches.find((b) => b.id === effectiveFacPrimaryId) ?? null)
@@ -419,7 +419,7 @@ const UserCreate: React.FC = () => {
       {error && <div role="alert" className="alert-error max-w-lg">{error}</div>}
       {notice && <div role="status" className="alert-success max-w-lg">{notice}</div>}
 
-      <form onSubmit={handleSubmit} className="card-fintech max-w-lg space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className={`card-fintech space-y-4 ${role === 'FACULTY' ? 'max-w-2xl' : 'max-w-lg'}`} noValidate>
         <div>
           <label htmlFor="create-user-email" className="form-label">
             Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
@@ -545,7 +545,7 @@ const UserCreate: React.FC = () => {
                       aria-label="Primary home branch"
                       value={facultyPrimaryBranchId}
                       onChange={(e) => setFacultyPrimaryBranchId(e.target.value)}
-                      className="text-xs"
+                      className="w-full max-w-full sm:w-auto text-xs"
                     >
                       {facultyBranchIds.map((bid) => {
                         const b = branches.find((br) => br.id === bid);
@@ -573,17 +573,17 @@ const UserCreate: React.FC = () => {
                           isLinkingExistingFaculty && existingFacultyMatch?.assignedBranchIds.includes(b.id)
                         );
                         return (
-                          <label key={b.id} className="flex items-center justify-between gap-2 text-xs text-[#0B122C] dark:text-[#F4F7FF] cursor-pointer">
-                            <span className="flex items-center gap-2">
+                          <label key={b.id} className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#0B122C] dark:text-[#F4F7FF] cursor-pointer">
+                            <span className="flex min-w-0 items-center gap-2">
                               <input
                                 type="checkbox"
                                 checked={checked}
                                 onChange={() => toggleFacultyBranch(b.id)}
                               />
-                              <span>{b.branch_name} ({b.branch_code})</span>
+                              <span className="break-words">{b.branch_name} ({b.branch_code})</span>
                             </span>
                             {alreadyAssigned && (
-                              <span className="text-[10px] font-bold uppercase text-[#2563EB] dark:text-[#00E5FF]">
+                              <span className="shrink-0 text-[10px] font-bold uppercase text-[#2563EB] dark:text-[#00E5FF]">
                                 Already Assigned
                               </span>
                             )}

@@ -82,7 +82,7 @@ export const HodNotificationPopover: React.FC<HodNotificationPopoverProps> = ({ 
           id={panelId}
           role="region"
           aria-label="Actionable notifications"
-          className="fixed inset-x-4 top-20 z-50 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-96 rounded-xl border border-[#CBD5E1] bg-white p-3.5 shadow-xl dark:border-[#1E3A8A] dark:bg-[#0B122C]"
+          className="fixed inset-x-4 top-20 z-50 lg:absolute lg:inset-x-auto lg:right-0 lg:top-full lg:mt-2 lg:w-96 rounded-xl border border-[#CBD5E1] bg-white p-3.5 shadow-xl dark:border-[#1E3A8A] dark:bg-[#0B122C]"
         >
           <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2.5 dark:border-[#1E3A8A]">
             <h2 className="text-sm font-bold text-[#0B122C] dark:text-[#F4F7FF]">
