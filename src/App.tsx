@@ -28,6 +28,7 @@ const CampusSettingsPage = lazy(() => import('./pages/admin/CampusSettingsPage')
 const BranchesPage = lazy(() => import('./pages/admin/BranchesPage'));
 const AdminStudentsPage = lazy(() => import('./pages/admin/AdminStudentsPage'));
 const InstituteSessionsPage = lazy(() => import('./pages/admin/InstituteSessionsPage'));
+const AdminMasterTimetablePage = lazy(() => import('./pages/admin/AdminMasterTimetablePage'));
 
 const HodDashboard = lazy(() => import('./pages/hod/HodDashboard'));
 const HodFacultyList = lazy(() => import('./pages/hod/HodFacultyPage').then((m) => ({ default: m.HodFacultyList })));
@@ -35,6 +36,7 @@ const HodFacultyForm = lazy(() => import('./pages/hod/HodFacultyPage').then((m) 
 const HodStudentsPage = lazy(() => import('./pages/hod/HodStudentsPage'));
 const HodAllocationsPage = lazy(() => import('./pages/hod/HodAllocationsPage'));
 const HodTimetablePage = lazy(() => import('./pages/hod/HodTimetablePage'));
+const HodMasterTimetablePage = lazy(() => import('./pages/hod/HodMasterTimetablePage'));
 const HodAdjustmentsPage = lazy(() => import('./pages/hod/HodAdjustmentsPage'));
 const HodStudentReportsPage = lazy(() => import('./pages/hod/HodStudentReportsPage'));
 const HodFacultyReportsPage = lazy(() => import('./pages/hod/HodFacultyReportsPage'));
@@ -275,6 +277,14 @@ const App: React.FC = () => {
           }
         />
         <Route
+          path="/admin/master-timetable"
+          element={
+            <ProtectedRoute allowedRoles={['ADMIN']}>
+              <AdminMasterTimetablePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/admin/reports"
           element={
             <ProtectedRoute allowedRoles={['ADMIN']}>
@@ -345,6 +355,14 @@ const App: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['HOD']}>
               <HodTimetablePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hod/master-timetable"
+          element={
+            <ProtectedRoute allowedRoles={['HOD']}>
+              <HodMasterTimetablePage />
             </ProtectedRoute>
           }
         />

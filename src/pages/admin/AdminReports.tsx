@@ -13,6 +13,8 @@ import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
 import type { PdfReportOptions } from '../../lib/reportFormatters';
 import PageHeader from '../../components/ui/PageHeader';
+import TimetableReportPanel from '../../components/timetable/TimetableReportPanel';
+import AdjustmentReportPanel from '../../components/timetable/AdjustmentReportPanel';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import { AcademicYearSelect, SemesterMigrationNotice, SemesterSelect } from '../../components/common/SemesterSelect';
 import {
@@ -117,6 +119,7 @@ const AdminReports: React.FC = () => {
   const [practicals, setPracticals] = useState<AdminPracticalRow[]>([]);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semMigrationPending, setSemMigrationPending] = useState(false);
+  const [adminReportSection, setAdminReportSection] = useState<'INSTITUTE' | 'TIMETABLE' | 'ADJUSTMENTS'>('INSTITUTE');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -805,18 +808,52 @@ const AdminReports: React.FC = () => {
         title="Institute Reports"
         backTo="/admin"
         actions={
-          <>
-            <button type="button" onClick={loadData} className="btn-fintech-secondary text-xs">
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>Refresh</span>
-            </button>
-            <button type="button" onClick={resetFilters} className="btn-fintech-secondary text-xs">
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Clear Filters</span>
-            </button>
-          </>
+          adminReportSection === 'INSTITUTE' ? (
+            <>
+              <button type="button" onClick={loadData} className="btn-fintech-secondary text-xs">
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+              <button type="button" onClick={resetFilters} className="btn-fintech-secondary text-xs">
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Clear Filters</span>
+              </button>
+            </>
+          ) : undefined
         }
       />
+
+      <div role="tablist" aria-label="Admin report sections" className="no-print flex flex-wrap gap-2">
+        {(
+          [
+            ['INSTITUTE', 'Institute Reports'],
+            ['TIMETABLE', 'Timetable Reports'],
+            ['ADJUSTMENTS', 'Faculty Adjustment Reports'],
+          ] as const
+        ).map(([k, lbl]) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={adminReportSection === k}
+            onClick={() => setAdminReportSection(k)}
+            className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition ${
+              adminReportSection === k
+                ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+                : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] hover:text-[#1D4ED8] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+            }`}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {adminReportSection === 'TIMETABLE' ? (
+        <TimetableReportPanel mode="ADMIN" embedded />
+      ) : adminReportSection === 'ADJUSTMENTS' ? (
+        <AdjustmentReportPanel mode="ADMIN" embedded />
+      ) : (
+        <>
 
       <SemesterMigrationNotice show={semMigrationPending} />
       {error && <div role="alert" className="alert-error no-print">{error}</div>}
@@ -1147,6 +1184,8 @@ const AdminReports: React.FC = () => {
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 };

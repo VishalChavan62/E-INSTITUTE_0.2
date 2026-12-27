@@ -8,6 +8,7 @@ import { AcademicLevel, BranchRow, fetchAllPages, fetchBranchesSafe, isSameCours
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
 import { fetchActiveSubjectAllocationsSafe, mutateWithOptionalFields } from '../../lib/subjectHelpers';
 import { BranchSelect, CourseTypeSelect } from '../../components/common/BranchSubjectSelect';
+import MultiBranchTimetableForm from '../../components/timetable/MultiBranchTimetableForm';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -50,6 +51,7 @@ const TimetableManagePage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [createMode, setCreateMode] = useState<'SINGLE' | 'MULTI'>('SINGLE');
 
   const [form, setForm] = useState({
     academic_level: '' as '' | AcademicLevel,
@@ -434,6 +436,46 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
           message="HOD subject and faculty allocations must be added before scheduling lectures."
         />
       ) : (
+        <div className="space-y-4">
+          <div role="tablist" aria-label="Timetable creation mode" className="no-print flex flex-wrap gap-2">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={createMode === 'SINGLE'}
+              onClick={() => setCreateMode('SINGLE')}
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                createMode === 'SINGLE'
+                  ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+                  : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+              }`}
+            >
+              Single Branch
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={createMode === 'MULTI'}
+              onClick={() => setCreateMode('MULTI')}
+              className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-semibold transition ${
+                createMode === 'MULTI'
+                  ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+                  : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+              }`}
+            >
+              Multi-Branch Bulk
+            </button>
+          </div>
+
+          {createMode === 'MULTI' ? (
+            <MultiBranchTimetableForm
+              branches={branches}
+              entries={entries}
+              classroomOpts={classroomOpts}
+              subjectAllocs={subjectAllocs}
+              semesters={semesters}
+              onSaved={loadData}
+            />
+          ) : (
         <form onSubmit={handleSubmit} className="no-print space-y-4 card-fintech">
           <h2 className="section-title">Schedule Master Timetable Lecture</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -674,6 +716,8 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
             </button>
           </div>
         </form>
+          )}
+        </div>
       )}
 
       {loading ? (
