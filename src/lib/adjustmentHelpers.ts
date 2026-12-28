@@ -4,11 +4,9 @@ import {
   AcademicLevel,
   AdminFacultyRow,
   BranchRow,
-  facultyMatchesBranch,
   fetchAllPages,
   isMissingColumnError,
   isMissingRpcError,
-  isSameCourseBranch,
 } from './adminHelpers';
 import { sanitizeErrorMessage } from './security';
 
@@ -226,8 +224,8 @@ export function isAdjustmentTableMissingError(error: any): boolean {
 }
 
 /**
- * Computes eligible same-branch replacement faculty for a lecture on a specific date.
- * NEVER falls back to unrelated branches.
+ * Computes eligible active replacement faculty across the entire institute for a lecture on a specific date.
+ * Excludes only the original faculty and inactive accounts; checks schedule & ACCEPTED adjustment clashes.
  */
 export function computeReplacementAvailability(params: {
   lecture: TimetableLectureRow;
@@ -244,34 +242,10 @@ export function computeReplacementAvailability(params: {
     allLectures,
     activeAdjustmentsForDate,
     allFaculty,
-    facultyBranchesMap,
-    branches,
   } = params;
 
   const weekday = getWeekdayFromIsoDate(adjustmentDate);
   if (!weekday || weekday === 'Sunday') return [];
-
-  const lectureBranch =
-    branches.find((b) =>
-      lecture.branch_id
-        ? b.id === lecture.branch_id
-        : isSameCourseBranch(
-            {
-              branch_id: lecture.branch_id,
-              academic_level: lecture.academic_level,
-              branchName: lecture.branch,
-            },
-            {
-              branch_id: b.id,
-              academic_level: b.academic_level,
-              branchName: b.branch_name,
-            },
-            branches
-          )
-    ) ?? null;
-
-  // Fail closed: if branch cannot be resolved uniquely, do not guess across Diploma/Degree
-  if (!lectureBranch) return [];
 
   const lectureById = new Map(allLectures.map((l) => [l.id, l]));
   // Only ACCEPTED adjustments free an outgoing slot or block an incoming substitute slot
@@ -286,7 +260,7 @@ export function computeReplacementAvailability(params: {
 
   const eligible = allFaculty.filter((f) => {
     if (f.id === lecture.faculty_id) return false;
-    return facultyMatchesBranch(f, lectureBranch, facultyBranchesMap, branches);
+    return String(f.account_status ?? 'ACTIVE').trim().toUpperCase() === 'ACTIVE';
   });
 
   return eligible

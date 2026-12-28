@@ -635,7 +635,7 @@ const FacultyAdjustmentsInbox: React.FC<FacultyAdjustmentsInboxProps> = ({
           if (acceptConfirmTarget) void handleDecision(acceptConfirmTarget.id, 'ACCEPTED');
         }}
         title="Accept Adjustment Request"
-        message={`Accept responsibility for "${getSingleRel(acceptConfirmTarget?.timetable)?.subject_name ?? 'lecture'}" on ${acceptConfirmTarget?.adjustment_date ?? ''}? Conflict, subject allocation, and completion checks will run atomically.`}
+        message={`Accept responsibility for "${getSingleRel(acceptConfirmTarget?.timetable)?.subject_name ?? 'lecture'}" on ${acceptConfirmTarget?.adjustment_date ?? ''}? Active account, conflict, and completion checks will run atomically.`}
         confirmLabel="Confirm Accept"
         variant="primary"
         loading={Boolean(acceptConfirmTarget && respondingId === acceptConfirmTarget.id)}

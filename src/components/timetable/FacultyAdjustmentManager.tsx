@@ -421,7 +421,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
         subtitle={
           mode === 'HOD' && hodScope && !hodScope.invalid
             ? formatHodScopeLabel(hodScope)
-            : 'Send same-branch substitute requests. Responsibility transfers only after substitute acceptance.'
+            : 'Send substitute requests to any active institute faculty. Responsibility transfers only after substitute acceptance.'
         }
         badge={<span className="badge-amethyst tabular-nums">{openCount} open</span>}
         backTo={mode === 'HOD' ? '/hod' : '/timetable-coordinator'}
@@ -612,7 +612,7 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
 
             <div className="sm:col-span-2">
               <label htmlFor="adj-replacement" className="form-label">
-                Eligible Same-Branch Replacement Faculty *
+                Replacement Faculty (Any Branch) *
               </label>
               <select
                 id="adj-replacement"
@@ -632,9 +632,9 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
                     : selectedLectureOpenAdj
                       ? `Cancel existing ${selectedLectureOpenAdj.status} adjustment first`
                       : replacementOptions.length === 0
-                        ? 'No eligible same-branch faculty found'
+                        ? 'No other active faculty found'
                         : availableReplacementCount === 0
-                          ? 'All same-branch faculty are busy in this slot'
+                          ? 'All active faculty are busy in this slot'
                           : 'Select Available Replacement Faculty'}
                 </option>
                 {replacementOptions.map((opt) => (
@@ -652,12 +652,12 @@ const FacultyAdjustmentManager: React.FC<FacultyAdjustmentManagerProps> = ({ mod
               </select>
               {selectedLecture && !selectedLectureOpenAdj && replacementOptions.length === 0 && (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                  No eligible replacement faculty exists in this lecture&apos;s branch. Cross-branch substitution is blocked.
+                  No other active replacement faculty accounts exist in the institute.
                 </p>
               )}
               {selectedLecture && !selectedLectureOpenAdj && replacementOptions.length > 0 && availableReplacementCount === 0 && (
                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                  Every same-branch faculty member has a conflicting lecture or adjustment during this time slot.
+                  Every active faculty member has a conflicting lecture or adjustment during this time slot.
                 </p>
               )}
             </div>

@@ -232,7 +232,7 @@ const RequestAdjustmentModal: React.FC<RequestAdjustmentModalProps> = ({
             <div>
               <label htmlFor="f2f-adj-faculty" className="form-label inline-flex items-center gap-1.5">
                 <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Eligible Subject Faculty *
+                Replacement Faculty (Any Branch) *
               </label>
               {loadingEligible ? (
                 <LoadingSkeleton rows={2} />
@@ -250,10 +250,10 @@ const RequestAdjustmentModal: React.FC<RequestAdjustmentModalProps> = ({
                   >
                     <option value="">
                       {eligible.length === 0
-                        ? 'No same-branch faculty hold an active allocation for this subject'
+                        ? 'No other active faculty available in the institute'
                         : availableCount === 0
-                          ? 'All eligible faculty have conflicting lectures/requests'
-                          : 'Select Eligible Faculty'}
+                          ? 'All active faculty have conflicting lectures/requests'
+                          : 'Select Replacement Faculty'}
                     </option>
                     {eligible.map((f) => (
                       <option key={f.faculty_id} value={f.faculty_id} disabled={!f.available}>
@@ -265,7 +265,7 @@ const RequestAdjustmentModal: React.FC<RequestAdjustmentModalProps> = ({
                   </select>
                   {eligible.length === 0 && (
                     <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                      Eligibility requires an active allocation for this subject in the same branch, academic level, and semester.
+                      Any active faculty from any branch who is free during this slot can be selected.
                     </p>
                   )}
                 </>
