@@ -7,6 +7,7 @@ import {
   facultyMatchesBranch,
   fetchAllPages,
   isMissingColumnError,
+  isMissingRpcError,
   isSameCourseBranch,
 } from './adminHelpers';
 import { sanitizeErrorMessage } from './security';
@@ -551,6 +552,13 @@ export async function getEligibleAdjustmentFacultyRpc(
   });
 
   if (error) {
+    if (isMissingRpcError(error, 'get_eligible_adjustment_faculty')) {
+      return {
+        data: [],
+        error:
+          'Faculty adjustment eligibility service is unavailable (Migration 044 not applied or schema cache pending reload). Contact your administrator.',
+      };
+    }
     return {
       data: [],
       error: sanitizeErrorMessage(error, 'Failed to load eligible replacement faculty.'),
