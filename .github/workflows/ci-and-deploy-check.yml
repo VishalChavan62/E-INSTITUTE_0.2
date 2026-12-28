@@ -1,0 +1,56 @@
+name: CI & Production Verification Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Production Vite build
+        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+
+  # Optional post-deploy smoke probe & rollback gate:
+  # Enable by configuring GitHub repository variable PROD_HEALTH_URL (e.g. https://<app>.vercel.app/api/health).
+  # Never trigger automatic destructive database rollbacks from CI.
+  smoke-probe:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PROD_HEALTH_URL != ''
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify live /api/health endpoint
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS -o /tmp/health.json -w "%{http_code}" --max-time 10 "${{ vars.PROD_HEALTH_URL }}" || echo "000")
+            echo "Attempt $i -> HTTP $code"
+            if [ "$code" = "200" ]; then
+              grep -q '"ok":true' /tmp/health.json && exit 0
+            fi
+            sleep 10
+          done
+          echo "Production health check failed; trigger Vercel instant rollback to previous known-good deployment."
+          exit 1

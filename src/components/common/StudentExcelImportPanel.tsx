@@ -19,6 +19,7 @@ import {
 } from '../../lib/security';
 import { SemesterRow } from '../../lib/semesterHelpers';
 import {
+  downloadStudentImportTemplate,
   ExistingStudentScopeRef,
   inferCourseTypeFromWorkbook,
   ParsedWorkbookResult,
@@ -49,7 +50,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
   onImportCompleted,
 }) => {
   const lockedCourseType: AcademicLevel | null =
-    mode === 'HOD' && hodScope && !hodScope.invalid ? hodScope.academicLevel : null;
+    mode === 'HOD' && hodScope && !hodScope.invalid && !hodScope.isGroupHod ? hodScope.academicLevel : null;
 
   const [courseType, setCourseType] = useState<AcademicLevel>(lockedCourseType ?? 'DIPLOMA');
   const effectiveCourseType = lockedCourseType ?? courseType;
@@ -122,7 +123,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
 
     try {
       const buf = await file.arrayBuffer();
-      if (mode === 'ADMIN') {
+      if (mode === 'ADMIN' || hodScope?.isGroupHod) {
         const XLSX = await import('xlsx');
         const wb = XLSX.read(buf, { type: 'array', bookSheets: true });
         if ((wb.SheetNames?.length ?? 0) > 25) {
@@ -181,7 +182,20 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
     }
   };
 
-  const disabledForHod = mode === 'HOD' && (!hodScope || hodScope.invalid || !hodScope.branchName);
+  const disabledForHod =
+    mode === 'HOD' &&
+    (!hodScope ||
+      hodScope.invalid ||
+      (hodScope.isGroupHod ? (hodScope.assignedBranches?.length ?? 0) === 0 : !hodScope.branchName));
+
+  const handleDownloadTemplate = async (targetLevel: AcademicLevel) => {
+    setFileError(null);
+    try {
+      await downloadStudentImportTemplate(targetLevel, { isGroupHod: Boolean(hodScope?.isGroupHod) });
+    } catch (err) {
+      setFileError(sanitizeErrorMessage(err, 'Unable to download Excel template.'));
+    }
+  };
 
   return (
     <div className="no-print card-fintech space-y-4">
@@ -192,16 +206,52 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
             Student Excel Import
           </h2>
           <p className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
-            Sheets: <code className="font-mono">Branch_Class</code> (e.g. <code className="font-mono">Computer_A</code>). Columns:{' '}
+            Sheets: <code className="font-mono">Branch_Class</code> (e.g. <code className="font-mono">Computer_A</code>
+            {!hodScope?.isGroupHod && (
+              <>
+                , <code className="font-mono">DESH_A</code>
+              </>
+            )}
+            ){' '}or DESH Diploma sheets. Columns:{' '}
             <code className="font-mono">ROLL_NO | NAME | SEMESTER | EMAIL | PASSWORD | ID</code> (leave{' '}
             <code className="font-mono">PASSWORD</code> and <code className="font-mono">ID</code> blank).
           </p>
+          {hodScope?.isGroupHod && (
+            <p className="mt-1 text-[11px] font-medium text-[#1D4ED8] dark:text-[#00E5FF]">
+              DESH Diploma sheets: <code className="font-mono">DESH-Civil-A</code>→DIP-CIVIL ·{' '}
+              <code className="font-mono">DESH-Comp-A</code>→DIP-COMP ·{' '}
+              <code className="font-mono">DESH-Mech-A</code>→DIP-MECH ·{' '}
+              <code className="font-mono">DESH-IF-A</code>→DIP-IF ·{' '}
+              <code className="font-mono">DESH-AIML-A</code>→DIP-AIML (FY · Sem 1–{hodScope.maxSemester ?? 2} only).
+              Degree uses <code className="font-mono">Degree_Students_Template.xlsx</code> (<code className="font-mono">Computer_A</code>, <code className="font-mono">Civil_A</code>, <code className="font-mono">AIML_A</code>, <code className="font-mono">Mechanical_A</code>).
+            </p>
+          )}
         </div>
-        {fileBuffer && (
-          <button type="button" onClick={resetSelection} className="btn-inline-action text-xs">
-            <X className="h-3.5 w-3.5" aria-hidden="true" /> Clear File
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {(!lockedCourseType || lockedCourseType === 'DIPLOMA') && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadTemplate('DIPLOMA')}
+              className="btn-inline-action text-xs"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" /> Diploma Template
+            </button>
+          )}
+          {(!lockedCourseType || lockedCourseType === 'DEGREE') && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadTemplate('DEGREE')}
+              className="btn-inline-action text-xs"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" /> Degree Template
+            </button>
+          )}
+          {fileBuffer && (
+            <button type="button" onClick={resetSelection} className="btn-inline-action text-xs">
+              <X className="h-3.5 w-3.5" aria-hidden="true" /> Clear File
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 items-end">
@@ -225,8 +275,16 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
               disabled={importing}
               className="w-full"
             >
-              <option value="DIPLOMA">Diploma (Semesters 1–6)</option>
-              <option value="DEGREE">Degree (Semesters 1–8)</option>
+              <option value="DIPLOMA">
+                {hodScope?.isGroupHod && hodScope.firstYearOnly
+                  ? `Diploma (FY · Sem 1–${hodScope.maxSemester ?? 2} · 5 DESH branches)`
+                  : 'Diploma (Semesters 1–6)'}
+              </option>
+              <option value="DEGREE">
+                {hodScope?.isGroupHod && hodScope.firstYearOnly
+                  ? `Degree (FY · Sem 1–${hodScope.maxSemester ?? 2} · 4 DESH branches)`
+                  : 'Degree (Semesters 1–8)'}
+              </option>
             </select>
           )}
         </div>
@@ -269,8 +327,13 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
               <span className="badge-neutral tabular-nums">{parsed.totalRecords} Total Rows</span>
               <span className="badge-green tabular-nums">{parsed.readyRows.length} Ready to Import</span>
               <span className="badge-amber tabular-nums">
-                {parsed.skippedExistingRows.length + parsed.duplicateWorkbookCount} Duplicate / Skipped
+                {parsed.skippedExistingRows.length} Already Registered (Skipped)
               </span>
+              {parsed.duplicateWorkbookCount > 0 && (
+                <span className="badge-rose tabular-nums">
+                  {parsed.duplicateWorkbookCount} Workbook Duplicate(s)
+                </span>
+              )}
               <span className={parsed.validationErrors.length > 0 ? 'badge-rose tabular-nums' : 'badge-amethyst tabular-nums'}>
                 {parsed.validationErrors.length} Failed / Errors
               </span>
@@ -288,6 +351,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
                 <thead>
                   <tr>
                     <th scope="col">Sheet Name</th>
+                    <th scope="col">Course / Code</th>
                     <th scope="col">Branch</th>
                     <th scope="col">Class</th>
                     <th scope="col">Ready</th>
@@ -300,6 +364,7 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
                   {parsed.sheets.map((sh) => (
                     <tr key={sh.sheetName}>
                       <td className="font-mono font-semibold">{sh.sheetName}</td>
+                      <td className="font-mono text-[11px]">{sh.academicLevel ? `${sh.academicLevel}${sh.branchCode ? ` · ${sh.branchCode}` : ''}` : '—'}</td>
                       <td>{sh.branchName ?? '—'}</td>
                       <td>{sh.className ?? '—'}</td>
                       <td className="tabular-nums font-semibold text-emerald-700 dark:text-emerald-300">{sh.validRows}</td>
@@ -311,8 +376,8 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
                             sh.status === 'READY'
                               ? 'badge-green'
                               : sh.status === 'EMPTY_SKIPPED'
-                              ? 'badge-amber'
-                              : 'badge-rose'
+                                ? 'badge-amber'
+                                : 'badge-rose'
                           }
                         >
                           {sh.status === 'EMPTY_SKIPPED' ? 'Empty Sheet' : sh.status}
@@ -351,10 +416,10 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
               {parsed.canImport
                 ? 'Ready to import students and generate credentials.'
                 : parsed.validationErrors.length > 0
-                ? 'Fix errors before importing.'
-                : parsed.skippedExistingRows.length > 0
-                ? 'All rows already exist.'
-                : 'No valid rows available.'}
+                  ? 'Fix errors before importing.'
+                  : parsed.skippedExistingRows.length > 0
+                    ? 'All rows already exist.'
+                    : 'No valid rows available.'}
             </span>
             <button
               type="button"
@@ -459,6 +524,11 @@ const StudentExcelImportPanel: React.FC<StudentExcelImportPanelProps> = ({
                       Roll {r.roll_no || '?'} ({r.name || '?'}): {r.reason || 'Failed'}
                     </li>
                   ))}
+                {importResult.results.filter((r) => r.status === 'FAILED').length > 20 && (
+                  <li>
+                    …and {importResult.results.filter((r) => r.status === 'FAILED').length - 20} more failed row(s).
+                  </li>
+                )}
               </ul>
             </div>
           )}

@@ -9,7 +9,7 @@ const Home: React.FC = () => {
     <div className="flex min-h-[calc(100dvh-9rem)] items-center justify-center px-2 py-8 sm:px-4">
       <div className="card-fintech relative overflow-hidden w-full max-w-xl p-6 sm:p-10 text-center">
         <div className="relative z-10">
-          <BrandLogo size="xl" highRes className="mx-auto mb-5" />
+          <BrandLogo size="xl" highRes priority className="mx-auto mb-5" />
 
           <h1 className="mb-3 text-2xl font-extrabold tracking-tight text-[#0B132B] sm:text-3xl dark:text-[#F4F7FF]">
             Welcome to E&#8209;Institute

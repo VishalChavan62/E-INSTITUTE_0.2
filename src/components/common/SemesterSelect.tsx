@@ -21,6 +21,7 @@ interface AcademicYearSelectProps {
   disabled?: boolean;
   placeholder?: string;
   existingValues?: Array<string | null | undefined>;
+  firstYearOnly?: boolean;
   className?: string;
   ariaLabel?: string;
 }
@@ -36,6 +37,7 @@ export const AcademicYearSelect: React.FC<AcademicYearSelectProps> = ({
   disabled = false,
   placeholder,
   existingValues = [],
+  firstYearOnly = false,
   className = 'w-full',
   ariaLabel,
 }) => {
@@ -44,10 +46,10 @@ export const AcademicYearSelect: React.FC<AcademicYearSelectProps> = ({
     return normalizeAcademicYear(value) ?? value.trim();
   }, [value]);
 
-  const options = useMemo(
-    () => buildAcademicYearOptions(semesters, existingValues, mode, academicLevel),
-    [semesters, existingValues, mode, academicLevel]
-  );
+  const options = useMemo(() => {
+    const base = buildAcademicYearOptions(semesters, existingValues, mode, academicLevel);
+    return firstYearOnly ? base.filter((o) => o.value === 'FY') : base;
+  }, [semesters, existingValues, mode, academicLevel, firstYearOnly]);
 
   const hasLegacySelected = useMemo(() => {
     if (mode !== 'form' || !normalizedValue) return false;
@@ -96,6 +98,7 @@ interface SemesterSelectProps {
   disabled?: boolean;
   placeholder?: string;
   existingValues?: Array<string | null | undefined>;
+  maxSemester?: number;
   className?: string;
   ariaLabel?: string;
 }
@@ -112,6 +115,7 @@ export const SemesterSelect: React.FC<SemesterSelectProps> = ({
   disabled = false,
   placeholder,
   existingValues = [],
+  maxSemester,
   className = 'w-full',
   ariaLabel,
 }) => {
@@ -121,14 +125,22 @@ export const SemesterSelect: React.FC<SemesterSelectProps> = ({
   }, [value]);
 
   const options = useMemo(() => {
-    if (mode === 'filter') {
-      return buildSemesterFilterOptions(semesters, existingValues, academicYear, academicLevel);
+    const raw =
+      mode === 'filter'
+        ? buildSemesterFilterOptions(semesters, existingValues, academicYear, academicLevel)
+        : getSemestersForAcademicYear(semesters, academicYear, academicLevel).map((s) => ({
+            value: s.semester_code,
+            label: s.display_name,
+          }));
+    if (maxSemester && maxSemester > 0) {
+      return raw.filter((opt) => {
+        const norm = normalizeSemesterValue(opt.value) ?? opt.value;
+        const n = Number.parseInt(norm, 10);
+        return Number.isFinite(n) && n >= 1 && n <= maxSemester;
+      });
     }
-    return getSemestersForAcademicYear(semesters, academicYear, academicLevel).map((s) => ({
-      value: s.semester_code,
-      label: s.display_name,
-    }));
-  }, [mode, semesters, existingValues, academicYear, academicLevel]);
+    return raw;
+  }, [mode, semesters, existingValues, academicYear, academicLevel, maxSemester]);
 
   const hasLegacySelected = useMemo(() => {
     if (mode !== 'form' || !normalizedValue) return false;

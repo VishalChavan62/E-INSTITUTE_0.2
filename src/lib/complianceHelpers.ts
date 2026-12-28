@@ -1,7 +1,7 @@
 // src/lib/complianceHelpers.ts
 import { supabase } from './supabaseClient';
 import { AcademicLevel } from './adminHelpers';
-import { sanitizeErrorMessage } from './security';
+import { isValidUuid, sanitizeErrorMessage } from './security';
 
 export type DefaulterReasonStatus =
   | 'REASON_PENDING'
@@ -123,7 +123,7 @@ export async function fetchPracticalCompletionsSafe(options?: {
     .order('scheduled_date', { ascending: false });
 
   if (options?.scheduledDate) q = q.eq('scheduled_date', options.scheduledDate);
-  if (options?.facultyId) {
+  if (options?.facultyId && isValidUuid(options.facultyId)) {
     q = q.or(`conducted_by_faculty_id.eq.${options.facultyId},original_faculty_id.eq.${options.facultyId}`);
   }
 

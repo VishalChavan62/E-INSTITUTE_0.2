@@ -326,6 +326,7 @@ export async function fetchBranchesSafe(forceRefresh = false): Promise<{
     },
     {
       force: forceRefresh,
+      swr: true,
       shouldCache: (val) => !val.error && !val.migrationPending,
     }
   );

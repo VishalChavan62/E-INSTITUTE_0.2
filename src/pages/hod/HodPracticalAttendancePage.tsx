@@ -74,7 +74,7 @@ const HodPracticalAttendancePage: React.FC = () => {
     const scope = await getCurrentHodScope(branches);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setRows([]);
       setNextCursor(null);
@@ -84,12 +84,14 @@ const HodPracticalAttendancePage: React.FC = () => {
     }
 
     const [ksRes, semRes] = await Promise.all([
-      fetchKeysetPage<PracticalAttendanceRow>({
-        kind: 'practical_attendance',
-        limit: 100,
-        branchId: scope.branchId ?? null,
-        academicLevel: scope.academicLevel ?? null,
-      }),
+      scope.isGroupHod
+        ? Promise.resolve({ items: [] as PracticalAttendanceRow[], nextCursor: null, hasMore: false, error: null, rpcMissing: true })
+        : fetchKeysetPage<PracticalAttendanceRow>({
+            kind: 'practical_attendance',
+            limit: 100,
+            branchId: scope.branchId ?? null,
+            academicLevel: scope.academicLevel ?? null,
+          }),
       fetchSemestersSafe(),
     ]);
 
@@ -215,10 +217,10 @@ const HodPracticalAttendancePage: React.FC = () => {
         .filter(
           (r) =>
             matchesYearFilter(r.practical?.year, yearFilter) &&
-            (!branchFilter || r.practical?.branch === branchFilter)
+            (!branchFilter || (hodScope?.isGroupHod ? r.practical?.branch_id === branchFilter : r.practical?.branch === branchFilter))
         )
         .map((r) => r.practical?.semester),
-    [rows, yearFilter, branchFilter]
+    [rows, yearFilter, branchFilter, hodScope?.isGroupHod]
   );
   const classOptions = useMemo(
     () =>
@@ -228,26 +230,26 @@ const HodPracticalAttendancePage: React.FC = () => {
             .filter(
               (r) =>
                 matchesYearFilter(r.practical?.year, yearFilter) &&
-                (!branchFilter || r.practical?.branch === branchFilter) &&
+                (!branchFilter || (hodScope?.isGroupHod ? r.practical?.branch_id === branchFilter : r.practical?.branch === branchFilter)) &&
                 (!semesterFilter || matchesSemesterFilter(r.practical?.semester, semesterFilter))
             )
             .map((r) => r.practical?.class_name)
             .filter(Boolean) as string[]
         ),
       ].sort(),
-    [rows, yearFilter, branchFilter, semesterFilter]
+    [rows, yearFilter, branchFilter, semesterFilter, hodScope?.isGroupHod]
   );
 
   const filtered = useMemo(() => {
     return rows.filter((r) => {
       if (yearFilter && !matchesYearFilter(r.practical?.year, yearFilter)) return false;
-      if (branchFilter && r.practical?.branch !== branchFilter) return false;
+      if (branchFilter && (hodScope?.isGroupHod ? r.practical?.branch_id !== branchFilter : r.practical?.branch !== branchFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(r.practical?.semester, semesterFilter)) return false;
       if (classFilter && r.practical?.class_name !== classFilter) return false;
       if (dateFilter && r.practical?.practical_date !== dateFilter) return false;
       return true;
     });
-  }, [rows, yearFilter, branchFilter, semesterFilter, classFilter, dateFilter]);
+  }, [rows, yearFilter, branchFilter, semesterFilter, classFilter, dateFilter, hodScope?.isGroupHod]);
 
   const presentCount = useMemo(() => filtered.filter((r) => r.status === 'PRESENT').length, [filtered]);
   const absentCount = filtered.length - presentCount;
@@ -275,8 +277,19 @@ const HodPracticalAttendancePage: React.FC = () => {
         actions={
           <PdfPrintButtons
             title="HOD Practical Attendance Report"
-            academicLevel={hodScope?.academicLevel ?? null}
-            department={hodScope?.branchName ?? branchFilter ?? null}
+            academicLevel={
+              hodScope?.isGroupHod
+                ? hodScope.assignedBranches?.find((b) => b.id === branchFilter)?.academic_level ?? null
+                : hodScope?.academicLevel ?? null
+            }
+            branchId={hodScope?.isGroupHod ? branchFilter || null : hodScope?.branchId ?? null}
+            branches={hodScope?.assignedBranches ?? []}
+            department={
+              hodScope?.isGroupHod
+                ? hodScope.assignedBranches?.find((b) => b.id === branchFilter)?.branch_name ??
+                  `${hodScope.groupCode || 'DESH'} (${hodScope.assignedBranches?.length ?? 0} Branches${hodScope.firstYearOnly ? ' · FY' : ''})`
+                : hodScope?.branchName ?? branchFilter ?? null
+            }
             academicYear={yearFilter || null}
             semester={semesterFilter || null}
             reportClassName={classFilter || null}
@@ -335,13 +348,31 @@ const HodPracticalAttendancePage: React.FC = () => {
                 setClassFilter('');
               }}
               semesters={semesters}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branchFilter ? hodScope.assignedBranches?.find((b) => b.id === branchFilter)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              firstYearOnly={Boolean(hodScope?.firstYearOnly)}
               existingValues={existingYearValues}
             />
           </div>
           <div>
             {hodScope ? (
-              <LockedHodBranchField id="hod-pa-branch" scope={hodScope} label="Branch (Locked)" />
+              <LockedHodBranchField
+                id="hod-pa-branch"
+                scope={hodScope}
+                label={hodScope.isGroupHod ? 'Branch' : 'Branch (Locked)'}
+                includeAllOption={Boolean(hodScope.isGroupHod)}
+                selectedBranchId={branchFilter}
+                onBranchChange={
+                  hodScope.isGroupHod
+                    ? (nextId) => {
+                        setBranchFilter(nextId);
+                        setClassFilter('');
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <>
                 <label htmlFor="hod-pa-branch" className="form-label">Branch</label>
@@ -374,7 +405,11 @@ const HodPracticalAttendancePage: React.FC = () => {
               }}
               semesters={semesters}
               academicYear={yearFilter}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branchFilter ? hodScope.assignedBranches?.find((b) => b.id === branchFilter)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              maxSemester={hodScope?.maxSemester ?? undefined}
               existingValues={existingSemesterValues}
             />
           </div>

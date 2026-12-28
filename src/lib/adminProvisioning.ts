@@ -5,7 +5,7 @@ import {
   isSessionTokenValid,
   ProvisioningErrorCategory,
 } from './security';
-import { inspectEdgeInvokeFailure } from './edgeInvokeHelper';
+import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 
 export interface ProvisionAdminHodInput {
   name: string;
@@ -108,20 +108,25 @@ export async function provisionAdminHodAccount(
     }
 
     try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
-        headers: { 'x-idempotency-key': createIdempotencyKey() },
-        body: {
-          action: 'create_hod',
-          name,
-          email,
-          employeeId,
-          branchId,
-          password: input.password,
-          accountStatus: input.accountStatus,
-          replaceExisting: input.replaceExisting,
-          mustChangePassword: input.mustChangePassword,
-        },
-      });
+      const idempotencyKey = createIdempotencyKey();
+      const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+        (_signal, headers) =>
+          client.functions.invoke('admin-hod-manager', {
+            headers,
+            body: {
+              action: 'create_hod',
+              name,
+              email,
+              employeeId,
+              branchId,
+              password: input.password,
+              accountStatus: input.accountStatus,
+              replaceExisting: input.replaceExisting,
+              mustChangePassword: input.mustChangePassword,
+            },
+          }),
+        { timeoutMs: 25_000, retryable: false, idempotencyKey, circuitKey: 'admin-hod-manager' }
+      );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
       if (!fnErr && !payloadErr) {
@@ -197,12 +202,12 @@ export async function provisionAdminUserAccount(
   const requestedBranchIds =
     normalizedRole === 'FACULTY'
       ? Array.from(
-          new Set(
-            [...(input.branchIds ?? []), ...(input.branchId ? [input.branchId] : [])]
-              .map((v) => v.trim())
-              .filter(Boolean)
-          )
+        new Set(
+          [...(input.branchIds ?? []), ...(input.branchId ? [input.branchId] : [])]
+            .map((v) => v.trim())
+            .filter(Boolean)
         )
+      )
       : input.branchId
         ? [input.branchId]
         : [];
@@ -292,22 +297,27 @@ export async function provisionAdminUserAccount(
 
     // Server-side user creation via admin-hod-manager (never falls back to public signUp)
     try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
-        headers: { 'x-idempotency-key': createIdempotencyKey() },
-        body: {
-          action: 'create_user',
-          email,
-          password: input.password,
-          role: normalizedRole,
-          mustChangePassword,
-          name: input.name?.trim() || undefined,
-          department: input.department?.trim() || undefined,
-          branchId: primaryBranchId || undefined,
-          branchIds: normalizedRole === 'FACULTY' ? requestedBranchIds : undefined,
-          academicLevel: input.academicLevel || undefined,
-          employeeId: input.employeeId?.trim() || undefined,
-        },
-      });
+      const idempotencyKey = createIdempotencyKey();
+      const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+        (_signal, headers) =>
+          client.functions.invoke('admin-hod-manager', {
+            headers,
+            body: {
+              action: 'create_user',
+              email,
+              password: input.password,
+              role: normalizedRole,
+              mustChangePassword,
+              name: input.name?.trim() || undefined,
+              department: input.department?.trim() || undefined,
+              branchId: primaryBranchId || undefined,
+              branchIds: normalizedRole === 'FACULTY' ? requestedBranchIds : undefined,
+              academicLevel: input.academicLevel || undefined,
+              employeeId: input.employeeId?.trim() || undefined,
+            },
+          }),
+        { timeoutMs: 25_000, retryable: false, idempotencyKey, circuitKey: 'admin-hod-manager' }
+      );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
       if (!fnErr && !payloadErr) {

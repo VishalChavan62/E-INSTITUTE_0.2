@@ -175,6 +175,10 @@ const MfaEnrollmentPanel: React.FC = () => {
               <img
                 src={qrCodeSvgUrl}
                 alt="Authenticator Setup QR Code"
+                width={144}
+                height={144}
+                loading="lazy"
+                decoding="async"
                 className="h-36 w-36 object-contain"
               />
             </div>

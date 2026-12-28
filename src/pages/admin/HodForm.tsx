@@ -40,6 +40,8 @@ const HodForm: React.FC = () => {
   const [employeeId, setEmployeeId] = useState('');
   const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('DIPLOMA');
   const [branchId, setBranchId] = useState('');
+  const [isGroupHod, setIsGroupHod] = useState(false);
+  const [groupLabel, setGroupLabel] = useState<string | null>(null);
   const [accountStatus, setAccountStatus] = useState<AccountStatus>('ACTIVE');
 
   // Password Creation Workflow (Create Mode Only)
@@ -87,15 +89,45 @@ const HodForm: React.FC = () => {
           setEmail(target.email);
           setEmployeeId(target.employee_id ?? '');
           setAccountStatus(target.account_status === 'DISABLED' ? 'DISABLED' : 'ACTIVE');
-          const matched = resolveRecordBranch(
-            { branch_id: target.branch_id, academic_level: target.academic_level, branchName: target.department },
-            bRes.data
-          );
-          if (matched) {
-            setAcademicLevel(matched.academic_level);
-            setBranchId(matched.id);
-          } else if (target.academic_level) {
-            setAcademicLevel(target.academic_level);
+          let activeGroupCode: string | null = null;
+          if (!target.branch_id) {
+            const grpRes = await supabase
+              .from('hod_department_groups')
+              .select('group_id')
+              .eq('hod_id', target.id)
+              .eq('is_active', true)
+              .order('assigned_at', { ascending: true })
+              .limit(1);
+            const gId = !grpRes.error && grpRes.data?.[0]?.group_id;
+            if (gId) {
+              const gMeta = await supabase
+                .from('department_groups')
+                .select('group_code,first_year_only,max_semester')
+                .eq('id', gId)
+                .maybeSingle();
+              activeGroupCode = gMeta.data?.group_code ? String(gMeta.data.group_code) : 'DESH';
+              setIsGroupHod(true);
+              setGroupLabel(
+                gMeta.data?.first_year_only
+                  ? `${activeGroupCode} Group (FY · Sem 1–${gMeta.data.max_semester ?? 2})`
+                  : `${activeGroupCode} Group`
+              );
+              setBranchId('');
+            }
+          }
+          if (!activeGroupCode) {
+            setIsGroupHod(false);
+            setGroupLabel(null);
+            const matched = resolveRecordBranch(
+              { branch_id: target.branch_id, academic_level: target.academic_level, branchName: target.department },
+              bRes.data
+            );
+            if (matched) {
+              setAcademicLevel(matched.academic_level);
+              setBranchId(matched.id);
+            } else if (target.academic_level) {
+              setAcademicLevel(target.academic_level);
+            }
           }
         } else {
           setError('HOD record not found.');
@@ -144,7 +176,7 @@ const HodForm: React.FC = () => {
         return;
       }
 
-      if (!branchId && branchesForLevel.length > 0) {
+      if (!isGroupHod && !branchId && branchesForLevel.length > 0) {
         setError('Please select a branch for this HOD.');
         return;
       }
@@ -214,13 +246,13 @@ const HodForm: React.FC = () => {
 
       // EDIT WORKFLOW
       setSaving(true);
-    const { error: updErr } = await supabase
-      .from('hods')
-      .update({
-        name: nameCheck.value,
-        employee_id: sanitizeText(employeeId, 40) || null,
-      })
-      .eq('id', id!);
+      const { error: updErr } = await supabase
+        .from('hods')
+        .update({
+          name: nameCheck.value,
+          employee_id: sanitizeText(employeeId, 40) || null,
+        })
+        .eq('id', id!);
 
     if (updErr) {
       setError(sanitizeErrorMessage(updErr, 'Unable to update HOD details.'));
@@ -228,7 +260,7 @@ const HodForm: React.FC = () => {
       return;
     }
 
-    if (branchId) {
+    if (!isGroupHod && branchId) {
       const { error: assignErr } = await supabase.rpc('admin_assign_hod_branch', {
         p_hod_id: id!,
         p_new_branch_id: branchId,
@@ -242,8 +274,8 @@ const HodForm: React.FC = () => {
       }
     }
 
-      setSaving(false);
-      navigate('/admin/hods');
+    setSaving(false);
+    navigate('/admin/hods');
     } finally {
       submitLockRef.current = false;
       setSaving(false);
@@ -327,6 +359,18 @@ const HodForm: React.FC = () => {
               />
             </div>
 
+            {isGroupHod ? (
+              <div className="sm:col-span-2">
+                <label className="form-label">Department Group Scope</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={`${groupLabel || 'DESH Group'} — manage group assignment from HOD List`}
+                  className="w-full cursor-not-allowed bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF]"
+                />
+              </div>
+            ) : (
+            <>
             <div>
               <label htmlFor="hod-level" className="form-label">
                 Academic Level <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
@@ -375,6 +419,8 @@ const HodForm: React.FC = () => {
                 })}
               </select>
             </div>
+            </>
+            )}
           </div>
 
           {conflictingActiveHod && (

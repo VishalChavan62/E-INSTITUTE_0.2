@@ -6,6 +6,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { sanitizeErrorMessage } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
+import { LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import { NeonDonutCard, NeonHorizontalBarList, NeonVerticalBarChart } from '../../components/ui/NeonCharts';
 
 interface TimetableSummaryRow {
@@ -119,7 +120,9 @@ const TimetableCoordinatorDashboard: React.FC = () => {
         <StatCard label="Branches Scheduled" value={loading ? '…' : ttStats.branchesCovered} accent="purple" hint="Active timetable branches" />
       </div>
 
-      {!loading && (
+      {loading ? (
+        <LoadingSkeleton rows={4} />
+      ) : (
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-12">
           <div className="min-w-0 xl:col-span-4 card-fintech space-y-4">
             <div className="border-b border-[#E2E8F0] pb-3 dark:border-[#3B82F6]/20">

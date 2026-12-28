@@ -486,14 +486,18 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 async function fetchAsDataUrl(url: string, mime: string): Promise<string | null> {
   if (typeof fetch !== 'function') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
     if (!res.ok) return null;
     const buf = await res.arrayBuffer();
     const b64 = uint8ToBase64(new Uint8Array(buf));
     return `data:${mime};base64,${b64}`;
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

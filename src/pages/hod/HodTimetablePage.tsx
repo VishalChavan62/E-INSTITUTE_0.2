@@ -8,9 +8,11 @@ import { fetchAllPages, fetchBranchesSafe, isSameCourseBranch } from '../../lib/
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
+  getHodAllowedBranches,
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import {
   fetchActiveSubjectAllocationsSafe,
@@ -62,6 +64,8 @@ const HodTimetablePage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
+  const [selectedFormBranchId, setSelectedFormBranchId] = useState('');
+  const [filterBranchId, setFilterBranchId] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [editingEntry, setEditingEntry] = useState<EditableTimetableEntry | null>(null);
@@ -87,7 +91,7 @@ const HodTimetablePage: React.FC = () => {
     const scope = await getCurrentHodScope(bRes.data);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD account does not have a valid branch assignment.');
       setEntries([]);
       setAllocs([]);
@@ -96,18 +100,17 @@ const HodTimetablePage: React.FC = () => {
       return;
     }
 
-    const dept = scope.branchName;
+    const dept = scope.branchName ?? '';
+    const allowedIds = getHodAllowedBranches(scope).map((b) => b.id);
+    const isGrp = Boolean(scope.isGroupHod && allowedIds.length > 0);
     const [ttRes, allTtRes, saRes, clsRes, semRes] = await Promise.all([
-      fetchAllPages<any>((from, to) =>
-        supabase
+      fetchAllPages<any>((from, to) => {
+        let q = supabase
           .from('timetables')
-          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,original_faculty_id,adjusted_at,faculty:faculty_id(name),classroom:classroom_id(name)')
-          .ilike('branch', dept)
-          .order('day_of_week')
-          .order('start_time')
-          .order('id')
-          .range(from, to)
-      ),
+          .select('id,day_of_week,start_time,end_time,subject_name,subject_id,year,branch,branch_id,academic_level,semester,class_name,faculty_id,classroom_id,original_faculty_id,adjusted_at,faculty:faculty_id(name),classroom:classroom_id(name)');
+        q = isGrp ? q.in('branch_id', allowedIds) : q.ilike('branch', dept);
+        return q.order('day_of_week').order('start_time').order('id').range(from, to);
+      }),
       fetchAllPages<any>((from, to) =>
         supabase
           .from('timetables')
@@ -115,8 +118,10 @@ const HodTimetablePage: React.FC = () => {
           .order('id')
           .range(from, to)
       ),
-      fetchActiveSubjectAllocationsSafe({ branchName: dept }),
-      supabase.from('classrooms').select('id,name,department,branch_id').ilike('department', dept).order('name'),
+      fetchActiveSubjectAllocationsSafe(isGrp ? undefined : { branchName: dept }),
+      isGrp
+        ? supabase.from('classrooms').select('id,name,department,branch_id').in('branch_id', allowedIds).order('name')
+        : supabase.from('classrooms').select('id,name,department,branch_id').ilike('department', dept).order('name'),
       fetchSemestersSafe(),
     ]);
 
@@ -134,7 +139,7 @@ const HodTimetablePage: React.FC = () => {
       setSemesters(semRes.data);
       setSemMigrationPending(semRes.migrationPending);
       setCourseSemMigrationPending(semRes.courseMigrationPending);
-      setForm((prev) => ({ ...prev, branch: dept }));
+      setForm((prev) => ({ ...prev, branch: isGrp ? prev.branch : dept }));
     }
     setLoading(false);
   }, []);
@@ -157,6 +162,19 @@ const HodTimetablePage: React.FC = () => {
       .sort((a, b) => getAcademicYearSortKey(a.value) - getAcademicYearSortKey(b.value) || a.label.localeCompare(b.label));
   }, [allocs]);
 
+  const selectedFormBranch = useMemo(
+    () => (hodScope ? resolveHodTargetBranch(hodScope, selectedFormBranchId || null) : null),
+    [hodScope, selectedFormBranchId]
+  );
+
+  const matchAllocBranch = useCallback(
+    (a: { branch_id?: string | null; branch?: string | null }) =>
+      hodScope?.isGroupHod
+        ? Boolean(selectedFormBranchId && a.branch_id === selectedFormBranchId)
+        : !form.branch || a.branch === form.branch,
+    [hodScope?.isGroupHod, selectedFormBranchId, form.branch]
+  );
+
   const branchOptions = useMemo(
     () =>
       [...new Set(allocs.filter((a) => !form.year || matchesYearFilter(a.year, form.year)).map((a) => a.branch))].sort(),
@@ -165,13 +183,22 @@ const HodTimetablePage: React.FC = () => {
 
   const semesterOptions = useMemo(
     () => {
-      const scopedMaster = getSemestersForAcademicYear(semesters, form.year, hodScope?.academicLevel);
+      const effectiveLevel = selectedFormBranch?.academic_level ?? hodScope?.academicLevel;
+      const scopedMaster = getSemestersForAcademicYear(semesters, form.year, effectiveLevel);
       const matchingCodes = allocs
-        .filter((a) => (!form.year || matchesYearFilter(a.year, form.year)) && (!form.branch || a.branch === form.branch))
+        .filter((a) => (!form.year || matchesYearFilter(a.year, form.year)) && matchAllocBranch(a))
         .map((a) => a.semester);
-      return buildSemesterFilterOptions(scopedMaster, matchingCodes, form.year, hodScope?.academicLevel);
+      const raw = buildSemesterFilterOptions(scopedMaster, matchingCodes, form.year, effectiveLevel);
+      if (hodScope?.firstYearOnly) {
+        const maxSem = hodScope.maxSemester ?? 2;
+        return raw.filter((o) => {
+          const n = Number.parseInt(o.value, 10);
+          return Number.isFinite(n) && n >= 1 && n <= maxSem;
+        });
+      }
+      return raw;
     },
-    [semesters, allocs, form.year, form.branch, hodScope?.academicLevel]
+    [semesters, allocs, form.year, selectedFormBranch?.academic_level, hodScope?.academicLevel, hodScope?.firstYearOnly, hodScope?.maxSemester, matchAllocBranch]
   );
 
   const classOptions = useMemo(
@@ -182,13 +209,13 @@ const HodTimetablePage: React.FC = () => {
             .filter(
               (a) =>
                 (!form.year || matchesYearFilter(a.year, form.year)) &&
-                (!form.branch || a.branch === form.branch) &&
+                matchAllocBranch(a) &&
                 (!form.semester || matchesSemesterFilter(a.semester, form.semester))
             )
             .map((a) => a.class_name)
         ),
       ].sort(),
-    [allocs, form.year, form.branch, form.semester]
+    [allocs, form.year, form.semester, matchAllocBranch]
   );
 
   const subjectOptions = useMemo(() => {
@@ -197,7 +224,7 @@ const HodTimetablePage: React.FC = () => {
       .filter(
         (a) =>
           (!form.year || matchesYearFilter(a.year, form.year)) &&
-          (!form.branch || a.branch === form.branch) &&
+          matchAllocBranch(a) &&
           (!form.semester || matchesSemesterFilter(a.semester, form.semester)) &&
           (!form.class_name || a.class_name === form.class_name)
       )
@@ -212,13 +239,13 @@ const HodTimetablePage: React.FC = () => {
     return Array.from(map.entries())
       .map(([name, label]) => ({ name, label }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [allocs, form.year, form.branch, form.semester, form.class_name]);
+  }, [allocs, form.year, form.semester, form.class_name, matchAllocBranch]);
 
   const allocatedFacultyOptions = useMemo(() => {
     const matched = allocs.filter(
       (a) =>
         (!form.year || matchesYearFilter(a.year, form.year)) &&
-        (!form.branch || a.branch === form.branch) &&
+        matchAllocBranch(a) &&
         (!form.semester || matchesSemesterFilter(a.semester, form.semester)) &&
         (!form.class_name || a.class_name === form.class_name) &&
         (!form.subject_name || a.subject_name === form.subject_name)
@@ -273,26 +300,39 @@ const HodTimetablePage: React.FC = () => {
       }
     }
 
+    if (!hodScope || hodScope.invalid || (!hodScope.branchName && !hodScope.isGroupHod)) {
+      setError(hodScope?.error || 'Your HOD account has no valid branch assignment.');
+      return;
+    }
+
+    const targetBranchRow = resolveHodTargetBranch(hodScope, selectedFormBranchId || null);
+    if (!targetBranchRow) {
+      setError('Select an actual branch from your assigned DESH group before saving this lecture.');
+      return;
+    }
+
     const comboCheck = validateYearSemesterCombination(form.year, form.semester, semesters, {
-      academicLevel: hodScope?.academicLevel,
+      academicLevel: targetBranchRow.academic_level,
     });
     if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
       setError(comboCheck.error || 'Please select a valid Academic Year and matching Semester.');
       return;
     }
-
-    if (!hodScope || hodScope.invalid || !hodScope.branchName) {
-      setError(hodScope?.error || 'Your HOD account has no valid branch assignment.');
-      return;
+    if (hodScope.firstYearOnly) {
+      const semNum = Number.parseInt(comboCheck.semester, 10);
+      if (comboCheck.year !== 'FY' || !Number.isFinite(semNum) || semNum < 1 || semNum > (hodScope.maxSemester ?? 2)) {
+        setError(`DESH Group HOD can manage First Year (FY · Sem 1–${hodScope.maxSemester ?? 2}) timetables only.`);
+        return;
+      }
     }
 
-    const lockedBranch = hodScope.branchName;
+    const lockedBranch = targetBranchRow.branch_name;
     const classConflict = overlapping.find(
       (item) =>
         matchesYearFilter(item.year, comboCheck.year!) &&
         isSameCourseBranch(
           { branch_id: item.branch_id, academic_level: item.academic_level, branchName: item.branch },
-          { branch_id: hodScope.branchId, academic_level: hodScope.academicLevel, branchName: lockedBranch },
+          { branch_id: targetBranchRow.id, academic_level: targetBranchRow.academic_level, branchName: lockedBranch },
           branches
         ) &&
         matchesSemesterFilter(item.semester, comboCheck.semester!) &&
@@ -307,6 +347,10 @@ const HodTimetablePage: React.FC = () => {
 
     const matchedAlloc = allocs.find(
       (a) =>
+        (a.branch_id
+          ? a.branch_id === targetBranchRow.id
+          : (a.academic_level ?? '').toUpperCase() === targetBranchRow.academic_level &&
+            a.branch.trim().toLowerCase() === targetBranchRow.branch_name.trim().toLowerCase()) &&
         matchesYearFilter(a.year, comboCheck.year!) &&
         matchesSemesterFilter(a.semester, comboCheck.semester!) &&
         a.class_name === form.class_name &&
@@ -323,7 +367,7 @@ const HodTimetablePage: React.FC = () => {
         faculty_id: form.faculty_id || null,
         classroom_id: form.classroom_id || null,
       },
-      { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+      { branchId: targetBranchRow.id, academicLevel: targetBranchRow.academic_level },
       async (finalPayload) =>
         await mutateWithOptionalFields(
           finalPayload,
@@ -385,14 +429,24 @@ const HodTimetablePage: React.FC = () => {
         actions={
           <PdfPrintButtons
             title="HOD Timetable"
-            academicLevel={hodScope?.academicLevel ?? null}
-            department={hodScope?.branchName ?? null}
+            academicLevel={
+              hodScope?.isGroupHod
+                ? resolveHodTargetBranch(hodScope, filterBranchId)?.academic_level ?? null
+                : hodScope?.academicLevel ?? null
+            }
+            branchId={hodScope?.isGroupHod ? filterBranchId || null : hodScope?.branchId ?? null}
+            department={
+              hodScope?.isGroupHod
+                ? resolveHodTargetBranch(hodScope, filterBranchId)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                : hodScope?.branchName ?? null
+            }
             branches={branches}
-            columns={['Day', 'Start Time', 'End Time', 'Subject', 'Faculty', 'Classroom', 'Class']}
-            rows={entries.map((e) => [
+            columns={['Day', 'Start Time', 'End Time', 'Level / Branch', 'Subject', 'Faculty', 'Classroom', 'Class']}
+            rows={(filterBranchId ? entries.filter((e) => e.branch_id === filterBranchId) : entries).map((e) => [
               e.day_of_week,
               e.start_time?.slice(0, 5) ?? '-',
               e.end_time?.slice(0, 5) ?? '-',
+              `${e.academic_level ? `${e.academic_level} · ` : ''}${e.branch}`,
               e.subject_name,
               e.faculty?.name ?? '-',
               e.classroom?.name ?? '-',
@@ -405,7 +459,7 @@ const HodTimetablePage: React.FC = () => {
 
       <SemesterMigrationNotice
         show={semMigrationPending}
-        courseMigrationPending={courseSemMigrationPending && hodScope?.academicLevel === 'DEGREE'}
+        courseMigrationPending={courseSemMigrationPending && (Boolean(hodScope?.isGroupHod) || hodScope?.academicLevel === 'DEGREE')}
       />
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}
@@ -430,7 +484,7 @@ const HodTimetablePage: React.FC = () => {
                   setForm({
                     ...form,
                     year: e.target.value,
-                    branch: hodScope?.branchName ?? form.branch,
+                    branch: hodScope?.isGroupHod ? form.branch : (hodScope?.branchName ?? form.branch),
                     semester: '',
                     class_name: '',
                     subject_name: '',
@@ -448,7 +502,25 @@ const HodTimetablePage: React.FC = () => {
 
             <div>
               {hodScope ? (
-                <LockedHodBranchField id="hod-tt-branch" scope={hodScope} label="Branch *" />
+                <LockedHodBranchField
+                  id="hod-tt-branch"
+                  scope={hodScope}
+                  label="Branch *"
+                  required={Boolean(hodScope.isGroupHod)}
+                  selectedBranchId={selectedFormBranchId}
+                  onBranchChange={(nextId) => {
+                    setSelectedFormBranchId(nextId);
+                    const br = resolveHodTargetBranch(hodScope, nextId);
+                    setForm((prev) => ({
+                      ...prev,
+                      branch: br?.branch_name ?? '',
+                      semester: '',
+                      class_name: '',
+                      subject_name: '',
+                      faculty_id: '',
+                    }));
+                  }}
+                />
               ) : (
                 <>
                   <label htmlFor="hod-tt-branch" className="form-label">Branch *</label>
@@ -651,6 +723,19 @@ const HodTimetablePage: React.FC = () => {
           message="Schedule lecture slots above to populate the department timetable."
         />
       ) : (
+        <div className="space-y-3">
+          {hodScope?.isGroupHod && (
+            <div className="no-print card-fintech max-w-sm">
+              <LockedHodBranchField
+                id="hod-tt-f-branch"
+                scope={hodScope}
+                label="Filter Timetable by Branch"
+                includeAllOption
+                selectedBranchId={filterBranchId}
+                onBranchChange={setFilterBranchId}
+              />
+            </div>
+          )}
         <div tabIndex={0} role="region" aria-label="Department timetable" className="table-shell">
           <table className="min-w-[780px]">
             <caption className="sr-only">Department timetable schedule</caption>
@@ -661,12 +746,12 @@ const HodTimetablePage: React.FC = () => {
                 <th scope="col">Subject</th>
                 <th scope="col">Faculty</th>
                 <th scope="col">Classroom</th>
-                <th scope="col">Year / Branch / Sem / Class</th>
+                <th scope="col">Year / Level / Branch / Sem / Class</th>
                 <th scope="col" className="no-print text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {entries.map((e) => (
+              {(hodScope?.isGroupHod && filterBranchId ? entries.filter((e) => e.branch_id === filterBranchId) : entries).map((e) => (
                 <tr key={e.id}>
                   <td className="font-semibold">{e.day_of_week}</td>
                   <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
@@ -680,7 +765,9 @@ const HodTimetablePage: React.FC = () => {
                   </td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{e.faculty?.name ?? '-'}</td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{e.classroom?.name ?? '-'}</td>
-                  <td className="text-[#475569] dark:text-[#B8C7E8]">{`${e.year} / ${e.branch} / ${e.semester} / ${e.class_name}`}</td>
+                  <td className="text-[#475569] dark:text-[#B8C7E8]">
+                    {`${e.year} / ${e.academic_level ? `${e.academic_level} · ` : ''}${e.branch} / ${e.semester} / ${e.class_name}`}
+                  </td>
                   <td className="no-print whitespace-nowrap text-right">
                     <div className="inline-flex items-center gap-1.5">
                       <button
@@ -709,6 +796,7 @@ const HodTimetablePage: React.FC = () => {
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
 

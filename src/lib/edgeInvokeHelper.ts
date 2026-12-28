@@ -92,11 +92,97 @@ export async function inspectEdgeInvokeFailure(
   };
 }
 
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+interface CircuitEntry {
+  state: CircuitState;
+  failures: number;
+  openedAt: number;
+  halfOpenInFlight: boolean;
+}
+
+const DEFAULT_FAILURE_THRESHOLD = 5;
+const DEFAULT_RECOVERY_TIMEOUT_MS = 30_000;
+const circuitRegistry = new Map<string, CircuitEntry>();
+
+function getOrCreateCircuit(key: string): CircuitEntry {
+  let entry = circuitRegistry.get(key);
+  if (!entry) {
+    entry = { state: 'CLOSED', failures: 0, openedAt: 0, halfOpenInFlight: false };
+    circuitRegistry.set(key, entry);
+  }
+  return entry;
+}
+
+export function getCircuitBreakerState(
+  key = 'default',
+  recoveryTimeoutMs = DEFAULT_RECOVERY_TIMEOUT_MS
+): CircuitState {
+  const entry = getOrCreateCircuit(key);
+  if (entry.state === 'OPEN' && Date.now() - entry.openedAt >= recoveryTimeoutMs) {
+    entry.state = 'HALF_OPEN';
+    entry.halfOpenInFlight = false;
+  }
+  return entry.state;
+}
+
+export function resetCircuitBreaker(key?: string): void {
+  if (key) {
+    circuitRegistry.delete(key);
+    return;
+  }
+  circuitRegistry.clear();
+}
+
+function recordCircuitSuccess(key: string): void {
+  const entry = getOrCreateCircuit(key);
+  entry.state = 'CLOSED';
+  entry.failures = 0;
+  entry.openedAt = 0;
+  entry.halfOpenInFlight = false;
+}
+
+function recordCircuitFailure(
+  key: string,
+  failureThreshold = DEFAULT_FAILURE_THRESHOLD
+): void {
+  const entry = getOrCreateCircuit(key);
+  if (entry.state === 'HALF_OPEN') {
+    entry.state = 'OPEN';
+    entry.openedAt = Date.now();
+    entry.halfOpenInFlight = false;
+    return;
+  }
+  entry.failures += 1;
+  if (entry.failures >= Math.max(1, failureThreshold)) {
+    entry.state = 'OPEN';
+    entry.openedAt = Date.now();
+    entry.halfOpenInFlight = false;
+  }
+}
+
+function parseRetryAfterMs(err: unknown): number | null {
+  const ctx = (err as { context?: { headers?: { get?: (name: string) => string | null } } } | null)?.context;
+  const headerVal = ctx?.headers?.get?.('retry-after');
+  if (!headerVal) return null;
+  const sec = Number(headerVal);
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(5_000, Math.max(250, Math.ceil(sec * 1000)));
+  }
+  return null;
+}
+
 export interface ResilientEdgeInvokeOptions {
   timeoutMs?: number;
   maxAttempts?: number;
   retryable?: boolean;
+  /** Marks a write operation safe to retry on thrown network errors (defaults true only if idempotencyKey is set). */
+  idempotent?: boolean;
   idempotencyKey?: string;
+  /** Service identifier for the circuit breaker (e.g. 'student-auth-manager'). */
+  circuitKey?: string;
+  failureThreshold?: number;
+  recoveryTimeoutMs?: number;
 }
 
 const sleepWithJitter = (baseMs: number) =>
@@ -106,18 +192,37 @@ const sleepWithJitter = (baseMs: number) =>
   });
 
 /**
- * Invokes a Supabase Edge Function with an AbortController timeout guard and bounded
- * exponential backoff strictly for retryable reads or idempotency-keyed writes.
+ * Invokes a Supabase Edge Function with a per-service circuit breaker (CLOSED/OPEN/HALF_OPEN),
+ * AbortController timeout guard, Retry-After awareness, and bounded backoff strictly for
+ * retryable reads or idempotency-keyed writes.
  */
 export async function invokeEdgeWithResilience<T = unknown>(
   invokeFn: (signal?: AbortSignal, headers?: Record<string, string>) => Promise<{ data: T | null; error: unknown }>,
   options: ResilientEdgeInvokeOptions = {}
-): Promise<{ data: T | null; error: unknown; timedOut: boolean }> {
+): Promise<{ data: T | null; error: unknown; timedOut: boolean; circuitOpen?: boolean }> {
   const timeoutMs = options.timeoutMs ?? 20_000;
   const maxAttempts = options.retryable ? Math.max(1, options.maxAttempts ?? 3) : 1;
+  const canRetryThrownNetwork = Boolean(options.retryable && (options.idempotent || options.idempotencyKey));
+  const circuitKey = options.circuitKey ?? 'default';
+  const failureThreshold = options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
+  const recoveryTimeoutMs = options.recoveryTimeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS;
   const headers: Record<string, string> | undefined = options.idempotencyKey
     ? { 'x-idempotency-key': options.idempotencyKey }
     : undefined;
+
+  const circuitState = getCircuitBreakerState(circuitKey, recoveryTimeoutMs);
+  const circuitEntry = getOrCreateCircuit(circuitKey);
+  if (circuitState === 'OPEN' || (circuitState === 'HALF_OPEN' && circuitEntry.halfOpenInFlight)) {
+    return {
+      data: null,
+      error: new Error('Service temporarily unavailable while recovering. Please retry shortly.'),
+      timedOut: false,
+      circuitOpen: true,
+    };
+  }
+  if (circuitState === 'HALF_OPEN') {
+    circuitEntry.halfOpenInFlight = true;
+  }
 
   let lastData: T | null = null;
   let lastError: unknown = null;
@@ -125,45 +230,59 @@ export async function invokeEdgeWithResilience<T = unknown>(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let onAbort: (() => void) | null = null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
       const res = await Promise.race([
         invokeFn(controller?.signal, headers),
         new Promise<{ data: null; error: Error }>((_, reject) => {
           if (!controller) return;
-          controller.signal.addEventListener(
-            'abort',
-            () => reject(new Error('Edge function request timed out.')),
-            { once: true }
-          );
+          onAbort = () => reject(new Error('Edge function request timed out.'));
+          controller.signal.addEventListener('abort', onAbort, { once: true });
         }),
       ]);
-      if (timer) clearTimeout(timer);
 
       lastData = res.data;
       lastError = res.error;
       if (!res.error) {
+        recordCircuitSuccess(circuitKey);
         return { data: res.data, error: null, timedOut: false };
       }
 
-      const status = (res.error as { status?: number; context?: { status?: number } } | null)?.context?.status ??
+      const status =
+        (res.error as { status?: number; context?: { status?: number } } | null)?.context?.status ??
         (res.error as { status?: number } | null)?.status;
-      const transient = status === 429 || status === 502 || status === 503 || status === 504;
+      const isServerOutage = status === 502 || status === 503 || status === 504;
+      const transient = status === 429 || isServerOutage;
+
       if (attempt < maxAttempts && transient) {
-        await sleepWithJitter(attempt === 1 ? 300 : 800);
+        const retryMs = parseRetryAfterMs(res.error) ?? (attempt === 1 ? 300 : 800);
+        await sleepWithJitter(retryMs);
         continue;
+      }
+
+      if (isServerOutage) {
+        recordCircuitFailure(circuitKey, failureThreshold);
+      } else {
+        // Authoritative 4xx / 429 / 404 responses confirm service reachability
+        recordCircuitSuccess(circuitKey);
       }
       return { data: res.data, error: res.error, timedOut: false };
     } catch (err) {
-      if (timer) clearTimeout(timer);
       const isAbort = err instanceof Error && (err.name === 'AbortError' || err.message.includes('timed out'));
       timedOut = isAbort;
       lastError = err;
-      if (attempt < maxAttempts && options.retryable && !isAbort) {
+      if (attempt < maxAttempts && canRetryThrownNetwork && !isAbort) {
         await sleepWithJitter(attempt === 1 ? 300 : 800);
         continue;
       }
+      recordCircuitFailure(circuitKey, failureThreshold);
       return { data: lastData, error: lastError, timedOut };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (controller && onAbort) {
+        controller.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
   return { data: lastData, error: lastError, timedOut };

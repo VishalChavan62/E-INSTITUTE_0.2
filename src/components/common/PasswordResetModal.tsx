@@ -311,12 +311,12 @@ const PasswordResetModal: React.FC<PasswordResetModalProps> = ({
               </div>
 
               <div className="space-y-2 rounded-xl border border-[#CBD5E1] bg-white p-3.5 dark:border-[#3B82F6]/30 dark:bg-[#0B112B]">
-                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#475569] dark:text-[#93C5FD]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#475569] dark:text-[#93C5FD]">
                   <span>One-Time Temporary Password</span>
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="text-[#2563EB] hover:underline dark:text-[#00E5FF]"
+                    className="inline-flex min-h-[44px] items-center px-2 text-[#2563EB] hover:underline dark:text-[#00E5FF]"
                   >
                     {showPassword ? 'Hide' : 'Show'}
                   </button>

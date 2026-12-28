@@ -7,7 +7,7 @@ import {
   getBranchesForLevel,
   normKey,
 } from '../../lib/adminHelpers';
-import { HodBranchScope, formatHodScopeLabel } from '../../lib/hodHelpers';
+import { HodBranchScope, formatBranchOptionText, formatHodScopeLabel, getHodAllowedBranches } from '../../lib/hodHelpers';
 import {
   isLegacySubjectOption,
   SubjectDropdownOption,
@@ -153,17 +153,61 @@ interface LockedHodBranchFieldProps {
   id: string;
   scope: HodBranchScope;
   label?: string;
+  selectedBranchId?: string;
+  onBranchChange?: (branchId: string) => void;
+  includeAllOption?: boolean;
+  allOptionLabel?: string;
+  required?: boolean;
 }
 
-/**
- * Displays the authenticated HOD's auto-mapped, locked Course Type + Branch
- * so HOD users can never accidentally or intentionally switch to another branch.
- */
 export const LockedHodBranchField: React.FC<LockedHodBranchFieldProps> = ({
   id,
   scope,
   label = 'Assigned Course & Branch',
+  selectedBranchId,
+  onBranchChange,
+  includeAllOption = false,
+  allOptionLabel,
+  required = false,
 }) => {
+  if (scope.isGroupHod && !scope.invalid && onBranchChange) {
+    const allowed = getHodAllowedBranches(scope);
+    const diploma = allowed.filter((b) => b.academic_level === 'DIPLOMA');
+    const degree = allowed.filter((b) => b.academic_level === 'DEGREE');
+    return (
+      <div>
+        <label htmlFor={id} className="form-label">{label}</label>
+        <select
+          id={id}
+          value={selectedBranchId ?? ''}
+          required={required}
+          onChange={(e) => onBranchChange(e.target.value)}
+          className="w-full"
+        >
+          {includeAllOption ? (
+            <option value="">{allOptionLabel ?? `All ${scope.groupCode || 'Assigned'} Branches (${allowed.length})`}</option>
+          ) : (
+            <option value="">Select Actual Branch</option>
+          )}
+          {diploma.length > 0 && (
+            <optgroup label="Diploma Branches">
+              {diploma.map((b) => (
+                <option key={b.id} value={b.id}>{formatBranchOptionText(b)}</option>
+              ))}
+            </optgroup>
+          )}
+          {degree.length > 0 && (
+            <optgroup label="Degree Branches">
+              {degree.map((b) => (
+                <option key={b.id} value={b.id}>{formatBranchOptionText(b)}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </div>
+    );
+  }
+
   const display = scope.invalid
     ? scope.error || 'Branch not assigned'
     : formatHodScopeLabel(scope);
@@ -176,12 +220,11 @@ export const LockedHodBranchField: React.FC<LockedHodBranchFieldProps> = ({
         value={scope.branchName ?? ''}
         disabled
         aria-readonly="true"
-        onChange={() => {}}
-        className={`w-full opacity-85 cursor-not-allowed ${
-          scope.invalid
-            ? 'border-rose-400 bg-rose-50/70 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200'
-            : 'bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF]'
-        }`}
+        onChange={() => { }}
+        className={`w-full opacity-85 cursor-not-allowed ${scope.invalid
+          ? 'border-rose-400 bg-rose-50/70 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200'
+          : 'bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF]'
+          }`}
       >
         <option value={scope.branchName ?? ''}>{display}</option>
       </select>
@@ -202,37 +245,41 @@ interface LockedHodCourseFieldProps {
   id: string;
   scope: HodBranchScope;
   label?: string;
+  overrideLevel?: 'DIPLOMA' | 'DEGREE' | null;
 }
 
 export const LockedHodCourseField: React.FC<LockedHodCourseFieldProps> = ({
   id,
   scope,
   label = 'Course Type *',
+  overrideLevel,
 }) => {
+  const effectiveLevel = overrideLevel ?? scope.academicLevel;
   const display = scope.invalid
     ? 'Not assigned'
-    : scope.academicLevel === 'DIPLOMA'
+    : effectiveLevel === 'DIPLOMA'
       ? 'Diploma (Polytechnic)'
-      : scope.academicLevel === 'DEGREE'
+      : effectiveLevel === 'DEGREE'
         ? 'Degree (Engineering / UG)'
-        : 'Not assigned';
+        : scope.isGroupHod
+          ? 'Select branch to auto-set'
+          : 'Not assigned';
 
   return (
     <div>
       <label htmlFor={id} className="form-label">{label}</label>
       <select
         id={id}
-        value={scope.academicLevel ?? ''}
+        value={effectiveLevel ?? ''}
         disabled
         aria-readonly="true"
-        onChange={() => {}}
-        className={`w-full opacity-85 cursor-not-allowed ${
-          scope.invalid
-            ? 'border-rose-400 bg-rose-50/70 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200'
-            : 'bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF]'
-        }`}
+        onChange={() => { }}
+        className={`w-full opacity-85 cursor-not-allowed ${scope.invalid
+          ? 'border-rose-400 bg-rose-50/70 text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200'
+          : 'bg-[#EFF6FF]/60 font-semibold text-[#1D4ED8] dark:bg-[#172554] dark:text-[#00E5FF]'
+          }`}
       >
-        <option value={scope.academicLevel ?? ''}>{display}</option>
+        <option value={effectiveLevel ?? ''}>{display}</option>
       </select>
     </div>
   );

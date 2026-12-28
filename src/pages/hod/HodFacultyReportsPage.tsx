@@ -215,202 +215,202 @@ const HodFacultyReportsPage: React.FC = () => {
       {success && <p role="status" className="alert-success">{success}</p>}
 
       <div className="no-print card-fintech grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 sm:items-end">
-        <div>
-          <label htmlFor="hod-fr-mode" className="form-label">Report Type</label>
-          <select
-            id="hod-fr-mode"
-            value={reportMode}
-            onChange={(e) => setReportMode(e.target.value as any)}
-            className="w-full"
-          >
-            <option value="FACULTY_LIST">Faculty List Report</option>
-            <option value="FACULTY_DEFAULTER">Faculty Defaulter Report</option>
-          </select>
-        </div>
-        <div>
-          <label htmlFor="hod-fr-tpl" className="form-label">Report Format Template</label>
-          <select
-            id="hod-fr-tpl"
-            value={selectedTemplateId}
-            onChange={(e) => setSelectedTemplateId(e.target.value)}
-            className="w-full"
-          >
-            <option value="">Select Uploaded Report Format</option>
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>{`${t.name} (${t.report_category} - .${t.file_type})`}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <button
-            type="button"
-            disabled={!selectedTemplateId}
-            onClick={handleGenerate}
-            className="btn-fintech w-full sm:col-span-2 lg:col-span-1 disabled:opacity-50"
-          >
-            Generate &amp; Download Report
-          </button>
-        </div>
-      </div>
-
-      {/* Add Faculty Defaulter */}
-      <form onSubmit={handleAddDefaulter} className="no-print card-fintech space-y-4">
-        <h2 className="section-title">Record Faculty Defaulter Entry</h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sm:items-end">
           <div>
-            <label htmlFor="hod-fr-fac" className="form-label">Faculty Member *</label>
+            <label htmlFor="hod-fr-mode" className="form-label">Report Type</label>
             <select
-              id="hod-fr-fac"
-              required
-              value={defaulterForm.faculty_id}
-              onChange={(e) => setDefaulterForm({ ...defaulterForm, faculty_id: e.target.value })}
+              id="hod-fr-mode"
+              value={reportMode}
+              onChange={(e) => setReportMode(e.target.value as any)}
               className="w-full"
             >
-              <option value="">Select Faculty</option>
-              {facultyList.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              <option value="FACULTY_LIST">Faculty List Report</option>
+              <option value="FACULTY_DEFAULTER">Faculty Defaulter Report</option>
             </select>
           </div>
           <div>
-            <label htmlFor="hod-fr-reason" className="form-label">Defaulter Reason *</label>
-            <input
-              id="hod-fr-reason"
-              required
-              placeholder="Reason or observation"
-              value={defaulterForm.reason}
-              onChange={(e) => setDefaulterForm({ ...defaulterForm, reason: e.target.value })}
-              className="w-full"
-            />
-          </div>
-          <div>
-            <label htmlFor="hod-fr-period" className="form-label">Period Type</label>
+            <label htmlFor="hod-fr-tpl" className="form-label">Report Format Template</label>
             <select
-              id="hod-fr-period"
-              value={defaulterForm.period_type}
-              onChange={(e) => setDefaulterForm({ ...defaulterForm, period_type: e.target.value })}
+              id="hod-fr-tpl"
+              value={selectedTemplateId}
+              onChange={(e) => setSelectedTemplateId(e.target.value)}
               className="w-full"
             >
-              <option value="Week">Week</option>
-              <option value="Month">Month</option>
-              <option value="Semester">Semester</option>
+              <option value="">Select Uploaded Report Format</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>{`${t.name} (${t.report_category} - .${t.file_type})`}</option>
+              ))}
             </select>
           </div>
           <div>
-            <button type="submit" disabled={saving} className="btn-fintech w-full disabled:opacity-50">
-              {saving ? 'Saving...' : 'Add Faculty Defaulter'}
+            <button
+              type="button"
+              disabled={!selectedTemplateId}
+              onClick={handleGenerate}
+              className="btn-fintech w-full sm:col-span-2 lg:col-span-1 disabled:opacity-50"
+            >
+              Generate &amp; Download Report
             </button>
           </div>
         </div>
-      </form>
 
-      {loading ? (
-        <LoadingSkeleton rows={5} />
-      ) : (
-        <div className="space-y-6">
-          <div className={reportMode !== 'FACULTY_LIST' ? 'no-print' : undefined}>
-            <h2 className="section-title mb-2.5">Faculty List ({facultyList.length})</h2>
-            {facultyList.length === 0 ? (
-              <EmptyState
-                icon={Users}
-                title="No faculty records"
-                message="No faculty records found for this department."
-                compact
-              />
-            ) : (
-              <div tabIndex={0} role="region" aria-label="Faculty list" className="table-shell">
-                <table className="min-w-[540px]">
-                  <caption className="sr-only">Department faculty list</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Name</th>
-                      <th scope="col">Email</th>
-                      <th scope="col">Department</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {facultyList.map((f) => (
-                      <tr key={f.id}>
-                        <td className="font-semibold">{f.name}</td>
-                        <td className="text-[#2563EB] dark:text-[#00E5FF]">{f.email}</td>
-                        <td className="text-[#475569] dark:text-[#B8C7E8]">{f.department ?? '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+        {/* Add Faculty Defaulter */}
+        <form onSubmit={handleAddDefaulter} className="no-print card-fintech space-y-4">
+          <h2 className="section-title">Record Faculty Defaulter Entry</h2>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sm:items-end">
+              <div>
+                <label htmlFor="hod-fr-fac" className="form-label">Faculty Member *</label>
+                <select
+                  id="hod-fr-fac"
+                  required
+                  value={defaulterForm.faculty_id}
+                  onChange={(e) => setDefaulterForm({ ...defaulterForm, faculty_id: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="">Select Faculty</option>
+                  {facultyList.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
               </div>
-            )}
-          </div>
-
-          <div className={reportMode !== 'FACULTY_DEFAULTER' ? 'no-print' : undefined}>
-            <h2 className="section-title mb-2.5">Faculty Defaulter List ({defaulters.length})</h2>
-            {defaulters.length === 0 ? (
-              <EmptyState
-                icon={FileSpreadsheet}
-                title="No faculty defaulters recorded"
-                message="No faculty defaulter entries have been logged."
-                compact
-              />
-            ) : (
-              <div tabIndex={0} role="region" aria-label="Faculty defaulter list" className="table-shell">
-                <table className="min-w-[640px]">
-                  <caption className="sr-only">Faculty defaulter records</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Faculty</th>
-                      <th scope="col">Reason</th>
-                      <th scope="col">Period</th>
-                      <th scope="col">Date</th>
-                      <th scope="col" className="no-print text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {defaulters.map((d) => (
-                      <tr key={d.id}>
-                        <td className="font-semibold">{d.faculty?.name ?? '-'}</td>
-                        <td className="text-[#475569] dark:text-[#B8C7E8]">{d.reason}</td>
-                        <td>
-                          <span className="badge-amber">
-                            {d.period_type}
-                          </span>
-                        </td>
-                        <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{d.report_date}</td>
-                        <td className="no-print whitespace-nowrap text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget(d);
-                            }}
-                            className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div>
+                <label htmlFor="hod-fr-reason" className="form-label">Defaulter Reason *</label>
+                <input
+                  id="hod-fr-reason"
+                  required
+                  placeholder="Reason or observation"
+                  value={defaulterForm.reason}
+                  onChange={(e) => setDefaulterForm({ ...defaulterForm, reason: e.target.value })}
+                  className="w-full"
+                />
               </div>
-            )}
-          </div>
-        </div>
-      )}
+              <div>
+                <label htmlFor="hod-fr-period" className="form-label">Period Type</label>
+                <select
+                  id="hod-fr-period"
+                  value={defaulterForm.period_type}
+                  onChange={(e) => setDefaulterForm({ ...defaulterForm, period_type: e.target.value })}
+                  className="w-full"
+                >
+                  <option value="Week">Week</option>
+                  <option value="Month">Month</option>
+                  <option value="Semester">Semester</option>
+                </select>
+              </div>
+              <div>
+                <button type="submit" disabled={saving} className="btn-fintech w-full disabled:opacity-50">
+                  {saving ? 'Saving...' : 'Add Faculty Defaulter'}
+                </button>
+              </div>
+            </div>
+        </form>
 
-      <ConfirmDialog
-        open={!!deleteTarget}
-        onClose={() => {
-          setDeleteTarget(null);
-          setDeleteError(null);
-        }}
-        onConfirm={confirmDeleteDefaulter}
-        title="Remove Defaulter Entry"
-        message={`Are you sure you want to remove the defaulter entry for "${deleteTarget?.faculty?.name ?? 'this faculty'}"?`}
-        confirmLabel="Remove Entry"
-        variant="danger"
-        loading={deleting}
-        error={deleteError}
-      />
-    </div>
-  );
+        {loading ? (
+          <LoadingSkeleton rows={5} />
+        ) : (
+          <div className="space-y-6">
+            <div className={reportMode !== 'FACULTY_LIST' ? 'no-print' : undefined}>
+              <h2 className="section-title mb-2.5">Faculty List ({facultyList.length})</h2>
+              {facultyList.length === 0 ? (
+                <EmptyState
+                  icon={Users}
+                  title="No faculty records"
+                  message="No faculty records found for this department."
+                  compact
+                />
+              ) : (
+                <div tabIndex={0} role="region" aria-label="Faculty list" className="table-shell">
+                  <table className="min-w-[540px]">
+                    <caption className="sr-only">Department faculty list</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Name</th>
+                        <th scope="col">Email</th>
+                        <th scope="col">Department</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {facultyList.map((f) => (
+                        <tr key={f.id}>
+                          <td className="font-semibold">{f.name}</td>
+                          <td className="text-[#2563EB] dark:text-[#00E5FF]">{f.email}</td>
+                          <td className="text-[#475569] dark:text-[#B8C7E8]">{f.department ?? '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className={reportMode !== 'FACULTY_DEFAULTER' ? 'no-print' : undefined}>
+              <h2 className="section-title mb-2.5">Faculty Defaulter List ({defaulters.length})</h2>
+              {defaulters.length === 0 ? (
+                <EmptyState
+                  icon={FileSpreadsheet}
+                  title="No faculty defaulters recorded"
+                  message="No faculty defaulter entries have been logged."
+                  compact
+                />
+              ) : (
+                <div tabIndex={0} role="region" aria-label="Faculty defaulter list" className="table-shell">
+                  <table className="min-w-[640px]">
+                    <caption className="sr-only">Faculty defaulter records</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Faculty</th>
+                        <th scope="col">Reason</th>
+                        <th scope="col">Period</th>
+                        <th scope="col">Date</th>
+                        <th scope="col" className="no-print text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {defaulters.map((d) => (
+                        <tr key={d.id}>
+                          <td className="font-semibold">{d.faculty?.name ?? '-'}</td>
+                          <td className="text-[#475569] dark:text-[#B8C7E8]">{d.reason}</td>
+                          <td>
+                            <span className="badge-amber">
+                              {d.period_type}
+                            </span>
+                          </td>
+                          <td className="text-[#475569] dark:text-[#B8C7E8] tabular-nums">{d.report_date}</td>
+                          <td className="no-print whitespace-nowrap text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(d);
+                              }}
+                              className="btn-inline-action text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <ConfirmDialog
+          open={!!deleteTarget}
+          onClose={() => {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
+          onConfirm={confirmDeleteDefaulter}
+          title="Remove Defaulter Entry"
+          message={`Are you sure you want to remove the defaulter entry for "${deleteTarget?.faculty?.name ?? 'this faculty'}"?`}
+          confirmLabel="Remove Entry"
+          variant="danger"
+          loading={deleting}
+          error={deleteError}
+        />
+      </div>
+      );
 };
 
-export default HodFacultyReportsPage;
+      export default HodFacultyReportsPage;

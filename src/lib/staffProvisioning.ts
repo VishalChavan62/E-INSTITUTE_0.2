@@ -6,7 +6,7 @@ import {
   isValidUuid,
   ProvisioningErrorCategory,
 } from './security';
-import { inspectEdgeInvokeFailure } from './edgeInvokeHelper';
+import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 import {
   AcademicLevel,
   assignFacultyBranches,
@@ -138,8 +138,8 @@ export async function lookupExistingStaffByEmail(
         legacyBranchId
           ? b.id === legacyBranchId
           : legacyDept !== '' &&
-            b.branch_name.trim().toLowerCase() === legacyDept &&
-            (!legacyLevel || b.academic_level === legacyLevel)
+          b.branch_name.trim().toLowerCase() === legacyDept &&
+          (!legacyLevel || b.academic_level === legacyLevel)
       );
       if (legacyMatched) assignedBranchIds.push(legacyMatched.id);
     }
@@ -191,8 +191,8 @@ export async function lookupExistingStaffByEmail(
         existingFac.branch_id
           ? b.id === existingFac.branch_id
           : b.branch_name.trim().toLowerCase() === String(existingFac.department ?? '').trim().toLowerCase() &&
-            (!existingFac.academic_level ||
-              b.academic_level === String(existingFac.academic_level).trim().toUpperCase())
+          (!existingFac.academic_level ||
+            b.academic_level === String(existingFac.academic_level).trim().toUpperCase())
       );
       if (legacyMatched) assignedBranchIds.push(legacyMatched.id);
     }
@@ -369,12 +369,12 @@ export async function provisionHodStaffAccount(
   const requestedBranchIds =
     input.staffRole === 'FACULTY'
       ? Array.from(
-          new Set(
-            [...(input.branchIds ?? []), ...(input.branchId ? [input.branchId] : [])]
-              .map((v) => v.trim())
-              .filter(Boolean)
-          )
+        new Set(
+          [...(input.branchIds ?? []), ...(input.branchId ? [input.branchId] : [])]
+            .map((v) => v.trim())
+            .filter(Boolean)
         )
+      )
       : input.branchId
         ? [input.branchId]
         : [];
@@ -483,23 +483,27 @@ export async function provisionHodStaffAccount(
 
     // Primary path: privileged Edge Function (bypasses signup mailer limits & handles atomic sync)
     try {
-      const { data: fnData, error: fnErr } = await client.functions.invoke('hod-staff-manager', {
-        body: {
-          action: 'create_staff',
-          name,
-          email,
-          password: input.password,
-          staffRole: input.staffRole,
-          department,
-          branchId: primaryBranchId,
-          branchIds: input.staffRole === 'FACULTY' ? requestedBranchIds : undefined,
-          academicLevel: input.academicLevel ?? null,
-          employeeId: input.employeeId ?? null,
-          accountStatus,
-          mustChangePassword: Boolean(input.mustChangePassword),
-          mobile,
-        },
-      });
+      const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+        () =>
+          client.functions.invoke('hod-staff-manager', {
+            body: {
+              action: 'create_staff',
+              name,
+              email,
+              password: input.password,
+              staffRole: input.staffRole,
+              department,
+              branchId: primaryBranchId,
+              branchIds: input.staffRole === 'FACULTY' ? requestedBranchIds : undefined,
+              academicLevel: input.academicLevel ?? null,
+              employeeId: input.employeeId ?? null,
+              accountStatus,
+              mustChangePassword: Boolean(input.mustChangePassword),
+              mobile,
+            },
+          }),
+        { timeoutMs: 25_000, retryable: false, circuitKey: 'hod-staff-manager' }
+      );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
       if (!fnErr && !payloadErr) {

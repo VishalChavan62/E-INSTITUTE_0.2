@@ -178,6 +178,7 @@ export async function fetchSemestersSafe(forceRefresh = false): Promise<{
     },
     {
       force: forceRefresh,
+      swr: true,
       shouldCache: (val) => !val.error && !val.migrationPending && !val.courseMigrationPending,
     }
   );

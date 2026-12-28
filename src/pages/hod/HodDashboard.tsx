@@ -49,6 +49,7 @@ import {
   SemesterRow,
 } from '../../lib/semesterHelpers';
 import ModalDialog from '../../components/ui/ModalDialog';
+import { LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import {
   AttendanceTrendChart,
   SubjectPerformanceList,
@@ -402,34 +403,34 @@ const HodDashboard: React.FC = () => {
   const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
   const [activities, setActivities] = useState<ActivityRow[]>([]);
   const [labLogs, setLabLogs] = useState<LabStatusRow[]>([]);
-interface HodServerMetrics {
-  total_marked_records: number;
-  total_present_records: number;
-  attendance_pct: number | null;
-  trend_points: Array<{
-    date: string;
-    sessions_count: number;
-    present_count: number;
-    total_count: number;
-  }>;
-  subject_counts: Array<{
-    subject_name: string;
-    present_count: number;
-    total_count: number;
-  }>;
-  student_counts: Array<{
-    student_id: string;
-    present_count: number;
-    total_count: number;
-  }>;
-  student_subject_counts: Array<{
-    student_id: string;
-    subject_name: string;
-    latest_date: string;
-    present_count: number;
-    total_count: number;
-  }>;
-}
+  interface HodServerMetrics {
+    total_marked_records: number;
+    total_present_records: number;
+    attendance_pct: number | null;
+    trend_points: Array<{
+      date: string;
+      sessions_count: number;
+      present_count: number;
+      total_count: number;
+    }>;
+    subject_counts: Array<{
+      subject_name: string;
+      present_count: number;
+      total_count: number;
+    }>;
+    student_counts: Array<{
+      student_id: string;
+      present_count: number;
+      total_count: number;
+    }>;
+    student_subject_counts: Array<{
+      student_id: string;
+      subject_name: string;
+      latest_date: string;
+      present_count: number;
+      total_count: number;
+    }>;
+  }
 
   const [facultyDefaulters, setFacultyDefaulters] = useState<FacultyDefaulterRow[]>([]);
   const [serverMetricsMode, setServerMetricsMode] = useState(false);
@@ -503,7 +504,7 @@ interface HodServerMetrics {
     if (scope.invalid || !resolvedDept) {
       setError(
         scope.error ||
-          'Department assignment was not found on your HOD profile. Contact Admin before continuing.'
+        'Department assignment was not found on your HOD profile. Contact Admin before continuing.'
       );
       setClassrooms([]);
       setLabs([]);
@@ -747,13 +748,13 @@ interface HodServerMetrics {
     const scopedFaculty: FacultyRow[] = facRes.error
       ? []
       : facRes.faculty.map((f) => ({
-          id: f.id,
-          name: f.name,
-          email: f.email,
-          department: f.department ?? resolvedDept,
-          branch_id: f.branch_id ?? null,
-          academic_level: f.academic_level ?? null,
-        }));
+        id: f.id,
+        name: f.name,
+        email: f.email,
+        department: f.department ?? resolvedDept,
+        branch_id: f.branch_id ?? null,
+        academic_level: f.academic_level ?? null,
+      }));
     setFaculty(scopedFaculty);
     const deptFacultyIds = new Set(scopedFaculty.map((f) => f.id));
 
@@ -1863,11 +1864,7 @@ interface HodServerMetrics {
 
       {/* B. Primary Department KPI Cards Grid (8 Balanced Metric Cards) */}
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy="true" aria-label="Loading HOD analytics">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="card-fintech h-32 animate-pulse" />
-          ))}
-        </div>
+        <LoadingSkeleton rows={4} />
       ) : (
         <div className="space-y-3">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

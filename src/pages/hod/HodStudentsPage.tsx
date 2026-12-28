@@ -6,9 +6,11 @@ import { AuthContext } from '../../context/AuthContext';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
+  getHodAllowedBranches,
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { BranchRow, fetchAllPages, fetchBranchesSafe, isMissingColumnError } from '../../lib/adminHelpers';
 import PageHeader from '../../components/ui/PageHeader';
@@ -77,6 +79,7 @@ const HodStudentsPage: React.FC = () => {
   const [branchFilter, setBranchFilter] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('');
   const [classFilter, setClassFilter] = useState('');
+  const [selectedFormBranchId, setSelectedFormBranchId] = useState('');
 
   // Manual Add/Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -111,7 +114,7 @@ const HodStudentsPage: React.FC = () => {
     setSemMigrationPending(semRes.migrationPending);
     setCourseSemMigrationPending(semRes.courseMigrationPending);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setStudents([]);
       setCredentialStatuses(new Map());
@@ -119,23 +122,29 @@ const HodStudentsPage: React.FC = () => {
       return;
     }
 
-    const dept = scope.branchName;
-    setForm((prev) => ({ ...prev, branch: dept }));
+    const dept = scope.branchName ?? '';
+    const allowedIds = getHodAllowedBranches(scope).map((b) => b.id);
+    if (!scope.isGroupHod) {
+      setForm((prev) => ({ ...prev, branch: dept }));
+    }
 
     const runStudentPageQuery = (selectCols: string) =>
-      fetchAllPages<StudentRecord>((from, to) =>
-        supabase
-          .from('students')
-          .select(selectCols)
-          .ilike('branch', dept)
+      fetchAllPages<StudentRecord>((from, to) => {
+        let q = supabase.from('students').select(selectCols);
+        if (scope.isGroupHod && allowedIds.length > 0) {
+          q = q.in('branch_id', allowedIds);
+        } else {
+          q = q.ilike('branch', dept);
+        }
+        return q
           .order('year', { ascending: true })
           .order('branch', { ascending: true })
           .order('semester', { ascending: true })
           .order('class_name', { ascending: true })
           .order('roll_no', { ascending: true })
           .order('id', { ascending: true })
-          .range(from, to)
-      );
+          .range(from, to);
+      });
 
     let { data, error: fetchError } = await runStudentPageQuery(
       'id,student_code,user_id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter,credential_issued_at,recovery_version'
@@ -172,7 +181,13 @@ const HodStudentsPage: React.FC = () => {
     return students
       .filter((s) => {
         if (yearFilter && !matchesYearFilter(s.year, yearFilter)) return false;
-        if (branchFilter && s.branch !== branchFilter) return false;
+        if (branchFilter) {
+          if (hodScope?.isGroupHod) {
+            if (s.branch_id !== branchFilter) return false;
+          } else if (s.branch !== branchFilter) {
+            return false;
+          }
+        }
         if (semesterFilter && !matchesSemesterFilter(s.semester, semesterFilter)) return false;
         if (classFilter && s.class_name !== classFilter) return false;
         return true;
@@ -206,9 +221,13 @@ const HodStudentsPage: React.FC = () => {
   const existingSemesterValues = useMemo(
     () =>
       students
-        .filter((s) => matchesYearFilter(s.year, yearFilter) && (!branchFilter || s.branch === branchFilter))
+        .filter(
+          (s) =>
+            matchesYearFilter(s.year, yearFilter) &&
+            (!branchFilter || (hodScope?.isGroupHod ? s.branch_id === branchFilter : s.branch === branchFilter))
+        )
         .map((s) => s.semester),
-    [students, yearFilter, branchFilter]
+    [students, yearFilter, branchFilter, hodScope?.isGroupHod]
   );
   const uniqueClasses = useMemo(
     () => [
@@ -217,13 +236,13 @@ const HodStudentsPage: React.FC = () => {
           .filter(
             (s) =>
               matchesYearFilter(s.year, yearFilter) &&
-              (!branchFilter || s.branch === branchFilter) &&
+              (!branchFilter || (hodScope?.isGroupHod ? s.branch_id === branchFilter : s.branch === branchFilter)) &&
               (!semesterFilter || matchesSemesterFilter(s.semester, semesterFilter))
           )
           .map((s) => s.class_name)
       ),
     ],
-    [students, yearFilter, branchFilter, semesterFilter]
+    [students, yearFilter, branchFilter, semesterFilter, hodScope?.isGroupHod]
   );
 
 
@@ -233,12 +252,20 @@ const HodStudentsPage: React.FC = () => {
     setError(null);
     setSuccess(null);
 
-    if (!hodScope || hodScope.invalid || !hodDept) {
+    if (!hodScope || hodScope.invalid || (!hodDept && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Cannot save student: Your HOD profile does not have an assigned branch.');
       return;
     }
 
-    const targetBranch = sanitizeText(hodDept, 80);
+    const targetBranchRow = resolveHodTargetBranch(hodScope, selectedFormBranchId || null);
+    if (!targetBranchRow) {
+      setError('Please select one actual branch from your assigned DESH group before saving.');
+      return;
+    }
+
+    const targetBranch = sanitizeText(targetBranchRow.branch_name, 80);
+    const targetBranchId = targetBranchRow.id;
+    const targetLevel = targetBranchRow.academic_level;
 
     const nameCheck = validatePersonName(form.name, 'Student Name');
     if (!nameCheck.valid) {
@@ -257,11 +284,19 @@ const HodStudentsPage: React.FC = () => {
     }
 
     const comboCheck = validateYearSemesterCombination(form.year, form.semester, semesters, {
-      academicLevel: hodScope.academicLevel,
+      academicLevel: targetLevel,
     });
     if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
       setError(comboCheck.error || 'Please select a valid Academic Year and matching Semester.');
       return;
+    }
+
+    if (hodScope.firstYearOnly) {
+      const semNum = Number.parseInt(comboCheck.semester, 10);
+      if (comboCheck.year !== 'FY' || !Number.isFinite(semNum) || semNum < 1 || semNum > (hodScope.maxSemester ?? 2)) {
+        setError(`DESH Group HOD can manage First Year (FY · Semester 1–${hodScope.maxSemester ?? 2}) students only.`);
+        return;
+      }
     }
 
     const payload = {
@@ -285,7 +320,7 @@ const HodStudentsPage: React.FC = () => {
       let insertedStudent: CredentialTargetStudent | null = null;
       const { error: saveError } = await mutateWithOptionalScope(
         payload,
-        { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+        { branchId: targetBranchId, academicLevel: targetLevel },
         async (finalPayload) => {
           if (editingId) {
             return await supabase.from('students').update(finalPayload).eq('id', editingId);
@@ -313,7 +348,8 @@ const HodStudentsPage: React.FC = () => {
 
       setSuccess(editingId ? 'Student updated.' : 'Student added. Issue login credentials from the modal or table action.');
       setEditingId(null);
-      setForm({ roll_no: '', name: '', email: '', year: '', branch: hodDept || '', semester: '', class_name: '' });
+      setSelectedFormBranchId('');
+      setForm({ roll_no: '', name: '', email: '', year: '', branch: hodScope.isGroupHod ? '' : hodDept || '', semester: '', class_name: '' });
       if (insertedStudent) {
         setCredTarget(insertedStudent);
       }
@@ -326,6 +362,7 @@ const HodStudentsPage: React.FC = () => {
 
   const handleEdit = (s: StudentRecord) => {
     setEditingId(s.id ?? null);
+    setSelectedFormBranchId(s.branch_id ?? '');
     setForm({
       roll_no: s.roll_no,
       name: s.name,
@@ -379,7 +416,7 @@ const HodStudentsPage: React.FC = () => {
 
       <SemesterMigrationNotice
         show={semMigrationPending}
-        courseMigrationPending={courseSemMigrationPending && hodScope?.academicLevel === 'DEGREE'}
+        courseMigrationPending={courseSemMigrationPending && (hodScope?.academicLevel === 'DEGREE' || Boolean(hodScope?.isGroupHod))}
       />
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}
@@ -455,17 +492,33 @@ const HodStudentsPage: React.FC = () => {
                     nextYear,
                     semesters,
                     'form',
-                    hodScope?.academicLevel
+                    (hodScope ? resolveHodTargetBranch(hodScope, selectedFormBranchId || null)?.academic_level : null) ??
+                      hodScope?.academicLevel
                   ),
                 }))
               }
               semesters={semesters}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope ? resolveHodTargetBranch(hodScope, selectedFormBranchId || null)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              firstYearOnly={Boolean(hodScope?.firstYearOnly)}
             />
           </div>
           <div>
             {hodScope ? (
-              <LockedHodBranchField id="hod-stu-branch" scope={hodScope} label="Branch *" />
+              <LockedHodBranchField
+                id="hod-stu-branch"
+                scope={hodScope}
+                label="Branch *"
+                required={Boolean(hodScope.isGroupHod)}
+                selectedBranchId={selectedFormBranchId}
+                onBranchChange={(nextId) => {
+                  setSelectedFormBranchId(nextId);
+                  const br = resolveHodTargetBranch(hodScope, nextId);
+                  setForm((prev) => ({ ...prev, branch: br?.branch_name ?? '' }));
+                }}
+              />
             ) : null}
           </div>
           <div>
@@ -478,7 +531,11 @@ const HodStudentsPage: React.FC = () => {
               onChange={(v) => setForm({ ...form, semester: v })}
               semesters={semesters}
               academicYear={form.year}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope ? resolveHodTargetBranch(hodScope, selectedFormBranchId || null)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              maxSemester={hodScope?.maxSemester ?? undefined}
             />
           </div>
           <div>
@@ -511,12 +568,13 @@ const HodStudentsPage: React.FC = () => {
               type="button"
               onClick={() => {
                 setEditingId(null);
+                setSelectedFormBranchId('');
                 setForm({
                   roll_no: '',
                   name: '',
                   email: '',
                   year: '',
-                  branch: hodDept || '',
+                  branch: hodScope?.isGroupHod ? '' : hodDept || '',
                   semester: '',
                   class_name: '',
                 });
@@ -565,13 +623,31 @@ const HodStudentsPage: React.FC = () => {
                 setClassFilter('');
               }}
               semesters={semesters}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branchFilter ? resolveHodTargetBranch(hodScope, branchFilter)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              firstYearOnly={Boolean(hodScope?.firstYearOnly)}
               existingValues={existingYears}
             />
           </div>
           <div>
             {hodScope ? (
-              <LockedHodBranchField id="hod-stu-f-branch" scope={hodScope} label="Branch (Locked)" />
+              <LockedHodBranchField
+                id="hod-stu-f-branch"
+                scope={hodScope}
+                label={hodScope.isGroupHod ? 'Branch' : 'Branch (Locked)'}
+                includeAllOption={Boolean(hodScope.isGroupHod)}
+                selectedBranchId={branchFilter}
+                onBranchChange={
+                  hodScope.isGroupHod
+                    ? (nextId) => {
+                        setBranchFilter(nextId);
+                        setClassFilter('');
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <>
                 <label htmlFor="hod-stu-f-branch" className="form-label">Branch</label>
@@ -601,7 +677,11 @@ const HodStudentsPage: React.FC = () => {
               }}
               semesters={semesters}
               academicYear={yearFilter}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branchFilter ? resolveHodTargetBranch(hodScope, branchFilter)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              maxSemester={hodScope?.maxSemester ?? undefined}
               existingValues={existingSemesterValues}
             />
           </div>

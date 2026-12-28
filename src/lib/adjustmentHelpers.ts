@@ -8,7 +8,7 @@ import {
   isMissingColumnError,
   isMissingRpcError,
 } from './adminHelpers';
-import { sanitizeErrorMessage } from './security';
+import { isValidUuid, sanitizeErrorMessage } from './security';
 
 export interface TimetableLectureRow {
   id: string;
@@ -468,7 +468,7 @@ export async function fetchFacultyAdjustmentsSafe(options?: {
       } else if (!options?.includeCancelled) {
         q = q.eq('status', 'ACCEPTED');
       }
-      if (options?.facultyId) {
+      if (options?.facultyId && isValidUuid(options.facultyId)) {
         q = q.or(`original_faculty_id.eq.${options.facultyId},replacement_faculty_id.eq.${options.facultyId}`);
       }
       return q;

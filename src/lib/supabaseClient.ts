@@ -106,8 +106,25 @@ export function validateSupabaseConfig(
     }
   }
 
+  const isLegacyServiceRoleJwt = (token: string): boolean => {
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    try {
+      const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+      const decoded = typeof atob === 'function' ? atob(padded) : '';
+      if (!decoded) return false;
+      const payload = JSON.parse(decoded) as { role?: unknown };
+      return String(payload?.role ?? '').trim().toLowerCase() === 'service_role';
+    } catch {
+      return false;
+    }
+  };
+
   const keyIsPlaceholder = Boolean(cleanKey && PLACEHOLDER_KEYS.has(cleanKey.toLowerCase()));
-  const keyIsForbiddenSecret = Boolean(cleanKey && cleanKey.startsWith('sb_secret_'));
+  const keyIsForbiddenSecret = Boolean(
+    cleanKey && (cleanKey.startsWith('sb_secret_') || isLegacyServiceRoleJwt(cleanKey))
+  );
   const anonKeyValid = Boolean(
     cleanKey && !keyIsPlaceholder && !keyIsForbiddenSecret && cleanKey.length > 20
   );
@@ -190,9 +207,37 @@ const unconfiguredFetch: typeof fetch = async () => {
   );
 };
 
+const DEFAULT_API_TIMEOUT_MS = 25_000;
+const STORAGE_API_TIMEOUT_MS = 60_000;
+
+const fetchWithTimeout: typeof fetch = async (input, init) => {
+  if (typeof AbortController === 'undefined') {
+    return fetch(input, init);
+  }
+  const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const timeoutMs = urlStr.includes('/storage/v1/') ? STORAGE_API_TIMEOUT_MS : DEFAULT_API_TIMEOUT_MS;
+  const controller = new AbortController();
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
+};
+
 const clientEndpoint = resolvedConfig.configured ? resolvedConfig.url : 'https://unconfigured.invalid';
 const clientKey = resolvedConfig.configured ? resolvedConfig.anonKey : 'unconfigured-public-client-key';
-const blockedGlobalFetch = resolvedConfig.configured ? undefined : { fetch: unconfiguredFetch };
+const globalFetchConfig = resolvedConfig.configured ? { fetch: fetchWithTimeout } : { fetch: unconfiguredFetch };
 
 const ephemeralMemoryStorage = {
   getItem: (_key: string) => null,
@@ -206,7 +251,7 @@ const ephemeralMemoryStorage = {
  */
 export const createEphemeralAuthClient = () =>
   createClient(clientEndpoint, clientKey, {
-    ...(blockedGlobalFetch ? { global: blockedGlobalFetch } : {}),
+    global: globalFetchConfig,
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -217,7 +262,7 @@ export const createEphemeralAuthClient = () =>
   });
 
 export const supabase = createClient(clientEndpoint, clientKey, {
-  ...(blockedGlobalFetch ? { global: blockedGlobalFetch } : {}),
+  global: globalFetchConfig,
   auth: {
     flowType: 'pkce',
     autoRefreshToken: resolvedConfig.configured,

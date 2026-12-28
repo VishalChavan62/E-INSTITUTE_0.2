@@ -47,8 +47,19 @@ const PBKDF2_ITERATIONS_SINGLE = 600000;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 const STUDENT_CODE_RE = /^[A-Z0-9-]{3,32}$/;
 
-function buildJsonResponse(body: Record<string, unknown>, status = 200, req?: Request): Response {
+function buildJsonResponse(
+  body: Record<string, unknown>,
+  status = 200,
+  req?: Request,
+  extraHeaders?: Record<string, string>
+): Response {
   const { headers } = getCorsHeaders(req);
+  const autoRetryAfter =
+    status === 429 && typeof body.lockedSeconds === 'number' && body.lockedSeconds > 0
+      ? { 'Retry-After': String(Math.max(1, Math.ceil(body.lockedSeconds))) }
+      : status === 429
+        ? { 'Retry-After': '60' }
+        : {};
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -56,8 +67,14 @@ function buildJsonResponse(body: Record<string, unknown>, status = 200, req?: Re
       'Content-Type': 'application/json',
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
+      ...autoRetryAfter,
+      ...(extraHeaders ?? {}),
     },
   });
+}
+
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
 }
 
 async function revokeUserSessions(supabaseAdmin: any, userId: string | null | undefined): Promise<void> {
@@ -278,7 +295,45 @@ async function verifyCallerJwtUser(supabaseAdmin: any, req: Request, anonKey: st
   };
 }
 
-async function resolveHodScope(supabaseAdmin: any, caller: { id: string; email: string }) {
+const STUDENT_BRANCH_ALIASES: Record<string, string> = {
+  comp: 'computer',
+  co: 'computer',
+  cse: 'computer',
+  civil: 'civil',
+  ce: 'civil',
+  mech: 'mechanical',
+  me: 'mechanical',
+  if: 'if',
+  aiml: 'aiml',
+  'ai&ml': 'aiml',
+  'cs-iot': 'cs-iot',
+  csiot: 'cs-iot',
+  extc: 'extc',
+  desh: 'desh',
+};
+
+const FIRST_YEAR_ALIASES = new Set([
+  'fy', '1', '1st', '1st yr', '1st year', 'first', 'first year', 'first-year',
+  'year 1', 'year-1', 'fe', 'f.e.', 'f.y.', 'fy diploma', 'fy degree',
+]);
+
+function parseIsFirstYear(raw: unknown): boolean {
+  return FIRST_YEAR_ALIASES.has(String(raw ?? '').trim().toLowerCase());
+}
+
+interface ResolvedHodScope {
+  hodId: string;
+  isGroupHod: boolean;
+  firstYearOnly: boolean;
+  maxSemester: number | null;
+  branchId: string | null;
+  academicLevel: string | null;
+  branchName: string;
+  allowedBranches: Array<{ id: string; branch_name: string; academic_level: string; branch_code: string | null }>;
+  allowedBranchIds: Set<string>;
+}
+
+async function resolveHodScope(supabaseAdmin: any, caller: { id: string; email: string }): Promise<ResolvedHodScope | null> {
   const hodOrFilter = caller.email
     ? `user_id.eq.${formatPostgrestValue(caller.id)},email.ilike.${formatPostgrestValue(caller.email)}`
     : `user_id.eq.${formatPostgrestValue(caller.id)}`;
@@ -289,7 +344,7 @@ async function resolveHodScope(supabaseAdmin: any, caller: { id: string; email: 
     .limit(1)
     .maybeSingle();
 
-  if (!hodRow || String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase() === 'DISABLED') {
+  if (!hodRow || ['DISABLED', 'INACTIVE'].includes(String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase())) {
     return null;
   }
 
@@ -300,29 +355,107 @@ async function resolveHodScope(supabaseAdmin: any, caller: { id: string; email: 
   if (branchId) {
     const { data: b } = await supabaseAdmin
       .from('branches')
-      .select('id, branch_name, academic_level, status')
+      .select('id, branch_name, academic_level, branch_code, status')
       .eq('id', branchId)
       .maybeSingle();
     if (!b || b.status !== 'ACTIVE') return null;
     branchName = String(b.branch_name).trim();
     academicLevel = String(b.academic_level).trim().toUpperCase();
-  } else if (branchName && (academicLevel === 'DIPLOMA' || academicLevel === 'DEGREE')) {
+    return {
+      hodId: hodRow.id as string,
+      isGroupHod: false,
+      firstYearOnly: false,
+      maxSemester: null,
+      branchId: String(b.id),
+      academicLevel,
+      branchName,
+      allowedBranches: [
+        { id: String(b.id), branch_name: branchName, academic_level: academicLevel, branch_code: b.branch_code ? String(b.branch_code) : null },
+      ],
+      allowedBranchIds: new Set([String(b.id)]),
+    };
+  }
+
+  const { data: groupLinks } = await supabaseAdmin
+    .from('hod_department_groups')
+    .select('group_id, assigned_at')
+    .eq('hod_id', hodRow.id)
+    .eq('is_active', true)
+    .order('assigned_at', { ascending: true });
+  const groupIds = (groupLinks ?? []).map((g: { group_id?: string | null }) => g.group_id).filter(Boolean) as string[];
+  if (groupIds.length > 0) {
+    const { data: activeGroups } = await supabaseAdmin
+      .from('department_groups')
+      .select('id, group_code, first_year_only, max_semester, status')
+      .in('id', groupIds)
+      .eq('status', 'ACTIVE');
+    const activeGroupIds = (activeGroups ?? []).map((g: { id: string }) => g.id);
+    if (activeGroupIds.length > 0) {
+      const { data: dgbRows } = await supabaseAdmin
+        .from('department_group_branches')
+        .select('branch_id')
+        .in('group_id', activeGroupIds);
+      const bIds = Array.from(new Set((dgbRows ?? []).map((r: { branch_id?: string | null }) => r.branch_id).filter(Boolean))) as string[];
+      if (bIds.length > 0) {
+        const { data: brRows } = await supabaseAdmin
+          .from('branches')
+          .select('id, branch_name, academic_level, branch_code, status')
+          .in('id', bIds)
+          .eq('status', 'ACTIVE');
+        const allowedBranches = (brRows ?? []).map((b: any) => ({
+          id: String(b.id),
+          branch_name: String(b.branch_name).trim(),
+          academic_level: String(b.academic_level).trim().toUpperCase(),
+          branch_code: b.branch_code ? String(b.branch_code) : null,
+        }));
+        if (allowedBranches.length > 0) {
+          const firstYearOnly = (activeGroups ?? []).some((g: any) => Boolean(g.first_year_only));
+          const maxSemVals = (activeGroups ?? [])
+            .map((g: any) => Number(g.max_semester))
+            .filter((n: number) => Number.isFinite(n) && n > 0);
+          return {
+            hodId: hodRow.id as string,
+            isGroupHod: true,
+            firstYearOnly,
+            maxSemester: maxSemVals.length > 0 ? Math.min(...maxSemVals) : firstYearOnly ? 2 : null,
+            branchId: null,
+            academicLevel: null,
+            branchName: String(activeGroups?.[0]?.group_code ?? branchName ?? 'DESH').trim(),
+            allowedBranches,
+            allowedBranchIds: new Set(allowedBranches.map((b: any) => b.id)),
+          };
+        }
+      }
+    }
+  }
+
+  if (branchName && (academicLevel === 'DIPLOMA' || academicLevel === 'DEGREE')) {
     const { data: b } = await supabaseAdmin
       .from('branches')
-      .select('id, branch_name, academic_level')
+      .select('id, branch_name, academic_level, branch_code')
       .eq('academic_level', academicLevel)
       .ilike('branch_name', branchName)
       .maybeSingle();
     if (b) {
       branchId = b.id;
       branchName = String(b.branch_name).trim();
+      return {
+        hodId: hodRow.id as string,
+        isGroupHod: false,
+        firstYearOnly: false,
+        maxSemester: null,
+        branchId: String(b.id),
+        academicLevel,
+        branchName,
+        allowedBranches: [
+          { id: String(b.id), branch_name: branchName, academic_level: academicLevel, branch_code: b.branch_code ? String(b.branch_code) : null },
+        ],
+        allowedBranchIds: new Set([String(b.id)]),
+      };
     }
   }
 
-  if (!branchId || (academicLevel !== 'DIPLOMA' && academicLevel !== 'DEGREE')) {
-    return null;
-  }
-  return { hodId: hodRow.id as string, branchId, academicLevel, branchName };
+  return null;
 }
 
 async function verifyRecoverySecret(
@@ -407,13 +540,20 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Chunk limit exceeded: submit at most 200 rows per batch.' }, 400);
     }
 
-    let hodScope: { hodId: string; branchId: string; academicLevel: string; branchName: string } | null = null;
+    let hodScope: ResolvedHodScope | null = null;
     if (caller.role === 'HOD') {
       hodScope = await resolveHodScope(supabaseAdmin, caller);
       if (!hodScope) {
         return jsonResponse({ error: 'Your HOD profile lacks a valid active branch assignment.' }, 403);
       }
-      if (hodScope.academicLevel !== courseType) {
+      if (hodScope.isGroupHod) {
+        if (!hodScope.allowedBranches.some((b) => b.academic_level === courseType)) {
+          return jsonResponse(
+            { error: `Branch isolation: HOD group ${hodScope.branchName} has no active ${courseType} branches.` },
+            403
+          );
+        }
+      } else if (hodScope.academicLevel !== courseType) {
         return jsonResponse(
           { error: `Branch isolation: HOD is assigned to ${hodScope.academicLevel} and cannot import ${courseType} records.` },
           403
@@ -424,7 +564,7 @@ Deno.serve(async (req: Request) => {
     const [{ data: activeBranches }, { data: activeSemesters }] = await Promise.all([
       supabaseAdmin
         .from('branches')
-        .select('id, branch_name, academic_level, status')
+        .select('id, branch_name, branch_code, academic_level, status')
         .eq('academic_level', courseType)
         .eq('status', 'ACTIVE'),
       supabaseAdmin
@@ -433,12 +573,13 @@ Deno.serve(async (req: Request) => {
         .eq('status', 'ACTIVE'),
     ]);
 
+    const branchById = new Map<string, { id: string; branch_name: string }>();
     const branchByName = new Map<string, { id: string; branch_name: string }>();
     for (const b of activeBranches ?? []) {
-      branchByName.set(String(b.branch_name).trim().toLowerCase(), {
-        id: String(b.id),
-        branch_name: String(b.branch_name).trim(),
-      });
+      const entry = { id: String(b.id), branch_name: String(b.branch_name).trim() };
+      branchById.set(entry.id, entry);
+      branchByName.set(entry.branch_name.toLowerCase(), entry);
+      if (b.branch_code) branchByName.set(String(b.branch_code).trim().toLowerCase(), entry);
     }
 
     const semByNum = new Map<number, { id: string; semester_code: string; academic_year: string; academic_levels: string[] }>();
@@ -450,8 +591,8 @@ Deno.serve(async (req: Request) => {
         academic_levels: Array.isArray(s.academic_levels)
           ? s.academic_levels.map((l: unknown) => String(l).trim().toUpperCase())
           : Number(s.semester_number) >= 7
-          ? ['DEGREE']
-          : ['DIPLOMA', 'DEGREE'],
+            ? ['DEGREE']
+            : ['DIPLOMA', 'DEGREE'],
       });
     }
 
@@ -485,7 +626,7 @@ Deno.serve(async (req: Request) => {
         }
 
         if (!jobErr) {
-          const { data: insertedJob } = await supabaseAdmin
+          const { data: insertedJob, error: insJobErr } = await supabaseAdmin
             .from('import_jobs')
             .insert({
               idempotency_key: idempotencyKey,
@@ -498,7 +639,26 @@ Deno.serve(async (req: Request) => {
             })
             .select('id')
             .maybeSingle();
-          importJobId = insertedJob?.id ? String(insertedJob.id) : null;
+
+          if (insJobErr && (insJobErr.code === '23505' || String(insJobErr.message ?? '').toLowerCase().includes('duplicate'))) {
+            const { data: racedJob } = await supabaseAdmin
+              .from('import_jobs')
+              .select('id, status, result_payload')
+              .eq('actor_id', caller.id)
+              .eq('idempotency_key', idempotencyKey)
+              .maybeSingle();
+            if (racedJob?.status === 'COMPLETED' && racedJob.result_payload) {
+              return jsonResponse(racedJob.result_payload as Record<string, unknown>);
+            }
+            if (racedJob?.status === 'RUNNING') {
+              return jsonResponse(
+                { error: 'An identical student import batch is currently in progress. Please wait.' },
+                409
+              );
+            }
+          } else {
+            importJobId = insertedJob?.id ? String(insertedJob.id) : null;
+          }
         }
       } catch {
         // Gracefully skip queue tracking prior to migration 039
@@ -524,27 +684,42 @@ Deno.serve(async (req: Request) => {
       const raw = inputRows[idx] ?? {};
       const rollNo = String(raw.roll_no ?? '').trim().slice(0, 50);
       const name = String(raw.name ?? '').trim().slice(0, 100);
+      const branchIdRaw = raw.branch_id ? String(raw.branch_id).trim() : '';
       const branchNameRaw = String(raw.branch_name ?? raw.branch ?? '').trim();
       const className = String(raw.class_name ?? '').trim().slice(0, 30);
       const semRaw = String(raw.semester ?? '').trim();
       const personalEmail = raw.email ? String(raw.email).trim().toLowerCase() : null;
 
-      if (!rollNo || !name || !branchNameRaw || !className || !semRaw) {
+      if (!rollNo || !name || (!branchNameRaw && !branchIdRaw) || !className || !semRaw) {
         const reason = 'Missing required fields.';
         slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
         return;
       }
 
-      const branchRow = branchByName.get(branchNameRaw.toLowerCase());
+      const aliasTarget = STUDENT_BRANCH_ALIASES[branchNameRaw.toLowerCase()];
+      let branchRow: { id: string; branch_name: string } | undefined;
+      if (branchIdRaw) {
+        branchRow = branchById.get(branchIdRaw);
+        if (!branchRow) {
+          const reason = `Active branch ID "${branchIdRaw}" does not exist under ${courseType}.`;
+          slotResults[idx] = { roll_no: rollNo, name, branch: branchNameRaw || branchIdRaw, status: 'FAILED', reason };
+          slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+          return;
+        }
+      } else {
+        branchRow =
+          branchByName.get(branchNameRaw.toLowerCase()) ??
+          (aliasTarget ? branchByName.get(aliasTarget) : undefined);
+      }
       if (!branchRow) {
-        const reason = `Active branch "${branchNameRaw}" does not exist under ${courseType}.`;
+        const reason = `Active branch "${branchNameRaw || branchIdRaw}" does not exist under ${courseType}.`;
         slotResults[idx] = { roll_no: rollNo, name, branch: branchNameRaw, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
         return;
       }
 
-      if (hodScope && branchRow.id !== hodScope.branchId) {
+      if (hodScope && !hodScope.allowedBranchIds.has(branchRow.id)) {
         const reason = `Unauthorized branch "${branchRow.branch_name}" for HOD restricted to ${hodScope.branchName}.`;
         slotResults[idx] = { roll_no: rollNo, name, branch: branchRow.branch_name, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
@@ -560,13 +735,39 @@ Deno.serve(async (req: Request) => {
         return;
       }
 
-      const { data: existingList } = await supabaseAdmin
+      if (hodScope?.firstYearOnly && semNum > (hodScope.maxSemester ?? 2)) {
+        const reason = `DESH Group HOD can import First Year (Semester 1-${hodScope.maxSemester ?? 2}) students only.`;
+        slotResults[idx] = { roll_no: rollNo, name, branch: branchRow.branch_name, class_name: className, semester: semRaw, status: 'FAILED', reason };
+        slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
+        return;
+      }
+
+      let { data: existingList } = await supabaseAdmin
         .from('students')
         .select('id, roll_no')
         .eq('branch_id', branchRow.id)
         .eq('semester', semRow.semester_code)
-        .ilike('roll_no', rollNo)
+        .ilike('roll_no', escapeLikePattern(rollNo))
         .limit(1);
+
+      if (!Array.isArray(existingList) || existingList.length === 0) {
+        const isSingleLevelBranch =
+          courseType === 'DIPLOMA' && branchRow.branch_name.toLowerCase() === 'if';
+        const legacyQuery = supabaseAdmin
+          .from('students')
+          .select('id, roll_no')
+          .is('branch_id', null)
+          .ilike('branch', escapeLikePattern(branchRow.branch_name))
+          .eq('semester', semRow.semester_code)
+          .ilike('roll_no', escapeLikePattern(rollNo))
+          .limit(1);
+        const { data: legacyExisting } = isSingleLevelBranch
+          ? await legacyQuery
+          : await legacyQuery.eq('academic_level', courseType);
+        if (Array.isArray(legacyExisting) && legacyExisting.length > 0) {
+          existingList = legacyExisting;
+        }
+      }
 
       if (Array.isArray(existingList) && existingList.length > 0) {
         const reason = 'Student already exists in this Course Type, Branch, and Semester.';
@@ -712,21 +913,35 @@ Deno.serve(async (req: Request) => {
           reason: null,
         };
       } catch (dbErr) {
-        await supabaseAdmin.auth.admin.deleteUser(uid).catch(() => {});
+        await supabaseAdmin.auth.admin.deleteUser(uid).catch(() => { });
         const reason = sanitizeServerError(dbErr, 'Database save failed.');
         slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
       }
     };
 
-    const workers = Array.from({ length: CONCURRENCY }, async () => {
-      while (true) {
-        const myIdx = nextIndex++;
-        if (myIdx >= inputRows.length) break;
-        await processRow(myIdx);
+    try {
+      const workers = Array.from({ length: CONCURRENCY }, async () => {
+        while (true) {
+          const myIdx = nextIndex++;
+          if (myIdx >= inputRows.length) break;
+          await processRow(myIdx);
+        }
+      });
+      await Promise.all(workers);
+    } catch (workerErr) {
+      if (importJobId) {
+        try {
+          await supabaseAdmin
+            .from('import_jobs')
+            .update({ status: 'FAILED', completed_at: new Date().toISOString() })
+            .eq('id', importJobId);
+        } catch {
+          // Non-fatal
+        }
       }
-    });
-    await Promise.all(workers);
+      return jsonResponse({ error: sanitizeServerError(workerErr, 'Student import batch failed unexpectedly.') }, 500);
+    }
 
     const results = slotResults.filter(Boolean);
     const issuedCredentials = slotCredentials.filter(Boolean) as Record<string, unknown>[];
@@ -817,17 +1032,35 @@ Deno.serve(async (req: Request) => {
       if (!hodScope) {
         return jsonResponse({ error: 'HOD account lacks an active branch assignment.' }, 403);
       }
-      const sameBranchId = stu.branch_id && stu.branch_id === hodScope.branchId;
+      const sameBranchId = stu.branch_id && hodScope.allowedBranchIds.has(String(stu.branch_id));
       const sameLegacy =
+        !hodScope.isGroupHod &&
         !stu.branch_id &&
         String(stu.branch).trim().toLowerCase() === hodScope.branchName.toLowerCase() &&
         (!stu.academic_level || String(stu.academic_level).toUpperCase() === hodScope.academicLevel);
       if (!sameBranchId && !sameLegacy) {
         return jsonResponse({ error: 'Forbidden: student belongs to another Course Type or Branch.' }, 403);
       }
+      if (hodScope.firstYearOnly) {
+        const stuSemNum = parseSemNumber(String(stu.semester ?? ''));
+        const stuYearRaw = String(stu.year ?? '').trim();
+        const yearAllowed = !stuYearRaw || parseIsFirstYear(stuYearRaw);
+        if (!stuSemNum || stuSemNum > (hodScope.maxSemester ?? 2) || !yearAllowed) {
+          return jsonResponse({ error: 'Forbidden: DESH Group HOD can manage First Year (Sem 1-2) students only.' }, 403);
+        }
+      }
     }
 
-    const courseLevel = String(stu.academic_level ?? '').toUpperCase() === 'DEGREE' ? 'DEGREE' : 'DIPLOMA';
+    let resolvedAcademicLevel = String(stu.academic_level ?? '').trim().toUpperCase();
+    if (!resolvedAcademicLevel && stu.branch_id) {
+      const { data: brLevelRow } = await supabaseAdmin
+        .from('branches')
+        .select('academic_level')
+        .eq('id', stu.branch_id)
+        .maybeSingle();
+      resolvedAcademicLevel = String(brLevelRow?.academic_level ?? '').trim().toUpperCase();
+    }
+    const courseLevel = resolvedAcademicLevel === 'DEGREE' ? 'DEGREE' : 'DIPLOMA';
     let studentCode = String(stu.student_code ?? '').trim().toUpperCase();
     if (!studentCode) {
       const { data: genCode, error: genErr } = await supabaseAdmin.rpc('generate_next_student_code', {
@@ -1001,6 +1234,16 @@ Deno.serve(async (req: Request) => {
       String(prof.account_status ?? 'ACTIVE').trim().toUpperCase() !== 'ACTIVE'
     ) {
       await derivePbkdf2Hash(password, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
+        { bucket: idBucket, threshold: 5 },
+        { bucket: ipBucket, threshold: 300 },
+      ]);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many failed attempts. Try again in ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
+      }
       return jsonResponse({ error: 'Invalid Student ID or password.' }, 401);
     }
 
@@ -1073,10 +1316,16 @@ Deno.serve(async (req: Request) => {
 
     if (!stu?.id || !stu.user_id || String(stu.status ?? 'ACTIVE').toUpperCase() !== 'ACTIVE') {
       await derivePbkdf2Hash(recoveryPassword, DUMMY_PBKDF2_SALT, PBKDF2_ITERATIONS_BULK);
-      await bumpRateLimitsFailClosed(supabaseAdmin, [
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
         { bucket: idBucket, threshold: 5 },
         { bucket: ipBucket, threshold: 300 },
       ]);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many recovery attempts. Locked for ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
+      }
       return jsonResponse({ error: 'Invalid Student ID or recovery credential.' }, 401);
     }
 
@@ -1176,10 +1425,16 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (!stu?.id || !stu.user_id || !stu.auth_email) {
-      await bumpRateLimitsFailClosed(supabaseAdmin, [
+      const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
         { bucket: idBucket, threshold: 5 },
         { bucket: ipBucket, threshold: 300 },
       ]);
+      if (rlBump.unavailable) {
+        return jsonResponse({ error: 'Authentication security guard is temporarily unavailable. Please retry.' }, 503);
+      }
+      if (rlBump.lockedSec > 0) {
+        return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${rlBump.lockedSec} seconds.`, lockedSeconds: rlBump.lockedSec }, 429);
+      }
       return jsonResponse({ error: 'Recovery session expired or invalid.' }, 401);
     }
 
@@ -1270,9 +1525,9 @@ Deno.serve(async (req: Request) => {
       ok: true,
       session: signInData?.session
         ? {
-            access_token: signInData.session.access_token,
-            refresh_token: signInData.session.refresh_token,
-          }
+          access_token: signInData.session.access_token,
+          refresh_token: signInData.session.refresh_token,
+        }
         : null,
     });
   }

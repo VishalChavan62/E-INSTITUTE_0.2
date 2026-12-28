@@ -5,6 +5,7 @@ import { AlertTriangle, Save } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { isValidUuid, sanitizeErrorMessage, validateEmail } from '../../lib/security';
+import { invokeEdgeWithResilience } from '../../lib/edgeInvokeHelper';
 import PageHeader from '../../components/ui/PageHeader';
 import { LoadingSkeleton } from '../../components/ui/FeedbackStates';
 
@@ -98,14 +99,18 @@ const UserEdit: React.FC = () => {
     setError(null);
 
     try {
-      const { data: fnData, error: fnErr } = await supabase.functions.invoke('admin-hod-manager', {
-        body: {
-          action: 'update_user_account',
-          targetUserId: id,
-          email: emailCheck.value,
-          role,
-        },
-      });
+      const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+        () =>
+          supabase.functions.invoke('admin-hod-manager', {
+            body: {
+              action: 'update_user_account',
+              targetUserId: id,
+              email: emailCheck.value,
+              role,
+            },
+          }),
+        { timeoutMs: 15_000, retryable: false, circuitKey: 'admin-hod-manager' }
+      );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
       if (fnErr || payloadErr) {

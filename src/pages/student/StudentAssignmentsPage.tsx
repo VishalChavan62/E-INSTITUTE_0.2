@@ -48,7 +48,11 @@ const StudentAssignmentsPage: React.FC = () => {
           .eq('semester', res.student.semester)
           .eq('class_name', res.student.class_name)
           .order('created_at', { ascending: false });
-        if (res.student.branch_id) q = q.eq('branch_id', res.student.branch_id);
+        if (res.student.branch_id) {
+          q = q.eq('branch_id', res.student.branch_id);
+        } else if (res.student.academic_level) {
+          q = q.eq('academic_level', res.student.academic_level);
+        }
         return q;
       })(),
       supabase
@@ -64,7 +68,11 @@ const StudentAssignmentsPage: React.FC = () => {
           .eq('semester', res.student.semester)
           .eq('class_name', res.student.class_name)
           .order('created_at', { ascending: false });
-        if (res.student.branch_id) q = q.eq('branch_id', res.student.branch_id);
+        if (res.student.branch_id) {
+          q = q.eq('branch_id', res.student.branch_id);
+        } else if (res.student.academic_level) {
+          q = q.eq('academic_level', res.student.academic_level);
+        }
         return q;
       })(),
     ]);
@@ -127,7 +135,7 @@ const StudentAssignmentsPage: React.FC = () => {
       await loadData();
     } catch (err: any) {
       if (uploadedFileUrl) {
-        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => { });
       }
       setError(sanitizeErrorMessage(err, 'Failed to submit assignment.'));
     } finally {

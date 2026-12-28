@@ -234,6 +234,9 @@ export const formatPostgrestFilterValue = (raw: string): string => {
   return `"${safe}"`;
 };
 
+export const escapeLikePattern = (raw: string): string =>
+  raw.replace(/[\\%_]/g, '\\$&');
+
 export const validatePersonName = (
   raw: string,
   fieldLabel = 'Name'

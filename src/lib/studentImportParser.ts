@@ -56,6 +56,8 @@ export interface SkippedImportRow {
 export interface SheetSummary {
   sheetName: string;
   branchName: string | null;
+  branchCode?: string | null;
+  academicLevel?: AcademicLevel;
   className: string | null;
   nonEmptyRows: number;
   validRows: number;
@@ -103,6 +105,64 @@ function getKnownBranchNamesForLevel(level: AcademicLevel, branches: BranchRow[]
  * Resolves `Branch_Class` sheet names such as `Computer_A`, `Computer_B`,
  * `CS-IOT_A`, `Mechanical_A`, or `DESH_A` strictly under the chosen Course Type.
  */
+export const DESH_DIPLOMA_SHEET_MAP: Record<
+  string,
+  { branchName: string; branchCode: string; className: string; academicLevel: AcademicLevel }
+> = {
+  'desh-civil-a': { branchName: 'Civil', branchCode: 'DIP-CIVIL', className: 'A', academicLevel: 'DIPLOMA' },
+  'desh-comp-a': { branchName: 'Computer', branchCode: 'DIP-COMP', className: 'A', academicLevel: 'DIPLOMA' },
+  'desh-mech-a': { branchName: 'Mechanical', branchCode: 'DIP-MECH', className: 'A', academicLevel: 'DIPLOMA' },
+  'desh-if-a': { branchName: 'IF', branchCode: 'DIP-IF', className: 'A', academicLevel: 'DIPLOMA' },
+  'desh-aiml-a': { branchName: 'AIML', branchCode: 'DIP-AIML', className: 'A', academicLevel: 'DIPLOMA' },
+};
+
+const STUDENT_BRANCH_CODE_ALIASES: Record<string, string> = {
+  comp: 'computer',
+  co: 'computer',
+  cse: 'computer',
+  civil: 'civil',
+  ce: 'civil',
+  mech: 'mechanical',
+  me: 'mechanical',
+  if: 'if',
+  aiml: 'aiml',
+  'ai&ml': 'aiml',
+  'cs-iot': 'cs-iot',
+  csiot: 'cs-iot',
+  extc: 'extc',
+  desh: 'desh',
+};
+
+function resolveStudentBranchMatch(
+  rawToken: string,
+  courseType: AcademicLevel,
+  branches: BranchRow[]
+): BranchRow | null {
+  const token = rawToken.trim().toLowerCase();
+  if (!token) return null;
+  const aliasTarget = STUDENT_BRANCH_CODE_ALIASES[token];
+  return (
+    branches.find(
+      (b) =>
+        b.academic_level === courseType &&
+        b.status === 'ACTIVE' &&
+        (b.branch_name.trim().toLowerCase() === token ||
+          (b.branch_code ?? '').trim().toLowerCase() === token ||
+          (aliasTarget ? b.branch_name.trim().toLowerCase() === aliasTarget : false))
+    ) ?? null
+  );
+}
+
+function isUnambiguousSingleLevelBranch(branchName: string, branches: BranchRow[]): boolean {
+  const target = branchName.trim().toLowerCase();
+  const levels = new Set(
+    branches
+      .filter((b) => b.branch_name.trim().toLowerCase() === target)
+      .map((b) => b.academic_level)
+  );
+  return levels.size === 1;
+}
+
 export function parseStudentSheetName(
   sheetName: string,
   courseType: AcademicLevel,
@@ -111,6 +171,7 @@ export function parseStudentSheetName(
   valid: boolean;
   isGenericLegacySheet: boolean;
   branchName: string | null;
+  branchCode?: string | null;
   branchId: string | null;
   className: string | null;
   belongsToOtherCourse?: AcademicLevel | null;
@@ -125,6 +186,68 @@ export function parseStudentSheetName(
       branchName: null,
       branchId: null,
       className: null,
+    };
+  }
+
+  // Exact DESH Diploma sheet mapping (never maps to DEGREE)
+  const deshMatch = DESH_DIPLOMA_SHEET_MAP[cleaned.toLowerCase()];
+  if (deshMatch) {
+    if (courseType !== 'DIPLOMA') {
+      return {
+        valid: false,
+        isGenericLegacySheet: false,
+        branchName: null,
+        branchId: null,
+        className: deshMatch.className,
+        belongsToOtherCourse: 'DIPLOMA',
+        error: `Sheet "${cleaned}" is a DIPLOMA DESH sheet and cannot be imported under ${courseType}.`,
+      };
+    }
+    const exactBranch =
+      branches.find(
+        (b) =>
+          b.academic_level === 'DIPLOMA' &&
+          b.status === 'ACTIVE' &&
+          (b.branch_code ?? '').trim().toUpperCase() === deshMatch.branchCode
+      ) ??
+      branches.find(
+        (b) =>
+          b.academic_level === 'DIPLOMA' &&
+          b.status === 'ACTIVE' &&
+          b.branch_name.trim().toLowerCase() === deshMatch.branchName.toLowerCase()
+      ) ??
+      null;
+    return {
+      valid: true,
+      isGenericLegacySheet: false,
+      branchName: exactBranch?.branch_name ?? deshMatch.branchName,
+      branchCode: exactBranch?.branch_code ?? deshMatch.branchCode,
+      branchId: exactBranch?.id ?? null,
+      className: deshMatch.className,
+    };
+  }
+
+  if (/^desh-/i.test(cleaned)) {
+    return {
+      valid: false,
+      isGenericLegacySheet: false,
+      branchName: null,
+      branchCode: null,
+      branchId: null,
+      className: null,
+      error: `Sheet "${cleaned}" is not a supported DESH Diploma sheet. Supported: DESH-Civil-A, DESH-Comp-A, DESH-Mech-A, DESH-IF-A, DESH-AIML-A.`,
+    };
+  }
+
+  if (/^desh_(civil|comp|computer|mech|mechanical|if|aiml)/i.test(cleaned)) {
+    return {
+      valid: false,
+      isGenericLegacySheet: false,
+      branchName: null,
+      branchCode: null,
+      branchId: null,
+      className: null,
+      error: `Sheet "${cleaned}" uses underscore instead of hyphen. Use DESH-Civil-A, DESH-Comp-A, DESH-Mech-A, DESH-IF-A, or DESH-AIML-A for DESH Diploma branches (or DESH_A for legacy DIP-DESH).`,
     };
   }
 
@@ -154,25 +277,22 @@ export function parseStudentSheetName(
     };
   }
 
-  const dbBranch = branches.find(
-    (b) =>
-      b.academic_level === courseType &&
-      b.status === 'ACTIVE' &&
-      b.branch_name.trim().toLowerCase() === branchToken.toLowerCase()
-  );
+  const dbBranch = resolveStudentBranchMatch(branchToken, courseType, branches);
+  const aliasCanonical = STUDENT_BRANCH_CODE_ALIASES[branchToken.toLowerCase()] ?? branchToken.toLowerCase();
   const catalogMatch = getKnownBranchNamesForLevel(courseType, branches).find(
-    (name) => name.toLowerCase() === branchToken.toLowerCase()
+    (name) => name.toLowerCase() === branchToken.toLowerCase() || name.toLowerCase() === aliasCanonical
   );
 
   if (!dbBranch && !catalogMatch) {
     const otherLevel: AcademicLevel = courseType === 'DIPLOMA' ? 'DEGREE' : 'DIPLOMA';
     const otherMatch = getKnownBranchNamesForLevel(otherLevel, branches).find(
-      (name) => name.toLowerCase() === branchToken.toLowerCase()
+      (name) => name.toLowerCase() === branchToken.toLowerCase() || name.toLowerCase() === aliasCanonical
     );
     return {
       valid: false,
       isGenericLegacySheet: false,
       branchName: null,
+      branchCode: null,
       branchId: null,
       className: classToken,
       belongsToOtherCourse: otherMatch ? otherLevel : null,
@@ -186,6 +306,7 @@ export function parseStudentSheetName(
     valid: true,
     isGenericLegacySheet: false,
     branchName: dbBranch?.branch_name ?? catalogMatch!,
+    branchCode: dbBranch?.branch_code ?? null,
     branchId: dbBranch?.id ?? null,
     className: classToken,
   };
@@ -196,21 +317,122 @@ export function inferCourseTypeFromWorkbook(
   sheetNames: string[]
 ): AcademicLevel | null {
   const lowerFile = fileName.toLowerCase();
-  const hasDipName = /\bdiploma\b/.test(lowerFile) || lowerFile.includes('diploma_');
-  const hasDegName = /\bdegree\b/.test(lowerFile) || lowerFile.includes('degree_');
+  const hasDipName = /(?:^|[^a-z])diploma(?:$|[^a-z])/.test(lowerFile);
+  const hasDegName = /(?:^|[^a-z])degree(?:$|[^a-z])/.test(lowerFile);
   if (hasDipName && !hasDegName) return 'DIPLOMA';
   if (hasDegName && !hasDipName) return 'DEGREE';
 
   let dipExclusive = false;
   let degExclusive = false;
   for (const s of sheetNames) {
-    const branchToken = s.trim().split('_')[0]?.toLowerCase() ?? '';
+    const trimmed = s.trim();
+    const lower = trimmed.toLowerCase();
+    if (DESH_DIPLOMA_SHEET_MAP[lower] || lower.startsWith('dip-')) {
+      dipExclusive = true;
+      continue;
+    }
+    if (lower.startsWith('deg-')) {
+      degExclusive = true;
+      continue;
+    }
+    const branchToken = trimmed.split('_')[0]?.toLowerCase() ?? '';
     if (branchToken === 'if' || branchToken === 'desh') dipExclusive = true;
-    if (branchToken === 'cs-iot' || branchToken === 'extc') degExclusive = true;
+    if (branchToken === 'cs-iot' || branchToken === 'csiot' || branchToken === 'extc') degExclusive = true;
   }
   if (dipExclusive && !degExclusive) return 'DIPLOMA';
   if (degExclusive && !dipExclusive) return 'DEGREE';
   return null;
+}
+
+export const STUDENT_IMPORT_TEMPLATE_HEADERS = [
+  'ROLL_NO',
+  'NAME',
+  'SEMESTER',
+  'EMAIL',
+  'PASSWORD',
+  'ID',
+] as const;
+
+export function buildStudentImportTemplateWorkbook(
+  XLSX: typeof XlsxType,
+  courseType: AcademicLevel,
+  options?: { isGroupHod?: boolean }
+): XlsxType.WorkBook {
+  const wb = XLSX.utils.book_new();
+  const sheetNames =
+    courseType === 'DIPLOMA'
+      ? options?.isGroupHod
+        ? [
+            'Computer_A',
+            'Civil_A',
+            'IF_A',
+            'AIML_A',
+            'Mechanical_A',
+            'DESH-Civil-A',
+            'DESH-Comp-A',
+            'DESH-Mech-A',
+            'DESH-IF-A',
+            'DESH-AIML-A',
+          ]
+        : [
+            'DESH_A',
+            'Computer_A',
+            'Civil_A',
+            'IF_A',
+            'AIML_A',
+            'Mechanical_A',
+            'DESH-Civil-A',
+            'DESH-Comp-A',
+            'DESH-Mech-A',
+            'DESH-IF-A',
+            'DESH-AIML-A',
+          ]
+      : options?.isGroupHod
+        ? ['Computer_A', 'Civil_A', 'AIML_A', 'Mechanical_A']
+        : ['Computer_A', 'Civil_A', 'AIML_A', 'Mechanical_A', 'CS-IOT_A', 'EXTC_A'];
+
+  const seen = new Set<string>();
+  for (const name of sheetNames) {
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const ws = XLSX.utils.aoa_to_sheet([[...STUDENT_IMPORT_TEMPLATE_HEADERS]]);
+    ws['!cols'] = [
+      { wch: 14 },
+      { wch: 28 },
+      { wch: 12 },
+      { wch: 28 },
+      { wch: 14 },
+      { wch: 14 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  }
+  return wb;
+}
+
+export async function downloadStudentImportTemplate(
+  courseType: AcademicLevel,
+  options?: { isGroupHod?: boolean }
+): Promise<string> {
+  const XLSX = await import('xlsx');
+  const wb = buildStudentImportTemplateWorkbook(XLSX, courseType, options);
+  const fileName =
+    courseType === 'DIPLOMA'
+      ? 'Diploma_Students_Template_DESH_Updated.xlsx'
+      : 'Degree_Students_Template.xlsx';
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([out], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return fileName;
 }
 
 export async function parseStudentImportWorkbookAsync(params: {
@@ -241,7 +463,7 @@ export function parseStudentImportWorkbookWithXlsx(
   const { buffer, fileName, selectedCourseType, branches, semesters, existingStudents, hodScope } = params;
   const MAX_XLSX_SHEETS = 25;
   const MAX_XLSX_RAW_ROWS_PER_SHEET = 6000;
-  const workbook = XLSX.read(buffer, { type: 'array', sheetRows: MAX_XLSX_RAW_ROWS_PER_SHEET });
+  const workbook = XLSX.read(buffer, { type: 'array', sheetRows: MAX_XLSX_RAW_ROWS_PER_SHEET + 1 });
   const sheetNames = workbook.SheetNames ?? [];
   const inferredCourseType = inferCourseTypeFromWorkbook(fileName, sheetNames);
 
@@ -302,7 +524,21 @@ export function parseStudentImportWorkbookWithXlsx(
   }
 
   if (hodScope) {
-    if (hodScope.invalid || !hodScope.branchName || !hodScope.academicLevel) {
+    if (hodScope.isGroupHod) {
+      const allowedForLevel = (hodScope.assignedBranches ?? []).filter(
+        (b) => b.academic_level === selectedCourseType && b.status === 'ACTIVE'
+      );
+      if (hodScope.invalid || allowedForLevel.length === 0) {
+        validationErrors.push({
+          sheetName: 'Authorization',
+          rowNumber: 0,
+          roll_no: '',
+          message:
+            hodScope.error ||
+            `HOD group (${hodScope.groupCode || 'DESH'}) has no active ${selectedCourseType} branches assigned.`,
+        });
+      }
+    } else if (hodScope.invalid || !hodScope.branchName || !hodScope.academicLevel) {
       validationErrors.push({
         sheetName: 'Authorization',
         rowNumber: 0,
@@ -325,12 +561,16 @@ export function parseStudentImportWorkbookWithXlsx(
     const normSem = normalizeSemesterValue(stu.semester) ?? String(stu.semester ?? '').trim();
     const rollKey = String(stu.roll_no ?? '').trim().toUpperCase();
     if (!rollKey || !normSem) continue;
+    const rawBr = String(stu.branch ?? '').trim().toLowerCase();
+    const normBr = STUDENT_BRANCH_CODE_ALIASES[rawBr] ?? rawBr;
+    const lvlKey = String(stu.academic_level ?? '').trim().toUpperCase();
     if (stu.branch_id) {
       existingKeys.add(`id::${rollKey}::${stu.branch_id}::${normSem}`);
-    } else {
-      const lvlKey = String(stu.academic_level ?? '').trim().toUpperCase();
-      const brKey = String(stu.branch ?? '').trim().toLowerCase();
-      existingKeys.add(`txt::${rollKey}::${lvlKey}::${brKey}::${normSem}`);
+      if (lvlKey && normBr) {
+        existingKeys.add(`txt::${rollKey}::${lvlKey}::${normBr}::${normSem}`);
+      }
+    } else if (normBr) {
+      existingKeys.add(`txt::${rollKey}::${lvlKey}::${normBr}::${normSem}`);
     }
   }
 
@@ -364,6 +604,8 @@ export function parseStudentImportWorkbookWithXlsx(
       sheetSummaries.push({
         sheetName,
         branchName: parsedMeta.branchName,
+        branchCode: parsedMeta.branchCode ?? null,
+        academicLevel: selectedCourseType,
         className: parsedMeta.className,
         nonEmptyRows: 0,
         validRows: 0,
@@ -430,12 +672,7 @@ export function parseStudentImportWorkbookWithXlsx(
       if (allowSingleLegacySheet) {
         const inlineBranch = sanitizeText(pickField(raw, ['branch', 'department', 'dept']), 80);
         const inlineClass = sanitizeText(pickField(raw, ['class', 'classname', 'division', 'div']), 30);
-        const matchedBranch = branches.find(
-          (b) =>
-            b.academic_level === selectedCourseType &&
-            b.status === 'ACTIVE' &&
-            b.branch_name.trim().toLowerCase() === inlineBranch.toLowerCase()
-        );
+        const matchedBranch = resolveStudentBranchMatch(inlineBranch, selectedCourseType, branches);
         rowBranchName = matchedBranch?.branch_name ?? inlineBranch;
         rowBranchId = matchedBranch?.id ?? null;
         rowClassName = inlineClass;
@@ -486,18 +723,39 @@ export function parseStudentImportWorkbookWithXlsx(
         continue;
       }
 
-      if (hodScope && !hodScope.invalid && hodScope.branchName) {
-        const sameBranchId = rowBranchId && hodScope.branchId ? rowBranchId === hodScope.branchId : true;
-        const sameName = rowBranchName.trim().toLowerCase() === hodScope.branchName.trim().toLowerCase();
-        if (!sameBranchId || !sameName) {
-          sheetFailed++;
-          validationErrors.push({
-            sheetName,
-            rowNumber,
-            roll_no,
-            message: `Branch mismatch: "${rowBranchName}" is outside HOD assigned branch (${hodScope.branchName}).`,
-          });
-          continue;
+      if (hodScope && !hodScope.invalid) {
+        if (hodScope.isGroupHod) {
+          const allowed = hodScope.assignedBranches ?? [];
+          const authorized = rowBranchId
+            ? allowed.some((b) => b.id === rowBranchId && b.academic_level === selectedCourseType)
+            : allowed.some(
+                (b) =>
+                  b.academic_level === selectedCourseType &&
+                  b.branch_name.trim().toLowerCase() === rowBranchName.trim().toLowerCase()
+              );
+          if (!authorized) {
+            sheetFailed++;
+            validationErrors.push({
+              sheetName,
+              rowNumber,
+              roll_no,
+              message: `Branch mismatch: "${rowBranchName}" (${selectedCourseType}) is outside ${hodScope.groupCode || 'DESH'} assigned branches.`,
+            });
+            continue;
+          }
+        } else if (hodScope.branchName) {
+          const sameBranchId = rowBranchId && hodScope.branchId ? rowBranchId === hodScope.branchId : true;
+          const sameName = rowBranchName.trim().toLowerCase() === hodScope.branchName.trim().toLowerCase();
+          if (!sameBranchId || !sameName) {
+            sheetFailed++;
+            validationErrors.push({
+              sheetName,
+              rowNumber,
+              roll_no,
+              message: `Branch mismatch: "${rowBranchName}" is outside HOD assigned branch (${hodScope.branchName}).`,
+            });
+            continue;
+          }
         }
       }
 
@@ -514,6 +772,21 @@ export function parseStudentImportWorkbookWithXlsx(
           message: semCheck.error || `Invalid SEMESTER "${rawSem}" for ${selectedCourseType}.`,
         });
         continue;
+      }
+
+      if (hodScope?.firstYearOnly) {
+        const maxSem = hodScope.maxSemester ?? 2;
+        const semNum = Number.parseInt(semCheck.value, 10);
+        if (!Number.isFinite(semNum) || semNum < 1 || semNum > maxSem) {
+          sheetFailed++;
+          validationErrors.push({
+            sheetName,
+            rowNumber,
+            roll_no,
+            message: `DESH Group HOD can import First Year (Semester 1–${maxSem}) students only; found Semester ${semCheck.value}.`,
+          });
+          continue;
+        }
       }
 
       const derivedYear =
@@ -566,8 +839,10 @@ export function parseStudentImportWorkbookWithXlsx(
 
       const dbIdKey = rowBranchId ? `id::${roll_no.toUpperCase()}::${rowBranchId}::${semCheck.value}` : '';
       const dbTxtKey = `txt::${roll_no.toUpperCase()}::${selectedCourseType}::${rowBranchName.toLowerCase()}::${semCheck.value}`;
-      const dbTxtNoLvlKey = `txt::${roll_no.toUpperCase()}::::${rowBranchName.toLowerCase()}::${semCheck.value}`;
-      if ((dbIdKey && existingKeys.has(dbIdKey)) || existingKeys.has(dbTxtKey) || existingKeys.has(dbTxtNoLvlKey)) {
+      const dbTxtNoLvlKey = isUnambiguousSingleLevelBranch(rowBranchName, branches)
+        ? `txt::${roll_no.toUpperCase()}::::${rowBranchName.toLowerCase()}::${semCheck.value}`
+        : '';
+      if ((dbIdKey && existingKeys.has(dbIdKey)) || existingKeys.has(dbTxtKey) || (dbTxtNoLvlKey && existingKeys.has(dbTxtNoLvlKey))) {
         sheetSkipped++;
         skippedExistingRows.push({
           sheetName,
@@ -601,6 +876,8 @@ export function parseStudentImportWorkbookWithXlsx(
     sheetSummaries.push({
       sheetName,
       branchName: sheetMeta.branchName,
+      branchCode: sheetMeta.branchCode ?? null,
+      academicLevel: selectedCourseType,
       className: sheetMeta.className,
       nonEmptyRows: indexedNonEmpty.length,
       validRows: sheetValid,

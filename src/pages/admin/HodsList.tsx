@@ -20,7 +20,7 @@ import {
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
-import { inspectEdgeInvokeFailure } from '../../lib/edgeInvokeHelper';
+import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from '../../lib/edgeInvokeHelper';
 import PageHeader from '../../components/ui/PageHeader';
 import ModalDialog from '../../components/ui/ModalDialog';
 import PasswordResetModal from '../../components/common/PasswordResetModal';
@@ -63,13 +63,14 @@ const HodsList: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'ALL' | AccountStatus>(
     initialStatus === 'ACTIVE' || initialStatus === 'DISABLED' ? initialStatus : 'ALL'
   );
-  const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel>('ALL');
+  const [levelFilter, setLevelFilter] = useState<'ALL' | AcademicLevel | 'DESH_GROUP'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebouncedValue(searchTerm, 180);
 
   const [hods, setHods] = useState<AdminHodRow[]>([]);
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [profiles, setProfiles] = useState<AdminProfileRow[]>([]);
+  const [activeGroupByHodId, setActiveGroupByHodId] = useState<Record<string, { groupCode: string; label: string }>>({});
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +84,7 @@ const HodsList: React.FC = () => {
 
   // Assign / Reassign Branch Modal
   const [assignTarget, setAssignTarget] = useState<AdminHodRow | null>(null);
-  const [assignLevel, setAssignLevel] = useState<AcademicLevel>('DIPLOMA');
+  const [assignLevel, setAssignLevel] = useState<AcademicLevel | 'DESH_GROUP'>('DIPLOMA');
   const [assignBranchId, setAssignBranchId] = useState('');
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [assignNotes, setAssignNotes] = useState('');
@@ -101,16 +102,42 @@ const HodsList: React.FC = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const [hRes, bRes, pRes] = await Promise.all([
+    const [hRes, bRes, pRes, grpLinkRes, grpMetaRes] = await Promise.all([
       fetchHodsSafe(),
       fetchBranchesSafe(),
       fetchProfilesSafe(),
+      supabase
+        .from('hod_department_groups')
+        .select('hod_id,group_id,assigned_at')
+        .eq('is_active', true)
+        .order('assigned_at', { ascending: true }),
+      supabase
+        .from('department_groups')
+        .select('id,group_code,first_year_only,max_semester,status')
+        .eq('status', 'ACTIVE'),
     ]);
     const firstErr = hRes.error || bRes.error || pRes.error;
     if (firstErr) setError(firstErr);
     setHods(hRes.data);
     setBranches(bRes.data);
     setProfiles(pRes.data);
+    const grpMap: Record<string, { groupCode: string; label: string }> = {};
+    if (!grpLinkRes.error && !grpMetaRes.error) {
+      const metaById = new Map((grpMetaRes.data ?? []).map((g: any) => [g.id, g]));
+      for (const row of grpLinkRes.data ?? []) {
+        if (!grpMap[row.hod_id]) {
+          const meta = metaById.get(row.group_id);
+          if (meta) {
+            const code = String(meta.group_code);
+            grpMap[row.hod_id] = {
+              groupCode: code,
+              label: meta.first_year_only ? `${code} Group (FY · Sem 1–${meta.max_semester ?? 2})` : `${code} Group`,
+            };
+          }
+        }
+      }
+    }
+    setActiveGroupByHodId(grpMap);
     setLoading(false);
   }, []);
 
@@ -133,10 +160,13 @@ const HodsList: React.FC = () => {
       const profile =
         (h.user_id ? profileByUserOrEmail.byId.get(h.user_id) : undefined) ??
         profileByUserOrEmail.byEmail.get(normKey(h.email));
-      const matchedBranch = resolveRecordBranch(
-        { branch_id: h.branch_id, academic_level: h.academic_level, branchName: h.department },
-        branches
-      );
+      const groupInfo = !h.branch_id ? activeGroupByHodId[h.id] ?? null : null;
+      const matchedBranch = groupInfo
+        ? null
+        : resolveRecordBranch(
+            { branch_id: h.branch_id, academic_level: h.academic_level, branchName: h.department },
+            branches
+          );
       const effectiveStatus: AccountStatus =
         h.account_status === 'DISABLED' || profile?.account_status === 'DISABLED'
           ? 'DISABLED'
@@ -144,16 +174,19 @@ const HodsList: React.FC = () => {
       return {
         hod: h,
         profile,
+        groupInfo,
         matchedBranch,
         effectiveStatus,
-        effectiveLevel: matchedBranch?.academic_level ?? h.academic_level ?? null,
-        effectiveBranchLabel: matchedBranch
-          ? `${matchedBranch.branch_name} (${matchedBranch.branch_code})`
-          : h.department || null,
+        effectiveLevel: groupInfo ? ('DESH_GROUP' as const) : (matchedBranch?.academic_level ?? h.academic_level ?? null),
+        effectiveBranchLabel: groupInfo
+          ? groupInfo.label
+          : matchedBranch
+            ? `${matchedBranch.branch_name} (${matchedBranch.branch_code})`
+            : h.department || null,
         lastLogin: profile?.last_login_at ?? null,
       };
     });
-  }, [hods, profileByUserOrEmail, branches]);
+  }, [hods, profileByUserOrEmail, branches, activeGroupByHodId]);
 
   const counts = useMemo(() => {
     const total = enrichedHods.length;
@@ -212,14 +245,18 @@ const HodsList: React.FC = () => {
 
     let handledViaEdge = false;
     try {
-      const { data, error: fnErr } = await supabase.functions.invoke('admin-hod-manager', {
-        body: {
-          action: 'set_hod_status',
-          hodId: statusTarget.id,
-          status: nextStatus,
-          reason: cleanReason,
-        },
-      });
+      const { data, error: fnErr } = await invokeEdgeWithResilience<{ error?: string }>(
+        () =>
+          supabase.functions.invoke('admin-hod-manager', {
+            body: {
+              action: 'set_hod_status',
+              hodId: statusTarget.id,
+              status: nextStatus,
+              reason: cleanReason,
+            },
+          }),
+        { timeoutMs: 15_000, retryable: false, circuitKey: 'admin-hod-manager' }
+      );
       if (!fnErr && !data?.error) {
         handledViaEdge = true;
       } else {
@@ -263,8 +300,13 @@ const HodsList: React.FC = () => {
 
   const openAssignDialog = (hod: AdminHodRow, matchedBranch: BranchRow | null) => {
     setAssignTarget(hod);
-    setAssignLevel(matchedBranch?.academic_level ?? hod.academic_level ?? 'DIPLOMA');
-    setAssignBranchId(matchedBranch?.id ?? hod.branch_id ?? '');
+    if (!hod.branch_id && activeGroupByHodId[hod.id]) {
+      setAssignLevel('DESH_GROUP');
+      setAssignBranchId('');
+    } else {
+      setAssignLevel(matchedBranch?.academic_level ?? hod.academic_level ?? 'DIPLOMA');
+      setAssignBranchId(matchedBranch?.id ?? hod.branch_id ?? '');
+    }
     setReplaceExisting(false);
     setAssignNotes('');
     setAssignError(null);
@@ -286,6 +328,46 @@ const HodsList: React.FC = () => {
     e.preventDefault();
     if (!assignTarget) return;
 
+    if (assignLevel === 'DESH_GROUP') {
+      setAssignBusy(true);
+      setAssignError(null);
+      if (assignTarget.branch_id) {
+        const { error: unErr } = await supabase.rpc('admin_assign_hod_branch', {
+          p_hod_id: assignTarget.id,
+          p_new_branch_id: null,
+          p_replace_existing: false,
+          p_notes: 'Converted to DESH Group HOD',
+        });
+        if (unErr) {
+          setAssignBusy(false);
+          setAssignError(sanitizeErrorMessage(unErr, 'Failed to clear individual branch assignment.'));
+          return;
+        }
+      }
+      const { error: grpErr } = await supabase.rpc('admin_assign_hod_group', {
+        p_hod_id: assignTarget.id,
+        p_group_code: 'DESH',
+        p_assign: true,
+        p_notes: sanitizeText(assignNotes, 300) || null,
+      });
+      setAssignBusy(false);
+      if (grpErr) {
+        setAssignError(
+          sanitizeErrorMessage(
+            grpErr,
+            assignTarget.branch_id
+              ? 'Individual branch was cleared, but DESH group assignment failed. Retry assigning DESH Group or restore the branch.'
+              : 'Failed to assign DESH group.'
+          )
+        );
+        return;
+      }
+      setSuccess(`Assigned "${assignTarget.name}" as DESH Group HOD (9 branches · FY Sem 1–2).`);
+      setAssignTarget(null);
+      await loadData();
+      return;
+    }
+
     if (conflictingHodOnSelectedBranch && !replaceExisting) {
       setAssignError(
         `This branch already has active HOD "${conflictingHodOnSelectedBranch.name}". Confirm replacement below to reassign.`
@@ -295,6 +377,21 @@ const HodsList: React.FC = () => {
 
     setAssignBusy(true);
     setAssignError(null);
+
+    if (!assignTarget.branch_id && activeGroupByHodId[assignTarget.id]) {
+      const grpCode = activeGroupByHodId[assignTarget.id].groupCode || 'DESH';
+      const { error: grpUnErr } = await supabase.rpc('admin_assign_hod_group', {
+        p_hod_id: assignTarget.id,
+        p_group_code: grpCode,
+        p_assign: false,
+        p_notes: 'Switched to individual branch assignment',
+      });
+      if (grpUnErr) {
+        setAssignBusy(false);
+        setAssignError(sanitizeErrorMessage(grpUnErr, 'Failed to remove existing department group assignment before changing branch.'));
+        return;
+      }
+    }
 
     const { error: rpcErr } = await supabase.rpc('admin_assign_hod_branch', {
       p_hod_id: assignTarget.id,
@@ -330,14 +427,12 @@ const HodsList: React.FC = () => {
           .order('assigned_at', { ascending: false })
           .range(from, to)
       ),
-      fetchAllPages<AdminHodAuditRow>((from, to) =>
-        supabase
-          .from('hod_audit_logs')
-          .select('id,hod_id,action,branch_id,actor_id,actor_email,details,created_at')
-          .eq('hod_id', hod.id)
-          .order('created_at', { ascending: false })
-          .range(from, to)
-      ),
+      supabase
+        .from('hod_audit_logs')
+        .select('id,hod_id,action,branch_id,actor_id,actor_email,details,created_at')
+        .eq('hod_id', hod.id)
+        .order('created_at', { ascending: false })
+        .limit(200),
     ]);
 
     const realErr =
@@ -424,12 +519,13 @@ const HodsList: React.FC = () => {
             <select
               id="hod-level-filter"
               value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value as 'ALL' | AcademicLevel)}
+              onChange={(e) => setLevelFilter(e.target.value as 'ALL' | AcademicLevel | 'DESH_GROUP')}
               className="w-full"
             >
               <option value="ALL">All Levels</option>
               <option value="DIPLOMA">Diploma</option>
               <option value="DEGREE">Degree</option>
+              <option value="DESH_GROUP">DESH Group</option>
             </select>
           </div>
           <div>
@@ -773,7 +869,7 @@ const HodsList: React.FC = () => {
                 id="assign-level"
                 value={assignLevel}
                 onChange={(e) => {
-                  setAssignLevel(e.target.value as AcademicLevel);
+                  setAssignLevel(e.target.value as AcademicLevel | 'DESH_GROUP');
                   setAssignBranchId('');
                   setReplaceExisting(false);
                 }}
@@ -781,30 +877,42 @@ const HodsList: React.FC = () => {
               >
                 <option value="DIPLOMA">Diploma</option>
                 <option value="DEGREE">Degree</option>
+                <option value="DESH_GROUP">DESH Group (9 Branches · FY Sem 1–2)</option>
               </select>
             </div>
             <div>
-              <label htmlFor="assign-branch" className="form-label">Assigned Branch</label>
-              <select
-                id="assign-branch"
-                value={assignBranchId}
-                onChange={(e) => {
-                  setAssignBranchId(e.target.value);
-                  setReplaceExisting(false);
-                }}
-                className="w-full"
-              >
-                <option value="">-- Unassign Branch --</option>
-                {assignBranchOptions.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.branch_name} ({b.branch_code})
-                  </option>
-                ))}
-              </select>
+              <label htmlFor="assign-branch" className="form-label">
+                {assignLevel === 'DESH_GROUP' ? 'Group Scope' : 'Assigned Branch'}
+              </label>
+              {assignLevel === 'DESH_GROUP' ? (
+                <div
+                  id="assign-branch"
+                  className="rounded-lg border border-[#CBD5E1] bg-[#EFF6FF]/60 px-3 py-2 text-xs text-[#1D4ED8] dark:border-[#1E3A8A] dark:bg-[#172554] dark:text-[#00E5FF]"
+                >
+                  DIP-COMP/CIVIL/IF/AIML/MECH + DEG-COMP/CIVIL/AIML/MECH (coexists with branch HODs)
+                </div>
+              ) : (
+                <select
+                  id="assign-branch"
+                  value={assignBranchId}
+                  onChange={(e) => {
+                    setAssignBranchId(e.target.value);
+                    setReplaceExisting(false);
+                  }}
+                  className="w-full"
+                >
+                  <option value="">-- Unassign Branch --</option>
+                  {assignBranchOptions.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.branch_name} ({b.branch_code})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
-          {!assignBranchId && assignTarget?.branch_id && (
+          {assignLevel !== 'DESH_GROUP' && !assignBranchId && assignTarget?.branch_id && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/40 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Saving with no branch selected will leave the branch without an assigned active HOD.</span>

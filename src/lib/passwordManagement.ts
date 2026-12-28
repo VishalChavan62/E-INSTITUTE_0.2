@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
-import { inspectEdgeInvokeFailure } from './edgeInvokeHelper';
+import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 import {
   isSessionTokenValid,
   isValidUuid,
@@ -87,14 +87,18 @@ export async function resetHodPassword(
   }
 
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('admin-hod-manager', {
-      body: {
-        action: 'reset_hod_password',
-        hodId: params.hodId,
-        password: params.newPassword,
-        mustChangePassword,
-      },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+      () =>
+        client.functions.invoke('admin-hod-manager', {
+          body: {
+            action: 'reset_hod_password',
+            hodId: params.hodId,
+            password: params.newPassword,
+            mustChangePassword,
+          },
+        }),
+      { timeoutMs: 15_000, retryable: false, circuitKey: 'admin-hod-manager' }
+    );
 
     const payloadErr = (fnData as { error?: string } | null)?.error;
     if (!fnErr && !payloadErr && (fnData as { success?: boolean } | null)?.success) {
@@ -180,14 +184,18 @@ export async function resetStaffPassword(
   }
 
   try {
-    const { data: fnData, error: fnErr } = await client.functions.invoke('hod-staff-manager', {
-      body: {
-        action: 'reset_staff_password',
-        staffId: params.staffId,
-        password: params.newPassword,
-        mustChangePassword,
-      },
-    });
+    const { data: fnData, error: fnErr } = await invokeEdgeWithResilience(
+      () =>
+        client.functions.invoke('hod-staff-manager', {
+          body: {
+            action: 'reset_staff_password',
+            staffId: params.staffId,
+            password: params.newPassword,
+            mustChangePassword,
+          },
+        }),
+      { timeoutMs: 15_000, retryable: false, circuitKey: 'hod-staff-manager' }
+    );
 
     const payloadErr = (fnData as { error?: string } | null)?.error;
     if (!fnErr && !payloadErr && (fnData as { success?: boolean } | null)?.success) {

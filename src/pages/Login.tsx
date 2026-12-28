@@ -711,7 +711,7 @@ const Login: React.FC = () => {
       <div className="card-fintech w-full max-w-md p-6 sm:p-8">
         {/* Header Branding */}
         <div className="mb-5 text-center">
-          <BrandLogo size="lg" highRes className="mx-auto mb-3" />
+          <BrandLogo size="lg" highRes priority className="mx-auto mb-3" />
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0B122C] dark:text-[#F4F7FF]">
             {authMode === 'STUDENT_RECOVERY'
               ? 'Student Account Recovery'
@@ -768,256 +768,256 @@ const Login: React.FC = () => {
             </div>
           </form>
         ) : (
-        <>
-        {/* Login Role Mode Tabs */}
-        <div
-          role="group"
-          aria-label="Sign-in method"
-          className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-1 dark:border-[#3B82F6]/25 dark:bg-[#080D24]"
-        >
-          <button
-            type="button"
-            onClick={() => switchAuthMode('EMAIL')}
-            aria-pressed={authMode === 'EMAIL'}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all ${authMode === 'EMAIL'
-              ? 'bg-white text-[#2563EB] shadow-sm dark:bg-[#111B40] dark:text-[#00E5FF] dark:ring-1 dark:ring-[#00E5FF]/35'
-              : 'text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]'
-              }`}
-          >
-            <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Staff / Email</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchAuthMode('STUDENT_ID')}
-            aria-pressed={authMode !== 'EMAIL'}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all ${authMode !== 'EMAIL'
-              ? 'bg-white text-[#2563EB] shadow-sm dark:bg-[#111B40] dark:text-[#00E5FF] dark:ring-1 dark:ring-[#00E5FF]/35'
-              : 'text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]'
-              }`}
-          >
-            <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Student ID</span>
-          </button>
-        </div>
-
-        {/* Lockout Banner */}
-        {lockoutRemaining > 0 && (
-          <div role="alert" className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
-            <Shield className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-            <div className="space-y-1">
-              <div className="font-semibold">Security Lockout Active</div>
-              <div>
-                Too many failed attempts. Try again in {lockoutRemaining} second
-                {lockoutRemaining === 1 ? '' : 's'}.
-              </div>
-              {lockoutState.scope === 'account' && activeLockIdentifier.trim() !== '' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (authMode === 'EMAIL') {
-                      setEmail('');
-                    } else {
-                      setStudentIdInput('');
-                    }
-                    setPassword('');
-                    setRecoveryPassword('');
-                    setError(null);
-                  }}
-                  className="inline-flex min-h-[44px] items-center text-left font-semibold text-rose-900 underline hover:text-rose-700 dark:text-rose-100 dark:hover:text-white"
-                >
-                  {authMode === 'EMAIL' ? 'Use a different institutional email' : 'Use a different Student ID'}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Positive Notice Banner */}
-        {recoveryNotice && (
-          <div role="status" className="alert-success mb-4 flex items-start gap-2 text-xs">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{recoveryNotice}</span>
-          </div>
-        )}
-
-        {/* Sanitized Error Notification */}
-        {error && lockoutRemaining <= 0 && (
-          <div role="alert" className="alert-error mb-5 flex items-start gap-2 text-xs">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {authMode === 'EMAIL' && (
-          <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-            {/* Invisible Honeypot Trap against automated DOM form-filling bots */}
+          <>
+            {/* Login Role Mode Tabs */}
             <div
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: '-9999px',
-                width: '1px',
-                height: '1px',
-                overflow: 'hidden',
-                opacity: 0,
-                pointerEvents: 'none',
-              }}
+              role="group"
+              aria-label="Sign-in method"
+              className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-1 dark:border-[#3B82F6]/25 dark:bg-[#080D24]"
             >
-              <label htmlFor="org_website">Organization Website</label>
-              <input
-                id="org_website"
-                name="org_website"
-                type="text"
-                tabIndex={-1}
-                autoComplete="off"
-                value={honeypot}
-                onChange={(e) => setHoneypot(e.target.value)}
-              />
+              <button
+                type="button"
+                onClick={() => switchAuthMode('EMAIL')}
+                aria-pressed={authMode === 'EMAIL'}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all ${authMode === 'EMAIL'
+                  ? 'bg-white text-[#2563EB] shadow-sm dark:bg-[#111B40] dark:text-[#00E5FF] dark:ring-1 dark:ring-[#00E5FF]/35'
+                  : 'text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]'
+                  }`}
+              >
+                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Staff / Email</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchAuthMode('STUDENT_ID')}
+                aria-pressed={authMode !== 'EMAIL'}
+                className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all ${authMode !== 'EMAIL'
+                  ? 'bg-white text-[#2563EB] shadow-sm dark:bg-[#111B40] dark:text-[#00E5FF] dark:ring-1 dark:ring-[#00E5FF]/35'
+                  : 'text-[#475569] hover:text-[#0B122C] dark:text-[#B8C7E8] dark:hover:text-[#F4F7FF]'
+                  }`}
+              >
+                <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Student ID</span>
+              </button>
             </div>
 
-            <div>
-              <label htmlFor="email" className="form-label">
-                Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-              </label>
-              <div className="relative">
-                <Mail
-                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#8294BC]"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  required
-                  maxLength={254}
-                  autoComplete="email"
-                  autoCorrect="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  enterKeyHint="next"
-                  placeholder="name@institute.edu"
-                  className="w-full !pl-10"
-                  value={email}
-                  onFocus={markHumanInteraction}
-                  onChange={(e) => {
-                    markHumanInteraction();
-                    setEmail(e.target.value);
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label htmlFor="password" className="form-label !mb-0">
-                  Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-                </label>
-                {capsLockActive && (
-                  <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                    Caps Lock is ON
-                  </span>
-                )}
-              </div>
-              <div className="relative">
-                <Lock
-                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#8294BC]"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <input
-                  id="password"
-                  name="password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  maxLength={128}
-                  disabled={lockoutRemaining > 0}
-                  autoComplete="current-password"
-                  enterKeyHint="next"
-                  placeholder="Enter your password"
-                  className="w-full !pl-10 !pr-12"
-                  value={password}
-                  onFocus={markHumanInteraction}
-                  onChange={(e) => {
-                    markHumanInteraction();
-                    setPassword(e.target.value);
-                  }}
-                  onKeyDown={handleKeyActivity}
-                  onKeyUp={handleKeyActivity}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-pressed={showPassword}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute inset-y-0 right-0 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#64748B] transition hover:text-[#2563EB] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            {/* Lockout Banner */}
+            {lockoutRemaining > 0 && (
+              <div role="alert" className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
+                <Shield className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+                <div className="space-y-1">
+                  <div className="font-semibold">Security Lockout Active</div>
+                  <div>
+                    Too many failed attempts. Try again in {lockoutRemaining} second
+                    {lockoutRemaining === 1 ? '' : 's'}.
+                  </div>
+                  {lockoutState.scope === 'account' && activeLockIdentifier.trim() !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (authMode === 'EMAIL') {
+                          setEmail('');
+                        } else {
+                          setStudentIdInput('');
+                        }
+                        setPassword('');
+                        setRecoveryPassword('');
+                        setError(null);
+                      }}
+                      className="inline-flex min-h-[44px] items-center text-left font-semibold text-rose-900 underline hover:text-rose-700 dark:text-rose-100 dark:hover:text-white"
+                    >
+                      {authMode === 'EMAIL' ? 'Use a different institutional email' : 'Use a different Student ID'}
+                    </button>
                   )}
-                </button>
-              </div>
-            </div>
-
-            {/* Interactive Anti-Bot Human Verification */}
-            <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-[#00E5FF]">
-                  Verification Check
-                </span>
-                <button
-                  type="button"
-                  onClick={regenerateChallenge}
-                  disabled={lockoutRemaining > 0}
-                  className="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#111B40]"
-                >
-                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                  <span>Refresh</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-[auto_1fr] items-center gap-3">
-                <div className="shrink-0 select-none rounded-lg border border-[#93C5FD] bg-white px-3.5 py-2 text-sm font-bold tracking-wider text-[#0B122C] shadow-glass-sm dark:border-[#00E5FF]/35 dark:bg-[#080D24] dark:text-[#00E5FF]">
-                  {botChallenge.question} = ?
                 </div>
-                <input
-                  id="bot_answer"
-                  name="bot_answer"
-                  type="text"
-                  inputMode="numeric"
-                  enterKeyHint="done"
-                  required
-                  disabled={lockoutRemaining > 0}
-                  autoComplete="off"
-                  placeholder="Answer"
-                  aria-label={`Solve ${botChallenge.question}`}
-                  className="w-full min-w-0 font-semibold"
-                  value={botAnswer}
-                  onFocus={markHumanInteraction}
-                  onChange={(e) => {
-                    markHumanInteraction();
-                    setBotAnswer(e.target.value);
-                  }}
-                />
               </div>
-            </div>
+            )}
 
-            <button
-              type="submit"
-              disabled={loading || lockoutRemaining > 0}
-              className="btn-fintech mt-2 w-full py-2.5"
-            >
-              {loading
-                ? 'Verifying & Signing In…'
-                : lockoutRemaining > 0
-                  ? `Locked (${lockoutRemaining}s)`
-                  : 'Secure Sign In'}
-            </button>
-          </form>
-        )}
-        </>
+            {/* Positive Notice Banner */}
+            {recoveryNotice && (
+              <div role="status" className="alert-success mb-4 flex items-start gap-2 text-xs">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{recoveryNotice}</span>
+              </div>
+            )}
+
+            {/* Sanitized Error Notification */}
+            {error && lockoutRemaining <= 0 && (
+              <div role="alert" className="alert-error mb-5 flex items-start gap-2 text-xs">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {authMode === 'EMAIL' && (
+              <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+                {/* Invisible Honeypot Trap against automated DOM form-filling bots */}
+                <div
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    left: '-9999px',
+                    width: '1px',
+                    height: '1px',
+                    overflow: 'hidden',
+                    opacity: 0,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <label htmlFor="org_website">Organization Website</label>
+                  <input
+                    id="org_website"
+                    name="org_website"
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={honeypot}
+                    onChange={(e) => setHoneypot(e.target.value)}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="email" className="form-label">
+                    Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                  </label>
+                  <div className="relative">
+                    <Mail
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#8294BC]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="email"
+                      name="email"
+                      type="email"
+                      required
+                      maxLength={254}
+                      autoComplete="email"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      enterKeyHint="next"
+                      placeholder="name@institute.edu"
+                      className="w-full !pl-10"
+                      value={email}
+                      onFocus={markHumanInteraction}
+                      onChange={(e) => {
+                        markHumanInteraction();
+                        setEmail(e.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="password" className="form-label !mb-0">
+                      Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                    </label>
+                    {capsLockActive && (
+                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                        Caps Lock is ON
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Lock
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#8294BC]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="password"
+                      name="password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      maxLength={128}
+                      disabled={lockoutRemaining > 0}
+                      autoComplete="current-password"
+                      enterKeyHint="next"
+                      placeholder="Enter your password"
+                      className="w-full !pl-10 !pr-12"
+                      value={password}
+                      onFocus={markHumanInteraction}
+                      onChange={(e) => {
+                        markHumanInteraction();
+                        setPassword(e.target.value);
+                      }}
+                      onKeyDown={handleKeyActivity}
+                      onKeyUp={handleKeyActivity}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute inset-y-0 right-0 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#64748B] transition hover:text-[#2563EB] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Interactive Anti-Bot Human Verification */}
+                <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] p-3.5 dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-[#00E5FF]">
+                      Verification Check
+                    </span>
+                    <button
+                      type="button"
+                      onClick={regenerateChallenge}
+                      disabled={lockoutRemaining > 0}
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#111B40]"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-[auto_1fr] items-center gap-3">
+                    <div className="shrink-0 select-none rounded-lg border border-[#93C5FD] bg-white px-3.5 py-2 text-sm font-bold tracking-wider text-[#0B122C] shadow-glass-sm dark:border-[#00E5FF]/35 dark:bg-[#080D24] dark:text-[#00E5FF]">
+                      {botChallenge.question} = ?
+                    </div>
+                    <input
+                      id="bot_answer"
+                      name="bot_answer"
+                      type="text"
+                      inputMode="numeric"
+                      enterKeyHint="done"
+                      required
+                      disabled={lockoutRemaining > 0}
+                      autoComplete="off"
+                      placeholder="Answer"
+                      aria-label={`Solve ${botChallenge.question}`}
+                      className="w-full min-w-0 font-semibold"
+                      value={botAnswer}
+                      onFocus={markHumanInteraction}
+                      onChange={(e) => {
+                        markHumanInteraction();
+                        setBotAnswer(e.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading || lockoutRemaining > 0}
+                  className="btn-fintech mt-2 w-full py-2.5"
+                >
+                  {loading
+                    ? 'Verifying & Signing In…'
+                    : lockoutRemaining > 0
+                      ? `Locked (${lockoutRemaining}s)`
+                      : 'Secure Sign In'}
+                </button>
+              </form>
+            )}
+          </>
         )}
 
         {!mfaChallenge && authMode === 'STUDENT_ID' && (

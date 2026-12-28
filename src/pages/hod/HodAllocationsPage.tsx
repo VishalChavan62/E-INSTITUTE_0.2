@@ -8,9 +8,11 @@ import {
   fetchHodBranchFaculty,
   formatHodScopeLabel,
   getCurrentHodScope,
+  getHodAllowedBranches,
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
 import { BranchRow, fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
@@ -82,6 +84,10 @@ const HodAllocationsPage: React.FC = () => {
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [masterSubjects, setMasterSubjects] = useState<SubjectMasterRow[]>([]);
   const [masterMigrationPending, setMasterMigrationPending] = useState(false);
+  const [selectedClassBranchId, setSelectedClassBranchId] = useState('');
+  const [filterClassBranchId, setFilterClassBranchId] = useState('');
+  const [selectedSubjectBranchId, setSelectedSubjectBranchId] = useState('');
+  const [selectedActivityBranchId, setSelectedActivityBranchId] = useState('');
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
   const [semMigrationPending, setSemMigrationPending] = useState(false);
   const [courseSemMigrationPending, setCourseSemMigrationPending] = useState(false);
@@ -132,7 +138,7 @@ const HodAllocationsPage: React.FC = () => {
     const scope = await getCurrentHodScope(branchRows);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD profile does not have a valid branch assignment.');
       setFacultyOpts([]);
       setClassroomOpts([]);
@@ -150,34 +156,43 @@ const HodAllocationsPage: React.FC = () => {
       return;
     }
 
-    const dept = scope.branchName;
+    const dept = scope.branchName ?? '';
+    const allowedIds = getHodAllowedBranches(scope).map((b) => b.id);
+    const isGrp = Boolean(scope.isGroupHod && allowedIds.length > 0);
     const [semRes, branchFacRes, roomRes, labRes, laProfRes, seatRes, clsRes, subAllocRes, masterRes, laAllocRes, actRes, stuRes] =
       await Promise.all([
         fetchSemestersSafe(),
         fetchHodBranchFaculty(scope, branchRows),
-        supabase.from('classrooms').select('id,name,department,branch_id').ilike('department', dept).order('name'),
-        supabase.from('labs').select('id,name,department,branch_id').ilike('department', dept).order('name'),
+        isGrp
+          ? supabase.from('classrooms').select('id,name,department,branch_id').in('branch_id', allowedIds).order('name')
+          : supabase.from('classrooms').select('id,name,department,branch_id').ilike('department', dept).order('name'),
+        isGrp
+          ? supabase.from('labs').select('id,name,department,branch_id').in('branch_id', allowedIds).order('name')
+          : supabase.from('labs').select('id,name,department,branch_id').ilike('department', dept).order('name'),
         fetchAllPages<any>((from, to) =>
           supabase.from('profiles').select('id,email').eq('role', 'LAB_ASSISTANT').order('email').order('id').range(from, to)
         ),
         fetchAllPages<any>((from, to) =>
           supabase.from('seating_allocations').select('id,room_location,seat_number,faculty:faculty_id(id,name,department,branch_id,academic_level)').order('created_at', { ascending: false }).order('id').range(from, to)
         ),
-        fetchAllPages<any>((from, to) =>
-          supabase.from('class_allocations').select('id,year,branch,semester,class_name,faculty:faculty_id(name),classroom:classroom_id(name)').ilike('branch', dept).order('created_at', { ascending: false }).order('id').range(from, to)
-        ),
-        fetchActiveSubjectAllocationsSafe({ branchName: dept, includeInactive: true }),
-        fetchSubjectMasterSafe({ branchId: scope.branchId, branchName: dept, academicLevel: scope.academicLevel }),
+        fetchAllPages<any>((from, to) => {
+          let q = supabase.from('class_allocations').select('id,year,branch,branch_id,academic_level,semester,class_name,faculty:faculty_id(name),classroom:classroom_id(name)');
+          q = isGrp ? q.in('branch_id', allowedIds) : q.ilike('branch', dept);
+          return q.order('created_at', { ascending: false }).order('id').range(from, to);
+        }),
+        fetchActiveSubjectAllocationsSafe(isGrp ? { includeInactive: true } : { branchName: dept, includeInactive: true }),
+        fetchSubjectMasterSafe(isGrp ? undefined : { branchId: scope.branchId, branchName: dept, academicLevel: scope.academicLevel }),
         supabase.from('lab_assistant_allocations').select('id,lab_assistant_id,lab_id,notes,lab_assistant:lab_assistant_id(email),lab:lab_id(id,name,department,branch_id)').order('created_at', { ascending: false }),
-        supabase.from('activities').select('id,title,description,activity_date,target_branch,target_class').ilike('target_branch', dept).order('activity_date', { ascending: false }),
-        fetchAllPages<BranchStudentClassRow>((from, to) =>
-          supabase
+        isGrp
+          ? supabase.from('activities').select('id,title,description,activity_date,target_branch,branch_id,academic_level,target_class').in('branch_id', allowedIds).order('activity_date', { ascending: false })
+          : supabase.from('activities').select('id,title,description,activity_date,target_branch,target_class').ilike('target_branch', dept).order('activity_date', { ascending: false }),
+        fetchAllPages<BranchStudentClassRow>((from, to) => {
+          let q = supabase
             .from('students')
-            .select('id,year,branch,branch_id,academic_level,semester,class_name')
-            .ilike('branch', dept)
-            .order('id')
-            .range(from, to)
-        ),
+            .select('id,year,branch,branch_id,academic_level,semester,class_name');
+          q = isGrp ? q.in('branch_id', allowedIds) : q.ilike('branch', dept);
+          return q.order('id').range(from, to);
+        }),
       ]);
 
     const firstErr =
@@ -199,9 +214,10 @@ const HodAllocationsPage: React.FC = () => {
       setMasterSubjects((masterRes.data ?? []).filter((m) => matchesHodRecordScope(m, scope, branchRows)));
       setMasterMigrationPending(masterRes.migrationPending);
       setBranchStudents((stuRes.data ?? []).filter((st) => matchesHodRecordScope(st, scope, branchRows)));
-      setClassForm((prev) => ({ ...prev, branch: dept }));
-      setSubjectForm((prev) => ({ ...prev, branch: dept }));
-      setActivityForm((prev) => ({ ...prev, target_branch: dept }));
+      const defaultBranchName = scope.isGroupHod ? '' : dept;
+      setClassForm((prev) => ({ ...prev, branch: defaultBranchName }));
+      setSubjectForm((prev) => ({ ...prev, branch: defaultBranchName }));
+      setActivityForm((prev) => ({ ...prev, target_branch: defaultBranchName }));
 
       const deptFac = branchFacRes.faculty;
       const deptFacIds = new Set(deptFac.map((f) => f.id));
@@ -209,8 +225,24 @@ const HodAllocationsPage: React.FC = () => {
       const scopedLabs = (labRes.data ?? []).filter((l: any) => matchesHodRecordScope(l, scope, branchRows));
 
       setFacultyOpts(deptFac.map((f) => ({ id: f.id, label: f.name })));
-      setClassroomOpts(scopedRooms.map((c: any) => ({ id: c.id, label: c.name })));
-      setLabOpts(scopedLabs.map((l: any) => ({ id: l.id, label: l.name })));
+      setClassroomOpts(
+        scopedRooms.map((c: any) => {
+          const br = scope.isGroupHod ? branchRows.find((b) => b.id === c.branch_id) : null;
+          return {
+            id: c.id,
+            label: br ? `${c.name} (${br.academic_level === 'DIPLOMA' ? 'Dip' : 'Deg'} · ${br.branch_name})` : c.name,
+          };
+        })
+      );
+      setLabOpts(
+        scopedLabs.map((l: any) => {
+          const br = scope.isGroupHod ? branchRows.find((b) => b.id === l.branch_id) : null;
+          return {
+            id: l.id,
+            label: br ? `${l.name} (${br.academic_level === 'DIPLOMA' ? 'Dip' : 'Deg'} · ${br.branch_name})` : l.name,
+          };
+        })
+      );
 
       setLabAssistantOpts(
         (laProfRes.data ?? [])
@@ -259,10 +291,14 @@ const HodAllocationsPage: React.FC = () => {
   }, [role, loadAll]);
 
   const getAvailableClassesForScope = useCallback(
-    (academicYear: string, semester: string, includeExistingAllocs = false): string[] => {
+    (academicYear: string, semester: string, includeExistingAllocs = false, targetBranchId?: string | null): string[] => {
+      const matchBranch = (row: { branch_id?: string | null }) =>
+        !targetBranchId || !hodScope?.isGroupHod ? true : row.branch_id === targetBranchId;
+
       const fromStudents = branchStudents
         .filter(
           (st) =>
+            matchBranch(st) &&
             (!academicYear || matchesYearFilter(st.year, academicYear)) &&
             (!semester || matchesSemesterFilter(st.semester, semester))
         )
@@ -271,6 +307,7 @@ const HodAllocationsPage: React.FC = () => {
       const fromClassAllocs = classList
         .filter(
           (c) =>
+            matchBranch(c) &&
             (!academicYear || matchesYearFilter(c.year, academicYear)) &&
             (!semester || matchesSemesterFilter(c.semester, semester))
         )
@@ -280,6 +317,7 @@ const HodAllocationsPage: React.FC = () => {
         ? subjectList
           .filter(
             (s) =>
+              matchBranch(s) &&
               (!academicYear || matchesYearFilter(s.year, academicYear)) &&
               (!semester || matchesSemesterFilter(s.semester, semester))
           )
@@ -290,23 +328,41 @@ const HodAllocationsPage: React.FC = () => {
         (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
       );
     },
-    [branchStudents, classList, subjectList]
+    [branchStudents, classList, subjectList, hodScope?.isGroupHod]
+  );
+
+  const selectedClassBranch = useMemo(
+    () => (hodScope ? resolveHodTargetBranch(hodScope, selectedClassBranchId || null) : null),
+    [hodScope, selectedClassBranchId]
+  );
+
+  const filteredClassList = useMemo(
+    () =>
+      hodScope?.isGroupHod && filterClassBranchId
+        ? classList.filter((c) => c.branch_id === filterClassBranchId)
+        : classList,
+    [classList, hodScope?.isGroupHod, filterClassBranchId]
   );
 
   const classAllocationOptions = useMemo(
     () =>
-      classForm.year && classForm.semester
-        ? getAvailableClassesForScope(classForm.year, classForm.semester, false)
+      classForm.year && classForm.semester && (!hodScope?.isGroupHod || Boolean(selectedClassBranchId))
+        ? getAvailableClassesForScope(classForm.year, classForm.semester, false, selectedClassBranchId || null)
         : [],
-    [classForm.year, classForm.semester, getAvailableClassesForScope]
+    [classForm.year, classForm.semester, hodScope?.isGroupHod, selectedClassBranchId, getAvailableClassesForScope]
+  );
+
+  const selectedSubjectBranch = useMemo(
+    () => (hodScope ? resolveHodTargetBranch(hodScope, selectedSubjectBranchId || null) : null),
+    [hodScope, selectedSubjectBranchId]
   );
 
   const subjectAllocationClassOptions = useMemo(
     () =>
-      subjectForm.year && subjectForm.semester
-        ? getAvailableClassesForScope(subjectForm.year, subjectForm.semester, true)
+      subjectForm.year && subjectForm.semester && (!hodScope?.isGroupHod || Boolean(selectedSubjectBranchId))
+        ? getAvailableClassesForScope(subjectForm.year, subjectForm.semester, true, selectedSubjectBranchId || null)
         : [],
-    [subjectForm.year, subjectForm.semester, getAvailableClassesForScope]
+    [subjectForm.year, subjectForm.semester, hodScope?.isGroupHod, selectedSubjectBranchId, getAvailableClassesForScope]
   );
 
   const masterSubjectTypeById = useMemo(() => {
@@ -337,9 +393,9 @@ const HodAllocationsPage: React.FC = () => {
         masterSubjects,
         subjectList,
         {
-          academicLevel: hodScope?.academicLevel,
-          branchId: hodScope?.branchId,
-          branchName: hodScope?.branchName,
+          academicLevel: selectedSubjectBranch?.academic_level ?? (hodScope?.isGroupHod ? null : hodScope?.academicLevel),
+          branchId: selectedSubjectBranch?.id ?? (hodScope?.isGroupHod ? null : hodScope?.branchId),
+          branchName: selectedSubjectBranch?.branch_name ?? (hodScope?.isGroupHod ? '' : hodScope?.branchName),
           academicYear: subjectForm.year || null,
           semester: subjectForm.semester || null,
           className: subjectForm.class_name || null,
@@ -351,6 +407,7 @@ const HodAllocationsPage: React.FC = () => {
       masterSubjects,
       subjectList,
       hodScope,
+      selectedSubjectBranch,
       subjectForm.year,
       subjectForm.semester,
       subjectForm.class_name,
@@ -361,13 +418,14 @@ const HodAllocationsPage: React.FC = () => {
 
   const resetSubjectAllocationForm = () => {
     setEditingSubjectAlloc(null);
+    setSelectedSubjectBranchId('');
     setSubjectForm({
       faculty_id: '',
       subject_id: '',
       subject_name: '',
       subject_code: '',
       year: '',
-      branch: hodDept || '',
+      branch: hodScope?.isGroupHod ? '' : hodDept || '',
       semester: '',
       class_name: '',
     });
@@ -379,7 +437,7 @@ const HodAllocationsPage: React.FC = () => {
     setError(null);
     setSuccess(null);
 
-    if (!hodScope || hodScope.invalid || !hodDept || !hodScope.branchId || !hodScope.academicLevel) {
+    if (!hodScope || hodScope.invalid || (!hodScope.isGroupHod && (!hodDept || !hodScope.branchId || !hodScope.academicLevel))) {
       setError(hodScope?.error || 'Your HOD account does not have a valid Course Type and Branch assignment.');
       return;
     }
@@ -427,13 +485,26 @@ const HodAllocationsPage: React.FC = () => {
       return;
     }
 
+    const targetSubjectBranch = resolveHodTargetBranch(hodScope, selectedSubjectBranchId || null);
+    if (!targetSubjectBranch) {
+      setError('Select an actual branch from your assigned DESH group before allocating a subject.');
+      return;
+    }
+
     // New Subject Allocation strictly from Subject Master
     const comboCheck = validateYearSemesterCombination(subjectForm.year, subjectForm.semester, semesters, {
-      academicLevel: hodScope.academicLevel,
+      academicLevel: targetSubjectBranch.academic_level,
     });
     if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
       setError(comboCheck.error || 'Please select a valid Academic Year and matching Semester.');
       return;
+    }
+    if (hodScope.firstYearOnly) {
+      const semNum = Number.parseInt(comboCheck.semester, 10);
+      if (comboCheck.year !== 'FY' || !Number.isFinite(semNum) || semNum < 1 || semNum > (hodScope.maxSemester ?? 2)) {
+        setError(`DESH Group HOD can allocate First Year (FY · Sem 1–${hodScope.maxSemester ?? 2}) subjects only.`);
+        return;
+      }
     }
 
     const cleanClass = subjectForm.class_name.trim();
@@ -459,6 +530,7 @@ const HodAllocationsPage: React.FC = () => {
     const dup = subjectList.find(
       (s) =>
         (!s.status || String(s.status).toUpperCase() === 'ACTIVE') &&
+        (s.branch_id ? s.branch_id === targetSubjectBranch.id : (s.academic_level ?? '').toUpperCase() === targetSubjectBranch.academic_level && s.branch.trim().toLowerCase() === targetSubjectBranch.branch_name.trim().toLowerCase()) &&
         matchesYearFilter(s.year, comboCheck.year!) &&
         matchesSemesterFilter(s.semester, comboCheck.semester!) &&
         String(s.class_name).trim().toLowerCase() === cleanClass.toLowerCase() &&
@@ -468,7 +540,7 @@ const HodAllocationsPage: React.FC = () => {
     if (dup) {
       const facName = Array.isArray(dup.faculty) ? dup.faculty[0]?.name : dup.faculty?.name;
       setError(
-        `"${masterSub.subject_name}" is already allocated to ${facName || 'another faculty member'} in ${formatHodScopeLabel(hodScope)} · ${comboCheck.year} ${formatSemesterLabel(comboCheck.semester, semesters, 'short')} Class ${cleanClass}. Use Reassign instead.`
+        `"${masterSub.subject_name}" is already allocated to ${facName || 'another faculty member'} in ${targetSubjectBranch.academic_level} · ${targetSubjectBranch.branch_name} · ${comboCheck.year} ${formatSemesterLabel(comboCheck.semester, semesters, 'short')} Class ${cleanClass}. Use Reassign instead.`
       );
       return;
     }
@@ -481,7 +553,7 @@ const HodAllocationsPage: React.FC = () => {
         subject_name: masterSub.subject_name,
         subject_code: masterSub.subject_code,
         year: comboCheck.year,
-        branch: hodDept,
+        branch: targetSubjectBranch.branch_name,
         semester: comboCheck.semester,
         class_name: cleanClass,
       };
@@ -490,8 +562,8 @@ const HodAllocationsPage: React.FC = () => {
         basePayload,
         {
           subject_id: masterSub.id,
-          branch_id: hodScope.branchId,
-          academic_level: hodScope.academicLevel,
+          branch_id: targetSubjectBranch.id,
+          academic_level: targetSubjectBranch.academic_level,
           status: 'ACTIVE',
           allocated_by: user?.id ?? null,
         },
@@ -502,7 +574,7 @@ const HodAllocationsPage: React.FC = () => {
         const msg = String(err?.message ?? '').toLowerCase();
         if (err.code === '23505' || msg.includes('unique') || msg.includes('duplicate')) {
           setError(
-            `Database Constraint: "${masterSub.subject_name}" is already actively allocated in ${comboCheck.year} ${hodDept} Sem ${comboCheck.semester} Class ${cleanClass}.`
+            `Database Constraint: "${masterSub.subject_name}" is already actively allocated in ${comboCheck.year} ${targetSubjectBranch.academic_level} · ${targetSubjectBranch.branch_name} Sem ${comboCheck.semester} Class ${cleanClass}.`
           );
         } else {
           setError(sanitizeErrorMessage(err, 'Failed to allocate subject.'));
@@ -524,8 +596,23 @@ const HodAllocationsPage: React.FC = () => {
     setError(null);
     setSuccess(null);
 
-    if (!hodScope || hodScope.invalid || !hodDept) {
+    if (!hodScope || hodScope.invalid || (!hodDept && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Your HOD account does not have a valid branch assignment.');
+      return;
+    }
+
+    const explicitBranchId =
+      table === 'class_allocations'
+        ? selectedClassBranchId
+        : table === 'activities'
+          ? selectedActivityBranchId
+          : null;
+    const targetBranchRow =
+      table === 'class_allocations' || table === 'activities'
+        ? resolveHodTargetBranch(hodScope, explicitBranchId || null)
+        : null;
+    if ((table === 'class_allocations' || table === 'activities') && !targetBranchRow) {
+      setError('Select an actual branch from your assigned DESH group before saving.');
       return;
     }
 
@@ -545,17 +632,29 @@ const HodAllocationsPage: React.FC = () => {
 
     const finalPayload = { ...payload };
     if (table === 'class_allocations') {
-      finalPayload.branch = hodDept;
+      finalPayload.branch = targetBranchRow!.branch_name;
       const comboCheck = validateYearSemesterCombination(finalPayload.year, finalPayload.semester, semesters, {
-        academicLevel: hodScope.academicLevel,
+        academicLevel: targetBranchRow!.academic_level,
       });
       if (!comboCheck.valid || !comboCheck.year || !comboCheck.semester) {
         setError(comboCheck.error || 'Please select a valid Academic Year and matching Semester.');
         return;
       }
+      if (hodScope.firstYearOnly) {
+        const semNum = Number.parseInt(comboCheck.semester, 10);
+        if (comboCheck.year !== 'FY' || !Number.isFinite(semNum) || semNum < 1 || semNum > (hodScope.maxSemester ?? 2)) {
+          setError(`DESH Group HOD can allocate First Year (FY · Sem 1–${hodScope.maxSemester ?? 2}) classes only.`);
+          return;
+        }
+      }
       finalPayload.year = comboCheck.year;
       finalPayload.semester = comboCheck.semester;
-      const availableClasses = getAvailableClassesForScope(comboCheck.year, comboCheck.semester, false);
+      const availableClasses = getAvailableClassesForScope(
+        comboCheck.year,
+        comboCheck.semester,
+        false,
+        targetBranchRow?.id ?? null
+      );
       const cleanCls = String(finalPayload.class_name ?? '').trim();
       const matchedCls = availableClasses.find((c) => c.toLowerCase() === cleanCls.toLowerCase());
       if (!matchedCls) {
@@ -563,19 +662,40 @@ const HodAllocationsPage: React.FC = () => {
         return;
       }
       finalPayload.class_name = matchedCls;
+      const dupClassAlloc = classList.find(
+        (c: any) =>
+          (c.branch_id
+            ? c.branch_id === targetBranchRow!.id
+            : String(c.academic_level ?? '').toUpperCase() === targetBranchRow!.academic_level &&
+              String(c.branch ?? '').trim().toLowerCase() === targetBranchRow!.branch_name.trim().toLowerCase()) &&
+          matchesYearFilter(c.year, comboCheck.year!) &&
+          matchesSemesterFilter(c.semester, comboCheck.semester!) &&
+          String(c.class_name ?? '').trim().toLowerCase() === matchedCls.toLowerCase() &&
+          String(c.faculty_id ?? c.faculty?.id ?? '') === String(finalPayload.faculty_id ?? '') &&
+          String(c.classroom_id ?? c.classroom?.id ?? '') === String(finalPayload.classroom_id ?? '')
+      );
+      if (dupClassAlloc) {
+        setError(
+          `This class allocation already exists for ${targetBranchRow!.academic_level} · ${targetBranchRow!.branch_name} · ${comboCheck.year} ${formatSemesterLabel(comboCheck.semester, semesters, 'short')} Class ${matchedCls}.`
+        );
+        return;
+      }
     }
     if (table === 'activities') {
-      finalPayload.target_branch = hodDept;
+      finalPayload.target_branch = targetBranchRow!.branch_name;
     }
 
     submitLockRef.current = true;
     setSaving(true);
     try {
       const supportsScope = table !== 'seating_allocations';
+      const scopePayload = targetBranchRow
+        ? { branchId: targetBranchRow.id, academicLevel: targetBranchRow.academic_level }
+        : { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel };
       const { error: err } = supportsScope
         ? await mutateWithOptionalScope(
           finalPayload,
-          { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+          scopePayload,
           async (scopedPayload) => await supabase.from(table).insert(scopedPayload)
         )
         : await supabase.from(table).insert(finalPayload);
@@ -665,7 +785,7 @@ const HodAllocationsPage: React.FC = () => {
       <SubjectMasterMigrationNotice show={masterMigrationPending} />
       <SemesterMigrationNotice
         show={semMigrationPending}
-        courseMigrationPending={courseSemMigrationPending && hodScope?.academicLevel === 'DEGREE'}
+        courseMigrationPending={courseSemMigrationPending && (Boolean(hodScope?.isGroupHod) || hodScope?.academicLevel === 'DEGREE')}
       />
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}
@@ -793,15 +913,17 @@ const HodAllocationsPage: React.FC = () => {
                   insertRecord(
                     'class_allocations',
                     { ...classForm, classroom_id: classForm.classroom_id || null },
-                    () =>
+                    () => {
+                      setSelectedClassBranchId('');
                       setClassForm({
                         faculty_id: '',
                         classroom_id: '',
                         year: '',
-                        branch: hodDept || '',
+                        branch: hodScope?.isGroupHod ? '' : hodDept || '',
                         semester: '',
                         class_name: '',
-                      }),
+                      });
+                    },
                     'Class allocation saved.'
                   );
                 }}
@@ -847,10 +969,12 @@ const HodAllocationsPage: React.FC = () => {
                             nextYear,
                             semesters,
                             'form',
-                            hodScope?.academicLevel
+                            selectedClassBranch?.academic_level ?? hodScope?.academicLevel
                           );
                           const nextClasses =
-                            nextYear && nextSem ? getAvailableClassesForScope(nextYear, nextSem, false) : [];
+                            nextYear && nextSem
+                              ? getAvailableClassesForScope(nextYear, nextSem, false, selectedClassBranchId || null)
+                              : [];
                           const keepClass =
                             prev.class_name && nextClasses.some((c) => c.toLowerCase() === prev.class_name.toLowerCase())
                               ? prev.class_name
@@ -864,12 +988,28 @@ const HodAllocationsPage: React.FC = () => {
                         })
                       }
                       semesters={semesters}
-                      academicLevel={hodScope?.academicLevel}
+                      academicLevel={selectedClassBranch?.academic_level ?? hodScope?.academicLevel}
+                      firstYearOnly={Boolean(hodScope?.firstYearOnly)}
                     />
                   </div>
                   <div>
                     {hodScope ? (
-                      <LockedHodBranchField id="hod-cls-branch" scope={hodScope} label="Branch *" />
+                      <LockedHodBranchField
+                        id="hod-cls-branch"
+                        scope={hodScope}
+                        label="Branch *"
+                        required={Boolean(hodScope.isGroupHod)}
+                        selectedBranchId={selectedClassBranchId}
+                        onBranchChange={(nextId) => {
+                          setSelectedClassBranchId(nextId);
+                          const br = resolveHodTargetBranch(hodScope, nextId);
+                          setClassForm((prev) => ({
+                            ...prev,
+                            branch: br?.branch_name ?? '',
+                            class_name: '',
+                          }));
+                        }}
+                      />
                     ) : null}
                   </div>
                   <div>
@@ -882,7 +1022,9 @@ const HodAllocationsPage: React.FC = () => {
                       onChange={(v) =>
                         setClassForm((prev) => {
                           const nextClasses =
-                            prev.year && v ? getAvailableClassesForScope(prev.year, v, false) : [];
+                            prev.year && v
+                              ? getAvailableClassesForScope(prev.year, v, false, selectedClassBranchId || null)
+                              : [];
                           const keepClass =
                             prev.class_name && nextClasses.some((c) => c.toLowerCase() === prev.class_name.toLowerCase())
                               ? prev.class_name
@@ -892,7 +1034,8 @@ const HodAllocationsPage: React.FC = () => {
                       }
                       semesters={semesters}
                       academicYear={classForm.year}
-                      academicLevel={hodScope?.academicLevel}
+                      academicLevel={selectedClassBranch?.academic_level ?? hodScope?.academicLevel}
+                      maxSemester={hodScope?.maxSemester ?? undefined}
                     />
                   </div>
                   <div>
@@ -932,7 +1075,20 @@ const HodAllocationsPage: React.FC = () => {
                 </div>
               </form>
 
-              {classList.length === 0 ? (
+              {hodScope?.isGroupHod && getHodAllowedBranches(hodScope).length > 0 && (
+                <div className="no-print card-fintech max-w-sm">
+                  <LockedHodBranchField
+                    id="hod-cls-f-branch"
+                    scope={hodScope}
+                    label="Filter Class Allocations by Branch"
+                    includeAllOption
+                    selectedBranchId={filterClassBranchId}
+                    onBranchChange={setFilterClassBranchId}
+                  />
+                </div>
+              )}
+
+              {filteredClassList.length === 0 ? (
                 <EmptyState
                   icon={SlidersHorizontal}
                   title="No class allocations"
@@ -948,19 +1104,22 @@ const HodAllocationsPage: React.FC = () => {
                         <th scope="col">Faculty</th>
                         <th scope="col">Classroom</th>
                         <th scope="col">Year</th>
-                        <th scope="col">Branch</th>
+                        <th scope="col">Level / Branch</th>
                         <th scope="col">Semester</th>
                         <th scope="col">Class</th>
                         <th scope="col" className="no-print text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {classList.map((r) => (
+                      {filteredClassList.map((r) => (
                         <tr key={r.id}>
                           <td className="font-semibold">{r.faculty?.name ?? '-'}</td>
                           <td className="text-[#475569] dark:text-[#B8C7E8]">{r.classroom?.name ?? '-'}</td>
                           <td className="text-[#475569] dark:text-[#B8C7E8]">{r.year}</td>
-                          <td className="text-[#475569] dark:text-[#B8C7E8]">{r.branch}</td>
+                          <td className="text-[#475569] dark:text-[#B8C7E8]">
+                            {r.academic_level ? `${r.academic_level} · ` : ''}
+                            {r.branch}
+                          </td>
                           <td className="text-[#475569] dark:text-[#B8C7E8]">{formatSemesterLabel(r.semester, semesters, 'full')}</td>
                           <td className="text-[#475569] dark:text-[#B8C7E8]">{r.class_name}</td>
                           <td className="no-print whitespace-nowrap text-right">
@@ -995,7 +1154,7 @@ const HodAllocationsPage: React.FC = () => {
                 className="no-print card-fintech space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="section-title">
+                  <h2 className="section-title">
                     {editingSubjectAlloc
                       ? `Reassign Subject: ${formatSubjectOptionLabel(editingSubjectAlloc.subject_name, editingSubjectAlloc.subject_code, getAllocSubjectType(editingSubjectAlloc))}`
                       : 'Allocate Subject to Faculty'}
@@ -1010,7 +1169,7 @@ const HodAllocationsPage: React.FC = () => {
 
                 {editingSubjectAlloc && (
                   <p role="status" className="rounded-xl border border-[#93C5FD] bg-[#EFF6FF]/60 px-3.5 py-2.5 text-xs text-[#1D4ED8] dark:border-[#00E5FF]/35 dark:bg-[#172554] dark:text-[#EAD8FC]">
-                    Reassigning active allocation in <strong>{editingSubjectAlloc.year} · {editingSubjectAlloc.branch} · {formatSemesterLabel(editingSubjectAlloc.semester, semesters, 'short')} · Class {editingSubjectAlloc.class_name}</strong>. Select the replacement faculty member below — the existing allocation record will be preserved as historical.
+                    Reassigning active allocation in <strong>{editingSubjectAlloc.year} · {editingSubjectAlloc.academic_level ? `${editingSubjectAlloc.academic_level} · ` : ''}{editingSubjectAlloc.branch} · {formatSemesterLabel(editingSubjectAlloc.semester, semesters, 'short')} · Class {editingSubjectAlloc.class_name}</strong>. Select the replacement faculty member below — the existing allocation record will be preserved as historical.
                   </p>
                 )}
 
@@ -1030,10 +1189,12 @@ const HodAllocationsPage: React.FC = () => {
                             nextYear,
                             semesters,
                             'form',
-                            hodScope?.academicLevel
+                            selectedSubjectBranch?.academic_level ?? hodScope?.academicLevel
                           );
                           const nextClasses =
-                            nextYear && nextSem ? getAvailableClassesForScope(nextYear, nextSem, true) : [];
+                            nextYear && nextSem && (!hodScope?.isGroupHod || Boolean(selectedSubjectBranchId))
+                              ? getAvailableClassesForScope(nextYear, nextSem, true, selectedSubjectBranchId || null)
+                              : [];
                           const keepClass =
                             prev.class_name && nextClasses.some((c) => c.toLowerCase() === prev.class_name.toLowerCase())
                               ? prev.class_name
@@ -1050,7 +1211,8 @@ const HodAllocationsPage: React.FC = () => {
                         })
                       }
                       semesters={semesters}
-                      academicLevel={hodScope?.academicLevel}
+                      academicLevel={selectedSubjectBranch?.academic_level ?? hodScope?.academicLevel}
+                      firstYearOnly={Boolean(hodScope?.firstYearOnly)}
                     />
                   </div>
 
@@ -1065,7 +1227,9 @@ const HodAllocationsPage: React.FC = () => {
                       onChange={(v) =>
                         setSubjectForm((prev) => {
                           const nextClasses =
-                            prev.year && v ? getAvailableClassesForScope(prev.year, v, true) : [];
+                            prev.year && v && (!hodScope?.isGroupHod || Boolean(selectedSubjectBranchId))
+                              ? getAvailableClassesForScope(prev.year, v, true, selectedSubjectBranchId || null)
+                              : [];
                           const keepClass =
                             prev.class_name && nextClasses.some((c) => c.toLowerCase() === prev.class_name.toLowerCase())
                               ? prev.class_name
@@ -1082,7 +1246,8 @@ const HodAllocationsPage: React.FC = () => {
                       }
                       semesters={semesters}
                       academicYear={subjectForm.year}
-                      academicLevel={hodScope?.academicLevel}
+                      academicLevel={selectedSubjectBranch?.academic_level ?? hodScope?.academicLevel}
+                      maxSemester={hodScope?.maxSemester ?? undefined}
                     />
                   </div>
 
@@ -1128,7 +1293,25 @@ const HodAllocationsPage: React.FC = () => {
                   {/* Locked Branch Scope */}
                   <div>
                     {hodScope ? (
-                      <LockedHodBranchField id="hod-alloc-sub-branch" scope={hodScope} label="Branch (Locked) *" />
+                      <LockedHodBranchField
+                        id="hod-alloc-sub-branch"
+                        scope={hodScope}
+                        label={hodScope.isGroupHod ? 'Branch *' : 'Branch (Locked) *'}
+                        required={Boolean(hodScope.isGroupHod)}
+                        selectedBranchId={selectedSubjectBranchId}
+                        onBranchChange={(nextId) => {
+                          setSelectedSubjectBranchId(nextId);
+                          const br = resolveHodTargetBranch(hodScope, nextId);
+                          setSubjectForm((prev) => ({
+                            ...prev,
+                            branch: br?.branch_name ?? '',
+                            class_name: '',
+                            subject_id: '',
+                            subject_name: '',
+                            subject_code: '',
+                          }));
+                        }}
+                      />
                     ) : null}
                   </div>
 
@@ -1518,14 +1701,16 @@ const HodAllocationsPage: React.FC = () => {
                   insertRecord(
                     'activities',
                     { ...activityForm, created_by: user?.id ?? null },
-                    () =>
+                    () => {
+                      setSelectedActivityBranchId('');
                       setActivityForm({
                         title: '',
                         description: '',
                         activity_date: '',
-                        target_branch: hodDept || '',
+                        target_branch: hodScope?.isGroupHod ? '' : hodDept || '',
                         target_class: '',
-                      }),
+                      });
+                    },
                     'Activity created.'
                   );
                 }}
@@ -1543,7 +1728,18 @@ const HodAllocationsPage: React.FC = () => {
                   </div>
                   <div>
                     {hodScope ? (
-                      <LockedHodBranchField id="hod-act-branch" scope={hodScope} label="Target Branch" />
+                      <LockedHodBranchField
+                        id="hod-act-branch"
+                        scope={hodScope}
+                        label="Target Branch"
+                        required={Boolean(hodScope.isGroupHod)}
+                        selectedBranchId={selectedActivityBranchId}
+                        onBranchChange={(nextId) => {
+                          setSelectedActivityBranchId(nextId);
+                          const br = resolveHodTargetBranch(hodScope, nextId);
+                          setActivityForm((prev) => ({ ...prev, target_branch: br?.branch_name ?? '' }));
+                        }}
+                      />
                     ) : null}
                   </div>
                   <div>
@@ -1555,7 +1751,7 @@ const HodAllocationsPage: React.FC = () => {
                       className="w-full"
                     >
                       <option value="">All Branch Classes (Optional)</option>
-                      {getAvailableClassesForScope('', '', true).map((cls) => (
+                      {getAvailableClassesForScope('', '', true, selectedActivityBranchId || null).map((cls) => (
                         <option key={cls} value={cls}>
                           {cls}
                         </option>

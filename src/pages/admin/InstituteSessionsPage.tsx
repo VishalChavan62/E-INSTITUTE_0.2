@@ -598,7 +598,7 @@ const InstituteSessionsPage: React.FC = () => {
 
   useEffect(() => {
     setPage(1);
-  }, [levelFilter, branchFilter, yearFilter, classFilter, semesterFilter, subjectFilter, facultyFilter, typeFilter, statusFilter, singleDate, startDate, endDate, searchTerm]);
+  }, [levelFilter, branchFilter, yearFilter, classFilter, semesterFilter, subjectFilter, facultyFilter, typeFilter, statusFilter, singleDate, startDate, endDate, debouncedSearch]);
 
   const clearFilters = () => {
     setLevelFilter('ALL');

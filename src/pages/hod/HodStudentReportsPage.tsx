@@ -53,23 +53,22 @@ const HodStudentReportsPage: React.FC = () => {
     const scope = await getCurrentHodScope(branches);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setStudents([]);
       setLoading(false);
       return;
     }
 
+    const allowedIds = (scope.assignedBranches ?? []).map((b) => b.id);
     const [studRes, tplRes, semRes] = await Promise.all([
-      fetchAllPages<any>((from, to) =>
-        supabase
+      fetchAllPages<any>((from, to) => {
+        let q = supabase
           .from('students')
-          .select('id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter')
-          .ilike('branch', scope.branchName!)
-          .order('roll_no')
-          .order('id')
-          .range(from, to)
-      ),
+          .select('id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter');
+        q = scope.isGroupHod && allowedIds.length > 0 ? q.in('branch_id', allowedIds) : q.ilike('branch', scope.branchName!);
+        return q.order('roll_no').order('id').range(from, to);
+      }),
       supabase
         .from('report_templates')
         .select('id,name,report_category,file_name,file_type,template_schema,branch,branch_id,academic_level')
@@ -110,15 +109,16 @@ const HodStudentReportsPage: React.FC = () => {
 
   const existingYearValues = useMemo(() => students.map((s) => s.year), [students]);
   const branchOptions = useMemo(
-    () => [...new Set(students.filter((s) => matchesYearFilter(s.year, year)).map((s) => s.branch).filter(Boolean))].sort(),
-    [students, year]
+    () =>
+      [...new Set(students.filter((s) => matchesYearFilter(s.year, year)).map((s) => (hodScope?.isGroupHod ? s.branch_id : s.branch)).filter(Boolean))].sort(),
+    [students, year, hodScope?.isGroupHod]
   );
   const existingSemesterValues = useMemo(
     () =>
       students
-        .filter((s) => matchesYearFilter(s.year, year) && (!branch || s.branch === branch))
+        .filter((s) => matchesYearFilter(s.year, year) && (!branch || (hodScope?.isGroupHod ? s.branch_id === branch : s.branch === branch)))
         .map((s) => s.semester),
-    [students, year, branch]
+    [students, year, branch, hodScope?.isGroupHod]
   );
   const classOptions = useMemo(
     () =>
@@ -128,21 +128,21 @@ const HodStudentReportsPage: React.FC = () => {
             .filter(
               (s) =>
                 matchesYearFilter(s.year, year) &&
-                (!branch || s.branch === branch) &&
+                (!branch || (hodScope?.isGroupHod ? s.branch_id === branch : s.branch === branch)) &&
                 (!semester || matchesSemesterFilter(s.semester, semester))
             )
             .map((s) => s.class_name)
             .filter(Boolean)
         ),
       ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
-    [students, year, branch, semester]
+    [students, year, branch, semester, hodScope?.isGroupHod]
   );
 
   const filtered = useMemo(() => {
     return students
       .filter((s) => {
         if (year && !matchesYearFilter(s.year, year)) return false;
-        if (branch && s.branch !== branch) return false;
+        if (branch && (hodScope?.isGroupHod ? s.branch_id !== branch : s.branch !== branch)) return false;
         if (semester && !matchesSemesterFilter(s.semester, semester)) return false;
         if (className && s.class_name !== className) return false;
         if (defaultersOnly && !(s.is_defaulter || Number(s.attendance_percentage) < 75)) return false;
@@ -153,7 +153,7 @@ const HodStudentReportsPage: React.FC = () => {
           (a.class_name ?? '').localeCompare(b.class_name ?? '', undefined, { numeric: true, sensitivity: 'base' }) ||
           String(a.roll_no ?? '').localeCompare(String(b.roll_no ?? ''), undefined, { numeric: true, sensitivity: 'base' })
       );
-  }, [students, year, branch, semester, className, defaultersOnly]);
+  }, [students, year, branch, semester, className, defaultersOnly, hodScope?.isGroupHod]);
 
   const handleGenerate = () => {
     setError(null);
@@ -174,9 +174,12 @@ const HodStudentReportsPage: React.FC = () => {
       is_defaulter: s.is_defaulter || Number(s.attendance_percentage) < 75 ? 'Yes' : 'No',
       period,
     }));
+    const activeBr = hodScope?.isGroupHod
+      ? hodScope.assignedBranches?.find((b) => b.id === branch) ?? null
+      : null;
     void generateReportFromTemplate(tpl, payload, {
-      academicLevel: hodScope?.academicLevel ?? 'ALL',
-      department: hodScope?.branchName ?? (branch || null),
+      academicLevel: activeBr?.academic_level ?? hodScope?.academicLevel ?? 'ALL',
+      department: activeBr?.branch_name ?? hodScope?.branchName ?? (branch || null),
       academicYear: year || null,
       semester: semester || null,
     }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate student report.')));
@@ -199,20 +202,30 @@ const HodStudentReportsPage: React.FC = () => {
         backLabel="Back to Dashboard"
         actions={
           <PdfPrintButtons
-            academicLevel={hodScope?.academicLevel ?? null}
-            department={hodScope?.branchName ?? (branch || null)}
+            academicLevel={
+              hodScope?.isGroupHod
+                ? hodScope.assignedBranches?.find((b) => b.id === branch)?.academic_level ?? null
+                : hodScope?.academicLevel ?? null
+            }
+            branchId={hodScope?.isGroupHod ? branch || null : hodScope?.branchId ?? null}
+            branches={hodScope?.assignedBranches ?? []}
+            department={
+              hodScope?.isGroupHod
+                ? hodScope.assignedBranches?.find((b) => b.id === branch)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                : hodScope?.branchName ?? (branch || null)
+            }
             academicYear={year || null}
             semester={semester || null}
             reportClassName={className || null}
             periodLabel={period}
             title={defaultersOnly ? 'HOD Student Defaulter Report' : 'HOD Student Report'}
             subtitle={`View: ${period}`}
-            columns={['Roll No', 'Name', 'Year', 'Branch', 'Semester', 'Class', 'Attendance %']}
+            columns={['Roll No', 'Name', 'Year', 'Level / Branch', 'Semester', 'Class', 'Attendance %']}
             rows={filtered.map((s) => [
               s.roll_no,
               s.name,
               formatAcademicYearLabel(s.year, 'short'),
-              s.branch,
+              `${s.academic_level ? `${s.academic_level} · ` : ''}${s.branch}`,
               formatSemesterLabel(s.semester, semesters, 'full'),
               s.class_name,
               `${s.attendance_percentage}%`,
@@ -262,13 +275,32 @@ const HodStudentReportsPage: React.FC = () => {
                 setClassName('');
               }}
               semesters={semesters}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branch ? hodScope.assignedBranches?.find((b) => b.id === branch)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              firstYearOnly={Boolean(hodScope?.firstYearOnly)}
               existingValues={existingYearValues}
             />
           </div>
           <div>
             {hodScope ? (
-              <LockedHodBranchField id="hod-sr-branch" scope={hodScope} label="Branch (Locked)" />
+              <LockedHodBranchField
+                id="hod-sr-branch"
+                scope={hodScope}
+                label={hodScope.isGroupHod ? 'Branch' : 'Branch (Locked)'}
+                includeAllOption={Boolean(hodScope.isGroupHod)}
+                selectedBranchId={branch}
+                onBranchChange={
+                  hodScope.isGroupHod
+                    ? (nextId) => {
+                      setBranch(nextId);
+                      setSemester('');
+                      setClassName('');
+                    }
+                    : undefined
+                }
+              />
             ) : (
               <>
                 <label htmlFor="hod-sr-branch" className="form-label">Branch</label>
@@ -302,7 +334,11 @@ const HodStudentReportsPage: React.FC = () => {
               }}
               semesters={semesters}
               academicYear={year}
-              academicLevel={hodScope?.academicLevel}
+              academicLevel={
+                (hodScope && branch ? hodScope.assignedBranches?.find((b) => b.id === branch)?.academic_level : null) ??
+                hodScope?.academicLevel
+              }
+              maxSemester={hodScope?.maxSemester ?? undefined}
               existingValues={existingSemesterValues}
             />
           </div>

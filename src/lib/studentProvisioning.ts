@@ -137,6 +137,7 @@ export async function executeStudentBulkProvision(
       roll_no: r.roll_no,
       name: r.name,
       email: r.email,
+      branch_id: r.branch_id ?? null,
       branch_name: r.branch_name,
       class_name: r.class_name,
       semester: r.semester,
@@ -156,7 +157,7 @@ export async function executeStudentBulkProvision(
             },
             headers,
           }),
-        { timeoutMs: 30_000, maxAttempts: 3, retryable: true, idempotencyKey: chunkIdempotencyKey }
+        { timeoutMs: 30_000, maxAttempts: 3, retryable: true, idempotencyKey: chunkIdempotencyKey, circuitKey: 'student-auth-manager' }
       );
 
       const payloadErr = (fnData as { error?: string } | null)?.error;
@@ -181,6 +182,7 @@ export async function executeStudentBulkProvision(
       if (!inspected.fallbackAllowed) {
         return {
           ok: false,
+          method: usedMethod,
           summary: { total: rows.length, imported: totalImported, skipped: totalSkipped, failed: rows.length - totalImported - totalSkipped },
           issuedCredentials: allIssued,
           results: allResults,
@@ -188,8 +190,15 @@ export async function executeStudentBulkProvision(
         };
       }
       useFallback = true;
-    } catch {
-      useFallback = true;
+    } catch (err) {
+      return {
+        ok: false,
+        method: usedMethod,
+        summary: { total: rows.length, imported: totalImported, skipped: totalSkipped, failed: rows.length - totalImported - totalSkipped },
+        issuedCredentials: allIssued,
+        results: allResults,
+        error: sanitizeErrorMessage(err, 'Student import connection interrupted before confirmation. Refresh students before retrying to prevent duplicates.'),
+      };
     }
 
     if (useFallback) {
@@ -279,7 +288,7 @@ export async function reissueStudentCredential(
           body: { action: 'reissue_credential', studentId },
           headers,
         }),
-      { timeoutMs: 12_000, retryable: false }
+      { timeoutMs: 12_000, retryable: false, circuitKey: 'student-auth-manager' }
     );
     const payloadErr = (fnData as { error?: string } | null)?.error;
     if (!fnErr && !payloadErr && fnData) {
@@ -290,8 +299,11 @@ export async function reissueStudentCredential(
       return { ok: false, error: inspected.errorMessage };
     }
     useFallback = true;
-  } catch {
-    useFallback = true;
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err, 'Unable to reach student credential service. Please retry.'),
+    };
   }
 
   if (useFallback) {
@@ -333,7 +345,7 @@ export async function signInStudentWithId(
           body: { action: 'login_student', studentId: cleanId, password },
           headers,
         }),
-      { timeoutMs: 12_000, retryable: false }
+      { timeoutMs: 12_000, retryable: false, circuitKey: 'student-auth-manager' }
     );
     const obj = fnData as {
       ok?: boolean;
@@ -363,8 +375,11 @@ export async function signInStudentWithId(
       };
     }
     useFallback = true;
-  } catch {
-    useFallback = true;
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err, 'Student login service is temporarily unreachable. Please retry.'),
+    };
   }
 
   if (useFallback) {
@@ -421,7 +436,7 @@ export async function verifyStudentRecoveryCredential(
           body: { action: 'verify_recovery', studentId: cleanId, recoveryPassword },
           headers,
         }),
-      { timeoutMs: 12_000, retryable: false }
+      { timeoutMs: 12_000, retryable: false, circuitKey: 'student-auth-manager' }
     );
     const obj = fnData as { ok?: boolean; recoveryToken?: string; lockedSeconds?: number; error?: string } | null;
     if (!fnErr && obj?.ok && obj.recoveryToken) {
@@ -436,8 +451,11 @@ export async function verifyStudentRecoveryCredential(
       };
     }
     useFallback = true;
-  } catch {
-    useFallback = true;
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err, 'Recovery verification service is temporarily unreachable. Please retry.'),
+    };
   }
 
   if (useFallback) {
@@ -484,7 +502,7 @@ export async function completeStudentPasswordRecovery(
           body: { action: 'complete_recovery', studentId: cleanId, recoveryToken, newPassword },
           headers,
         }),
-      { timeoutMs: 12_000, retryable: false }
+      { timeoutMs: 12_000, retryable: false, circuitKey: 'student-auth-manager' }
     );
     const obj = fnData as {
       ok?: boolean;
@@ -507,8 +525,11 @@ export async function completeStudentPasswordRecovery(
       return { ok: false, error: inspected.errorMessage || 'Unable to update student password.' };
     }
     useFallback = true;
-  } catch {
-    useFallback = true;
+  } catch (err) {
+    return {
+      ok: false,
+      error: sanitizeErrorMessage(err, 'Recovery completion service is temporarily unreachable. Please retry.'),
+    };
   }
 
   if (useFallback) {

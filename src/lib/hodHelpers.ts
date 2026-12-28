@@ -10,10 +10,12 @@ import {
   fetchBranchesSafe,
   fetchFacultyBranchesSafe,
   isMissingColumnError,
+  isMissingRelationError,
   normKey,
   resolveRecordBranch,
 } from './adminHelpers';
-import { sanitizeErrorMessage } from './security';
+import { normalizeAcademicYear, normalizeSemesterValue } from './semesterHelpers';
+import { escapeLikePattern, sanitizeErrorMessage } from './security';
 
 export interface HodBranchScope {
   hodId: string | null;
@@ -24,10 +26,85 @@ export interface HodBranchScope {
   branchName: string | null;
   branchCode: string | null;
   accountStatus: string | null;
+  /** Group HOD support (e.g., DESH covering 9 actual branches, FY / Sem 1-2 only) */
+  isGroupHod?: boolean;
+  groupId?: string | null;
+  groupCode?: string | null;
+  groupName?: string | null;
+  firstYearOnly?: boolean;
+  maxSemester?: number | null;
+  assignedBranches?: BranchRow[];
+  activeBranchId?: string | null;
   /** True when the HOD account has missing, disabled, or ambiguous (shared-name without course level) assignment */
   invalid: boolean;
   error: string | null;
 }
+
+export const getHodAllowedBranches = (scope: HodBranchScope): BranchRow[] =>
+  Array.isArray(scope.assignedBranches) ? scope.assignedBranches : [];
+
+export const resolveHodTargetBranch = (
+  scope: HodBranchScope,
+  targetBranchId?: string | null
+): BranchRow | null => {
+  if (scope.invalid) return null;
+  const list = getHodAllowedBranches(scope);
+  if (scope.isGroupHod) {
+    if (!targetBranchId) return null;
+    return list.find((b) => b.id === targetBranchId) ?? null;
+  }
+  if (targetBranchId) {
+    const matched = list.find((b) => b.id === targetBranchId);
+    if (matched) return matched;
+    if (scope.branchId && targetBranchId !== scope.branchId) return null;
+  }
+  return list[0] ?? (scope.branchId && scope.branchName && scope.academicLevel
+    ? {
+        id: scope.branchId,
+        academic_level: scope.academicLevel,
+        branch_name: scope.branchName,
+        branch_code: scope.branchCode ?? '',
+        description: null,
+        status: 'ACTIVE',
+        created_at: '',
+      }
+    : null);
+};
+
+export const isRecordWithinHodYearSemScope = (
+  record: {
+    year?: string | null;
+    academic_year?: string | null;
+    semester?: string | null;
+  },
+  scope: HodBranchScope
+): boolean => {
+  if (!scope.firstYearOnly) return true;
+  const maxSem = scope.maxSemester ?? 2;
+  const rawSem = record.semester;
+  const rawYear = record.year ?? record.academic_year;
+
+  if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== '') {
+    const rawYrLower = String(rawYear).trim().toLowerCase();
+    const firstYearAliases = new Set([
+      'fy', '1', '1st', '1st year', '1st yr', 'first', 'first year', 'first-year',
+      'year 1', 'year-1', 'fe', 'f.e.', 'f.y.', 'fy diploma', 'fy degree',
+    ]);
+    const normYr = normalizeAcademicYear(String(rawYear));
+    if (normYr !== 'FY' && !firstYearAliases.has(rawYrLower)) return false;
+  }
+  if (rawSem !== undefined && rawSem !== null && String(rawSem).trim() !== '') {
+    const normSem = normalizeSemesterValue(String(rawSem));
+    const semNum = normSem ? Number.parseInt(normSem, 10) : NaN;
+    if (!Number.isFinite(semNum) || semNum < 1 || semNum > maxSem) return false;
+  }
+  return true;
+};
+
+export const formatBranchOptionText = (b: Pick<BranchRow, 'academic_level' | 'branch_name' | 'branch_code'>): string => {
+  const lvl = b.academic_level === 'DIPLOMA' ? 'Diploma' : 'Degree';
+  return b.branch_code ? `${lvl} · ${b.branch_name} (${b.branch_code})` : `${lvl} · ${b.branch_name}`;
+};
 
 export const getCurrentHodDepartment = async (): Promise<string | null> => {
   const scope = await getCurrentHodScope();
@@ -44,6 +121,14 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     branchName: null,
     branchCode: null,
     accountStatus: null,
+    isGroupHod: false,
+    groupId: null,
+    groupCode: null,
+    groupName: null,
+    firstYearOnly: false,
+    maxSemester: null,
+    assignedBranches: [],
+    activeBranchId: null,
     invalid,
     error,
   });
@@ -70,39 +155,116 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     account_status?: string | null;
   } | null = null;
 
-  const byId = await supabase
-    .from('hods')
-    .select('id,name,email,department,branch_id,academic_level,account_status')
-    .eq('id', user.id)
-    .maybeSingle();
+  const tryFetchHod = async (col: 'user_id' | 'id' | 'email', val: string) => {
+    const run = async (cols: string) => {
+      const q = supabase.from('hods').select(cols);
+      return col === 'email'
+        ? q.ilike('email', escapeLikePattern(val)).maybeSingle()
+        : q.eq(col, val).maybeSingle();
+    };
+    const res = await run('id,name,email,department,branch_id,academic_level,account_status');
+    if (!res.error && res.data) return res.data as any;
+    if (res.error && isMissingColumnError(res.error)) {
+      const legacy = await run('id,name,email,department');
+      if (!legacy.error && legacy.data) return legacy.data as any;
+    }
+    return null;
+  };
 
-  if (!byId.error && byId.data) {
-    hodRow = byId.data as any;
-  } else if (byId.error && isMissingColumnError(byId.error)) {
-    const legacy = await supabase
-      .from('hods')
-      .select('id,name,email,department')
-      .eq('id', user.id)
-      .maybeSingle();
-    if (!legacy.error && legacy.data) hodRow = legacy.data as any;
+  hodRow = (await tryFetchHod('user_id', user.id)) ?? (await tryFetchHod('id', user.id));
+  if (!hodRow && user.email) {
+    hodRow = await tryFetchHod('email', user.email);
   }
 
-  if (!hodRow && user.email) {
-    const byEmail = await supabase
-      .from('hods')
-      .select('id,name,email,department,branch_id,academic_level,account_status')
-      .ilike('email', user.email)
-      .maybeSingle();
+  // Check Department Group HOD assignment when no individual branch_id is set (e.g., DESH -> 9 branches)
+  if (hodRow?.id && !hodRow.branch_id && hodRow.account_status !== 'DISABLED') {
+    const grpLinkRes = await supabase
+      .from('hod_department_groups')
+      .select('group_id,assigned_at')
+      .eq('hod_id', hodRow.id)
+      .eq('is_active', true)
+      .order('assigned_at', { ascending: true });
 
-    if (!byEmail.error && byEmail.data) {
-      hodRow = byEmail.data as any;
-    } else if (byEmail.error && isMissingColumnError(byEmail.error)) {
-      const legacyEmail = await supabase
-        .from('hods')
-        .select('id,name,email,department')
-        .ilike('email', user.email)
-        .maybeSingle();
-      if (!legacyEmail.error && legacyEmail.data) hodRow = legacyEmail.data as any;
+    if (grpLinkRes.error && !isMissingRelationError(grpLinkRes.error)) {
+      return {
+        ...empty(sanitizeErrorMessage(grpLinkRes.error, 'Unable to verify HOD department group assignment.')),
+        hodId: hodRow.id,
+        hodName: hodRow.name ?? null,
+        hodEmail: hodRow.email ?? user.email ?? null,
+      };
+    }
+
+    if (!grpLinkRes.error && Array.isArray(grpLinkRes.data) && grpLinkRes.data.length > 0) {
+      const groupIds = grpLinkRes.data.map((r: any) => r.group_id).filter(Boolean);
+      const [grpRes, dgbRes] = await Promise.all([
+        supabase
+          .from('department_groups')
+          .select('id,group_code,group_name,first_year_only,max_semester,status')
+          .in('id', groupIds)
+          .eq('status', 'ACTIVE'),
+        supabase
+          .from('department_group_branches')
+          .select('group_id,branch_id,display_order')
+          .in('group_id', groupIds)
+          .order('display_order', { ascending: true }),
+      ]);
+
+      const groupLoadErr = grpRes.error || dgbRes.error;
+      if (groupLoadErr && !isMissingRelationError(groupLoadErr)) {
+        return {
+          ...empty(sanitizeErrorMessage(groupLoadErr, 'Unable to load assigned department group branches.')),
+          hodId: hodRow.id,
+          hodName: hodRow.name ?? null,
+          hodEmail: hodRow.email ?? user.email ?? null,
+        };
+      }
+
+      const grpRows = grpRes.data ?? [];
+      const dgbRows = dgbRes.data ?? [];
+      const grpById = new Map(grpRows.map((g: any) => [g.id, g]));
+      // Preserve earliest assigned_at order matching SQL current_hod_scope()
+      const orderedGroups = groupIds.map((gid: string) => grpById.get(gid)).filter(Boolean);
+      const activeGroup = orderedGroups.length > 0 ? orderedGroups[0] : null;
+      const activeGroupIds = new Set(grpRows.map((g: any) => g.id));
+      const branchById = new Map(branches.map((b) => [b.id, b]));
+      const seenIds = new Set<string>();
+      const assignedBranches: BranchRow[] = [];
+
+      for (const link of dgbRows) {
+        if (!activeGroupIds.has(link.group_id)) continue;
+        const br = branchById.get(link.branch_id);
+        if (br && br.status === 'ACTIVE' && !seenIds.has(br.id)) {
+          seenIds.add(br.id);
+          assignedBranches.push(br);
+        }
+      }
+
+      if (activeGroup && assignedBranches.length > 0) {
+        const fyOnly = orderedGroups.some((g: any) => Boolean(g.first_year_only));
+        const maxSemVals = orderedGroups
+          .map((g: any) => Number(g.max_semester))
+          .filter((n: number) => Number.isFinite(n) && n > 0);
+        return {
+          hodId: hodRow.id,
+          hodName: hodRow.name ?? null,
+          hodEmail: hodRow.email ?? user.email ?? null,
+          branchId: null,
+          academicLevel: null,
+          branchName: String(activeGroup.group_code),
+          branchCode: String(activeGroup.group_code),
+          accountStatus: hodRow.account_status ?? 'ACTIVE',
+          isGroupHod: true,
+          groupId: activeGroup.id,
+          groupCode: String(activeGroup.group_code),
+          groupName: String(activeGroup.group_name),
+          firstYearOnly: fyOnly,
+          maxSemester: maxSemVals.length > 0 ? Math.min(...maxSemVals) : fyOnly ? 2 : null,
+          assignedBranches,
+          activeBranchId: null,
+          invalid: false,
+          error: null,
+        };
+      }
     }
   }
 
@@ -190,15 +352,19 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     branchName,
     branchCode: matched?.branch_code ?? null,
     accountStatus: hodRow?.account_status ?? 'ACTIVE',
+    isGroupHod: false,
+    groupId: null,
+    groupCode: null,
+    groupName: null,
+    firstYearOnly: false,
+    maxSemester: null,
+    assignedBranches: matched ? [matched] : [],
+    activeBranchId: branchId ?? null,
     invalid: false,
     error: null,
   };
 };
 
-/**
- * Checks whether a database row belongs to the logged-in HOD's Course Type + Branch.
- * Enforces strict separation between same-named Diploma and Degree branches (e.g., Computer).
- */
 export const matchesHodRecordScope = (
   record: {
     branch?: string | null;
@@ -206,11 +372,41 @@ export const matchesHodRecordScope = (
     target_branch?: string | null;
     branch_id?: string | null;
     academic_level?: string | null;
+    year?: string | null;
+    academic_year?: string | null;
+    semester?: string | null;
   },
   scope: HodBranchScope,
   branches: BranchRow[] = []
 ): boolean => {
-  if (scope.invalid || !scope.branchName) return false;
+  if (scope.invalid) return false;
+
+  if (scope.isGroupHod) {
+    const allowed = getHodAllowedBranches(scope);
+    if (allowed.length === 0) return false;
+    if (!isRecordWithinHodYearSemScope(record, scope)) return false;
+
+    const targetPool = scope.activeBranchId
+      ? allowed.filter((b) => b.id === scope.activeBranchId)
+      : allowed;
+    if (targetPool.length === 0) return false;
+
+    if (record.branch_id) {
+      return targetPool.some((b) => b.id === record.branch_id);
+    }
+
+    const rawLevel = record.academic_level?.trim().toUpperCase();
+    const recLevel: AcademicLevel | null =
+      rawLevel === 'DIPLOMA' || rawLevel === 'DEGREE' ? rawLevel : null;
+    const rawName = (record.branch ?? record.department ?? record.target_branch ?? '').trim();
+    if (!recLevel || !rawName) return false;
+
+    return targetPool.some(
+      (b) => b.academic_level === recLevel && normKey(b.branch_name) === normKey(rawName)
+    );
+  }
+
+  if (!scope.branchName) return false;
 
   if (record.branch_id && scope.branchId) {
     return record.branch_id === scope.branchId;
@@ -244,6 +440,17 @@ export const matchesHodRecordScope = (
 };
 
 export const formatHodScopeLabel = (scope: HodBranchScope): string => {
+  if (scope.isGroupHod) {
+    const count = getHodAllowedBranches(scope).length;
+    const groupTitle = scope.groupCode || scope.branchName || 'Group';
+    const yearTag =
+      scope.firstYearOnly
+        ? ` · FY (Sem 1–${scope.maxSemester ?? 2})`
+        : scope.maxSemester
+          ? ` · Sem 1–${scope.maxSemester}`
+          : '';
+    return `${groupTitle} · ${count} Branches${yearTag}`;
+  }
   if (!scope.branchName) return 'Unassigned Branch';
   const lvl = scope.academicLevel === 'DIPLOMA' ? 'Diploma' : scope.academicLevel === 'DEGREE' ? 'Degree' : '';
   const code = scope.branchCode ? ` (${scope.branchCode})` : '';
@@ -310,9 +517,10 @@ export interface HodBranchFacultyResult {
  */
 export async function fetchHodBranchFaculty(
   scope: HodBranchScope,
-  branches: BranchRow[]
+  branches: BranchRow[],
+  filterBranchId?: string | null
 ): Promise<HodBranchFacultyResult> {
-  if (scope.invalid || !scope.branchName) {
+  if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
     return {
       faculty: [],
       facultyBranches: [],
@@ -321,6 +529,11 @@ export async function fetchHodBranchFaculty(
       error: scope.error || 'HOD branch assignment is missing.',
     };
   }
+
+  const effectiveScope: HodBranchScope =
+    scope.isGroupHod && filterBranchId
+      ? { ...scope, activeBranchId: filterBranchId }
+      : scope;
 
   const fetchFacultyQuery = async () => {
     let res = await fetchAllPages<AdminFacultyRow>((from, to) =>
@@ -341,7 +554,13 @@ export async function fetchHodBranchFaculty(
 
   const [facRes, fbRes] = await Promise.all([
     fetchFacultyQuery(),
-    fetchFacultyBranchesSafe(scope.branchId ? { branchId: scope.branchId } : undefined),
+    fetchFacultyBranchesSafe(
+      effectiveScope.isGroupHod
+        ? undefined
+        : effectiveScope.branchId
+          ? { branchId: effectiveScope.branchId }
+          : undefined
+    ),
   ]);
 
   if (facRes.error) {
@@ -359,7 +578,7 @@ export async function fetchHodBranchFaculty(
     if (
       matchesHodRecordScope(
         { department: fb.department, branch_id: fb.branch_id, academic_level: fb.academic_level },
-        scope,
+        effectiveScope,
         branches
       )
     ) {
@@ -368,7 +587,7 @@ export async function fetchHodBranchFaculty(
   }
 
   const branchScopedFaculty = (facRes.data ?? []).filter(
-    (row) => scopedJunctionIds.has(row.id) || matchesHodRecordScope(row, scope, branches)
+    (row) => scopedJunctionIds.has(row.id) || matchesHodRecordScope(row, effectiveScope, branches)
   );
 
   // Also load full active assignments for matched multi-branch faculty if visible (for badge count)

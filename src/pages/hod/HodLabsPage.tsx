@@ -3,15 +3,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FlaskConical, Monitor } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabaseClient';
-import { sanitizeErrorMessage } from '../../lib/security';
+import { isValidUuid, sanitizeErrorMessage } from '../../lib/security';
 import { fetchBranchesSafe } from '../../lib/adminHelpers';
 import { fetchLabComputerCountsByLabIds } from '../../lib/labInventoryHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
+  getHodAllowedBranches,
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
 import PageHeader from '../../components/ui/PageHeader';
@@ -41,6 +43,7 @@ const HodLabsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
+  const [selectedBranchId, setSelectedBranchId] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<Lab | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -55,20 +58,25 @@ const HodLabsPage: React.FC = () => {
     const scope = await getCurrentHodScope(bRes.data);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD profile does not have a valid assigned branch.');
       setRows([]);
       setLoading(false);
       return;
     }
 
+    const allowedIds = getHodAllowedBranches(scope).map((b) => b.id);
     let query = supabase
       .from('labs')
       .select('id,name,location,department,branch_id')
-      .ilike('department', scope.branchName)
       .order('name', { ascending: true });
-    if (scope.branchId) {
-      query = query.or(`branch_id.eq.${scope.branchId},branch_id.is.null`);
+    if (scope.isGroupHod && allowedIds.length > 0) {
+      query = query.in('branch_id', allowedIds);
+    } else {
+      query = query.ilike('department', scope.branchName ?? '');
+      if (scope.branchId && isValidUuid(scope.branchId)) {
+        query = query.or(`branch_id.eq.${scope.branchId},branch_id.is.null`);
+      }
     }
 
     const labRes = await query;
@@ -118,8 +126,14 @@ const HodLabsPage: React.FC = () => {
       return;
     }
 
-    if (!hodScope || hodScope.invalid || !hodDepartment) {
+    if (!hodScope || hodScope.invalid || (!hodDepartment && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Your HOD account does not have a valid assigned branch.');
+      return;
+    }
+
+    const targetBranch = resolveHodTargetBranch(hodScope, selectedBranchId || null);
+    if (!targetBranch) {
+      setError('Select an actual branch from your assigned group before saving.');
       return;
     }
 
@@ -127,12 +141,12 @@ const HodLabsPage: React.FC = () => {
     const payload = {
       name: name.trim(),
       location: location.trim() || null,
-      department: hodDepartment,
+      department: targetBranch.branch_name,
     };
 
     const res = await mutateWithOptionalScope(
       payload,
-      { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+      { branchId: targetBranch.id, academicLevel: targetBranch.academic_level },
       async (finalPayload) =>
         editingId
           ? await supabase.from('labs').update(finalPayload).eq('id', editingId)
@@ -204,7 +218,13 @@ const HodLabsPage: React.FC = () => {
         <h2 className="section-title">{editingId ? 'Edit Laboratory' : 'Add Laboratory'}</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 sm:items-end">
           {hodScope && (
-            <LockedHodBranchField id="hod-lab-locked-branch" scope={hodScope} />
+            <LockedHodBranchField
+              id="hod-lab-locked-branch"
+              scope={hodScope}
+              required={Boolean(hodScope.isGroupHod)}
+              selectedBranchId={selectedBranchId}
+              onBranchChange={hodScope.isGroupHod ? setSelectedBranchId : undefined}
+            />
           )}
           <div>
             <label htmlFor="hod-lab-name" className="form-label">Lab Name *</label>

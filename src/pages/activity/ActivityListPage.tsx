@@ -468,6 +468,10 @@ const ActivityListPage: React.FC = () => {
                         <img
                           src={url}
                           alt={act.title}
+                          width={128}
+                          height={96}
+                          loading="lazy"
+                          decoding="async"
                           onError={() => {
                             void handlePhotoLoadError(path);
                           }}

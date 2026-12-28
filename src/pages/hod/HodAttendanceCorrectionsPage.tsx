@@ -52,7 +52,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
     const scope = await getCurrentHodScope(branches);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchName) {
+    if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'Your HOD account has no valid branch assignment.');
       setRequests([]);
       setNextCursor(null);
@@ -61,12 +61,14 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
       return;
     }
 
-    const ksRes = await fetchKeysetPage<any>({
-      kind: 'attendance_corrections',
-      limit: 100,
-      branchId: scope.branchId ?? null,
-      academicLevel: scope.academicLevel ?? null,
-    });
+    const ksRes = scope.isGroupHod
+      ? { items: [], nextCursor: null, hasMore: false, error: null, rpcMissing: true }
+      : await fetchKeysetPage<any>({
+          kind: 'attendance_corrections',
+          limit: 100,
+          branchId: scope.branchId ?? null,
+          academicLevel: scope.academicLevel ?? null,
+        });
 
     if (!ksRes.error && !ksRes.rpcMissing) {
       const scoped = ksRes.items.filter((r: any) => {
@@ -250,7 +252,13 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
           <PdfPrintButtons
             title={`Attendance Correction Requests (${statusFilter})`}
             academicLevel={hodScope?.academicLevel ?? null}
-            department={hodScope?.branchName ?? null}
+            branchId={hodScope?.isGroupHod ? null : hodScope?.branchId ?? null}
+            branches={hodScope?.assignedBranches ?? []}
+            department={
+              hodScope?.isGroupHod
+                ? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                : hodScope?.branchName ?? null
+            }
             periodLabel={statusFilter !== 'ALL' ? `Status: ${statusFilter}` : undefined}
             columns={[
               'Faculty',

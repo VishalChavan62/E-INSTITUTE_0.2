@@ -493,203 +493,203 @@ export const HodFacultyList: React.FC = () => {
                     </button>
                   </div>
                 </div>
-          );
+              );
             })}
-        </div>
+          </div>
 
-      <div className="hidden md:block table-shell" role="region" aria-label="Faculty and staff records" tabIndex={0}>
-        <table className="min-w-[760px]">
-          <caption className="sr-only">Department faculty and lab assistants roster</caption>
-          <thead>
-            <tr>
-              <th scope="col">Staff Name</th>
-              <th scope="col">Email Address</th>
-              <th scope="col">Role</th>
-              <th scope="col">Department</th>
-              <th scope="col">Status</th>
-              <th scope="col" className="no-print text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredRows.map((staff) => (
-              <tr key={staff.id}>
-                <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${staff.role === 'LAB_ASSISTANT'
-                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-500/30'
-                        : 'bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#93C5FD] dark:bg-[#172554] dark:text-[#00E5FF] dark:ring-[#1E3A8A]'
-                        }`}
-                    >
+          <div className="hidden md:block table-shell" role="region" aria-label="Faculty and staff records" tabIndex={0}>
+            <table className="min-w-[760px]">
+              <caption className="sr-only">Department faculty and lab assistants roster</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Staff Name</th>
+                  <th scope="col">Email Address</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">Department</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="no-print text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map((staff) => (
+                  <tr key={staff.id}>
+                    <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${staff.role === 'LAB_ASSISTANT'
+                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-500/30'
+                            : 'bg-[#EFF6FF] text-[#2563EB] ring-1 ring-[#93C5FD] dark:bg-[#172554] dark:text-[#00E5FF] dark:ring-[#1E3A8A]'
+                            }`}
+                        >
+                          {staff.role === 'LAB_ASSISTANT' ? (
+                            <FlaskConical className="h-4 w-4" />
+                          ) : (
+                            <GraduationCap className="h-4 w-4" />
+                          )}
+                        </span>
+                        <div>
+                          <div className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{staff.name}</div>
+                          <div className="text-xs text-[#64748B] dark:text-[#8294BC]">ID: {staff.id.slice(0, 8)}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="text-[#475569] dark:text-[#B8C7E8]">{staff.email}</td>
+                    <td>
                       {staff.role === 'LAB_ASSISTANT' ? (
-                        <FlaskConical className="h-4 w-4" />
+                        <span className="badge-green">
+                          <FlaskConical className="h-3 w-3" /> Lab Assistant
+                        </span>
                       ) : (
-                        <GraduationCap className="h-4 w-4" />
+                        <span className="badge-amethyst">
+                          <GraduationCap className="h-3 w-3" /> Lecturer / Faculty
+                        </span>
                       )}
-                    </span>
-                    <div>
-                      <div className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{staff.name}</div>
-                      <div className="text-xs text-[#64748B] dark:text-[#8294BC]">ID: {staff.id.slice(0, 8)}</div>
-                    </div>
-                  </div>
-                </td>
-                <td className="text-[#475569] dark:text-[#B8C7E8]">{staff.email}</td>
-                <td>
-                  {staff.role === 'LAB_ASSISTANT' ? (
-                    <span className="badge-green">
-                      <FlaskConical className="h-3 w-3" /> Lab Assistant
-                    </span>
-                  ) : (
-                    <span className="badge-amethyst">
-                      <GraduationCap className="h-3 w-3" /> Lecturer / Faculty
-                    </span>
-                  )}
-                </td>
-                <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
-                  {staff.department ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="badge-neutral">
-                        {staff.department}
-                      </span>
-                      {staff.isMultiBranchSecondary && (
-                        <span className="badge-amethyst text-[10px]">Multi-Branch</span>
+                    </td>
+                    <td className="font-medium text-[#0B122C] dark:text-[#F4F7FF]">
+                      {staff.department ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="badge-neutral">
+                            {staff.department}
+                          </span>
+                          {staff.isMultiBranchSecondary && (
+                            <span className="badge-amethyst text-[10px]">Multi-Branch</span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[#64748B] dark:text-[#8294BC] text-xs">-</span>
                       )}
-                    </div>
-                  ) : (
-                    <span className="text-[#64748B] dark:text-[#8294BC] text-xs">-</span>
-                  )}
-                </td>
-                <td>
-                  {['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase()) ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-rose-700 dark:text-rose-400 font-semibold">
-                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
-                      {staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive'}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
-                      Active
-                    </span>
-                  )}
-                </td>
-                <td className="no-print space-x-2 whitespace-nowrap text-right">
-                  <Link
-                    to={`/hod/faculty/edit/${staff.id}`}
-                    className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                  >
-                    <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPasswordResetTarget({
-                        id: staff.id,
-                        userId: staff.id,
-                        name: staff.name,
-                        email: staff.email,
-                        role: staff.role,
-                        branchLabel:
-                          hodScope && !hodScope.invalid
-                            ? formatHodScopeLabel(hodScope)
-                            : staff.department,
-                      })
-                    }
-                    className="btn-inline-action text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Reset Password
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingId === staff.id}
-                    onClick={() => handleDelete(staff)}
-                    className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {deletingId === staff.id ? 'Checking...' : 'Delete'}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
-  )
-}
+                    </td>
+                    <td>
+                      {['DISABLED', 'INACTIVE'].includes(String(staff.account_status ?? 'ACTIVE').toUpperCase()) ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-rose-700 dark:text-rose-400 font-semibold">
+                          <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+                          {staff.account_status === 'DISABLED' ? 'Disabled' : 'Inactive'}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
+                          Active
+                        </span>
+                      )}
+                    </td>
+                    <td className="no-print space-x-2 whitespace-nowrap text-right">
+                      <Link
+                        to={`/hod/faculty/edit/${staff.id}`}
+                        className="btn-inline-action text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /> Edit
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPasswordResetTarget({
+                            id: staff.id,
+                            userId: staff.id,
+                            name: staff.name,
+                            email: staff.email,
+                            role: staff.role,
+                            branchLabel:
+                              hodScope && !hodScope.invalid
+                                ? formatHodScopeLabel(hodScope)
+                                : staff.department,
+                          })
+                        }
+                        className="btn-inline-action text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" /> Reset Password
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === staff.id}
+                        onClick={() => handleDelete(staff)}
+                        className="btn-inline-action text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {deletingId === staff.id ? 'Checking...' : 'Delete'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )
+      }
 
-<ConfirmDialog
-  open={!!deleteTarget}
-  onClose={() => {
-    setDeleteTarget(null);
-    setDeleteError(null);
-  }}
-  onConfirm={confirmDelete}
-  title={deleteTarget?.isMultiBranchSecondary ? 'Unassign Faculty from Branch' : 'Delete Staff Member'}
-  message={
-    deleteTarget?.isMultiBranchSecondary
-      ? `Unassign multi-branch Faculty "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? Their login and assignments in other branches will be preserved.`
-      : `Remove ${deleteTarget?.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty / Lecturer'} "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? If they serve other branches, only your branch assignment is removed.`
-  }
-  confirmLabel={deleteTarget?.isMultiBranchSecondary ? 'Unassign from Branch' : 'Remove Staff'}
-  variant="danger"
-  loading={!!deleteTarget && deletingId === deleteTarget.id}
-  error={deleteError}
-/>
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={confirmDelete}
+        title={deleteTarget?.isMultiBranchSecondary ? 'Unassign Faculty from Branch' : 'Delete Staff Member'}
+        message={
+          deleteTarget?.isMultiBranchSecondary
+            ? `Unassign multi-branch Faculty "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? Their login and assignments in other branches will be preserved.`
+            : `Remove ${deleteTarget?.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty / Lecturer'} "${deleteTarget?.name ?? ''}" (${deleteTarget?.email ?? ''}) from your branch? If they serve other branches, only your branch assignment is removed.`
+        }
+        confirmLabel={deleteTarget?.isMultiBranchSecondary ? 'Unassign from Branch' : 'Remove Staff'}
+        variant="danger"
+        loading={!!deleteTarget && deletingId === deleteTarget.id}
+        error={deleteError}
+      />
 
-{
-  resetAuditLogs.length > 0 && (
-    <div className="no-print card-fintech space-y-3">
-      <div className="flex items-center gap-2">
-        <History className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
-        <h2 className="section-title !mb-0">Recent Branch Password Resets</h2>
-      </div>
-      <div className="table-shell" role="region" aria-label="Recent branch password resets" tabIndex={0}>
-        <table className="min-w-[600px] text-xs">
-          <caption className="sr-only">Recent password reset operations for this branch</caption>
-          <thead>
-            <tr>
-              <th scope="col">Target Staff</th>
-              <th scope="col">Role</th>
-              <th scope="col">Initiated By</th>
-              <th scope="col">Status</th>
-              <th scope="col">Timestamp</th>
-            </tr>
-          </thead>
-          <tbody>
-            {resetAuditLogs.map((log) => (
-              <tr key={log.id}>
-                <td className="font-mono">{log.target_email || '—'}</td>
-                <td>{log.target_role}</td>
-                <td className="font-mono text-[#475569] dark:text-[#B8C7E8]">{log.actor_email || log.actor_role}</td>
-                <td>
-                  <span className={log.status === 'SUCCESS' ? 'badge-green' : 'badge-rose'}>
-                    {log.status}
-                  </span>
-                </td>
-                <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
-                  {formatDateTimeShort(log.created_at)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
+      {
+        resetAuditLogs.length > 0 && (
+          <div className="no-print card-fintech space-y-3">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-[#2563EB] dark:text-[#00E5FF]" aria-hidden="true" />
+              <h2 className="section-title !mb-0">Recent Branch Password Resets</h2>
+            </div>
+            <div className="table-shell" role="region" aria-label="Recent branch password resets" tabIndex={0}>
+              <table className="min-w-[600px] text-xs">
+                <caption className="sr-only">Recent password reset operations for this branch</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Target Staff</th>
+                    <th scope="col">Role</th>
+                    <th scope="col">Initiated By</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resetAuditLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td className="font-mono">{log.target_email || '—'}</td>
+                      <td>{log.target_role}</td>
+                      <td className="font-mono text-[#475569] dark:text-[#B8C7E8]">{log.actor_email || log.actor_role}</td>
+                      <td>
+                        <span className={log.status === 'SUCCESS' ? 'badge-green' : 'badge-rose'}>
+                          {log.status}
+                        </span>
+                      </td>
+                      <td className="tabular-nums text-[#475569] dark:text-[#B8C7E8]">
+                        {formatDateTimeShort(log.created_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )
+      }
 
-<PasswordResetModal
-  target={passwordResetTarget}
-  onClose={() => setPasswordResetTarget(null)}
-  onSuccess={async (target) => {
-    setSuccessMsg(
-      `Temporary password updated for ${target.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} "${target.name}" (${target.email}). First-login password setup is required next.`
-    );
-    await loadData();
-  }}
-/>
-      </div >
-      );
+      <PasswordResetModal
+        target={passwordResetTarget}
+        onClose={() => setPasswordResetTarget(null)}
+        onSuccess={async (target) => {
+          setSuccessMsg(
+            `Temporary password updated for ${target.role === 'LAB_ASSISTANT' ? 'Lab Assistant' : 'Faculty'} "${target.name}" (${target.email}). First-login password setup is required next.`
+          );
+          await loadData();
+        }}
+      />
+    </div >
+  );
 };
 
 /* ─── Form ─────────────────────────────────────────────────────────── */
@@ -1199,7 +1199,7 @@ export const HodFacultyForm: React.FC = () => {
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-[#64748B] hover:text-[#2563EB] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#2563EB] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                 </button>
