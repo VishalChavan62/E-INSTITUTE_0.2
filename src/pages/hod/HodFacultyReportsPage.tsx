@@ -12,6 +12,7 @@ import {
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { fetchBranchesSafe } from '../../lib/adminHelpers';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
@@ -24,6 +25,7 @@ import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates'
 const HodFacultyReportsPage: React.FC = () => {
   const { role } = React.useContext(AuthContext);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [facultyList, setFacultyList] = useState<any[]>([]);
   const [defaulters, setDefaulters] = useState<any[]>([]);
   const [templates, setTemplates] = useState<ReportTemplateRecord[]>([]);
@@ -107,7 +109,7 @@ const HodFacultyReportsPage: React.FC = () => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
-    if (!hodScope || hodScope.invalid || !hodScope.branchName) {
+    if (!hodScope || hodScope.invalid || (!hodScope.branchName && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Your HOD account has no valid branch assignment.');
       return;
     }
@@ -115,14 +117,23 @@ const HodFacultyReportsPage: React.FC = () => {
       setError('Faculty and defaulter reason are required.');
       return;
     }
+    const targetFac = facultyList.find((f) => f.id === defaulterForm.faculty_id);
+    const resolvedTarget = resolveHodTargetBranch(
+      hodScope,
+      selectedBranchId || targetFac?.branch_id || undefined
+    );
+    if (!resolvedTarget) {
+      setError('Select an actual DESH branch for this defaulter entry.');
+      return;
+    }
     setSaving(true);
     const { error: err } = await mutateWithOptionalScope(
       {
         ...defaulterForm,
         reason: defaulterForm.reason.trim(),
-        branch: hodScope.branchName,
+        branch: resolvedTarget.branch_name,
       },
-      { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+      { branchId: resolvedTarget.id, academicLevel: resolvedTarget.academic_level },
       async (payload) => await supabase.from('faculty_defaulters').insert(payload)
     );
     setSaving(false);
@@ -172,9 +183,12 @@ const HodFacultyReportsPage: React.FC = () => {
           period_type: d.period_type,
           report_date: d.report_date,
         }));
+    const reportTarget = hodScope?.isGroupHod && selectedBranchId
+      ? resolveHodTargetBranch(hodScope, selectedBranchId)
+      : null;
     void generateReportFromTemplate(tpl, rows, {
-      academicLevel: hodScope?.academicLevel ?? 'ALL',
-      department: hodScope?.branchName ?? null,
+      academicLevel: reportTarget?.academic_level ?? hodScope?.academicLevel ?? 'ALL',
+      department: reportTarget?.branch_name ?? hodScope?.branchName ?? null,
     }).catch((err) => setError(sanitizeErrorMessage(err, 'Failed to generate faculty report.')));
   };
 
@@ -188,8 +202,16 @@ const HodFacultyReportsPage: React.FC = () => {
         backLabel="Back to Dashboard"
         actions={
           <PdfPrintButtons
-            academicLevel={hodScope?.academicLevel ?? null}
-            department={hodScope?.branchName ?? null}
+            academicLevel={
+              (hodScope?.isGroupHod && selectedBranchId
+                ? resolveHodTargetBranch(hodScope, selectedBranchId)?.academic_level
+                : hodScope?.academicLevel) ?? null
+            }
+            department={
+              (hodScope?.isGroupHod && selectedBranchId
+                ? resolveHodTargetBranch(hodScope, selectedBranchId)?.branch_name
+                : hodScope?.branchName) ?? null
+            }
             title={reportMode === 'FACULTY_LIST' ? 'HOD Faculty List Report' : 'HOD Faculty Defaulter Report'}
             columns={
               reportMode === 'FACULTY_LIST'
@@ -256,6 +278,18 @@ const HodFacultyReportsPage: React.FC = () => {
         {/* Add Faculty Defaulter */}
         <form onSubmit={handleAddDefaulter} className="no-print card-fintech space-y-4">
           <h2 className="section-title">Record Faculty Defaulter Entry</h2>
+          {hodScope?.isGroupHod && (
+            <div className="max-w-sm">
+              <LockedHodBranchField
+                id="hod-fr-branch"
+                scope={hodScope}
+                label="Actual DESH Branch *"
+                selectedBranchId={selectedBranchId}
+                onBranchChange={setSelectedBranchId}
+                required
+              />
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 sm:items-end">
               <div>
                 <label htmlFor="hod-fr-fac" className="form-label">Faculty Member *</label>

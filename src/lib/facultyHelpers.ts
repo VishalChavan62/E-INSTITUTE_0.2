@@ -1,5 +1,6 @@
 // src/lib/facultyHelpers.ts
 import { supabase } from './supabaseClient';
+import { createUserScopedResource } from './referenceCache';
 import {
   ALLOWED_IMAGE_EXTENSIONS,
   DEFAULT_ALLOWED_UPLOAD_EXTENSIONS,
@@ -41,19 +42,44 @@ const ALLOWED_STORAGE_FOLDERS = new Set([
   'activity-photos',
 ]);
 
-export const getCurrentFacultyContext = async (email: string | undefined) => {
+interface FacultyContextValue {
+  facultyId: string | null;
+  facultyName: string | null;
+  branchId: string | null;
+  academicLevel: AcademicLevel | null;
+  department: string | null;
+  assignedBranches: BranchRow[];
+  allocations: FacultyAllocation[];
+  error: string | null;
+}
+
+const facultyContextCache = createUserScopedResource<FacultyContextValue>(60_000, 10);
+
+export function invalidateCurrentFacultyContextCache(): void {
+  facultyContextCache.invalidate();
+}
+
+export const getCurrentFacultyContext = async (
+  email: string | undefined,
+  forceRefresh = false
+): Promise<FacultyContextValue> => {
   if (!email) {
     return {
       facultyId: null,
-      facultyName: null as string | null,
-      branchId: null as string | null,
-      academicLevel: null as AcademicLevel | null,
-      department: null as string | null,
-      assignedBranches: [] as BranchRow[],
-      allocations: [] as FacultyAllocation[],
+      facultyName: null,
+      branchId: null,
+      academicLevel: null,
+      department: null,
+      assignedBranches: [],
+      allocations: [],
       error: 'User email not available.',
     };
   }
+
+  const cacheKey = email.trim().toLowerCase();
+  return facultyContextCache.get(
+    cacheKey,
+    async () => {
 
   const [{ data: facultyRow, error: facErr }, branchRes] = await Promise.all([
     supabase
@@ -101,7 +127,13 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   const assignedBranches: BranchRow[] = [];
   const seenBranchIds = new Set<string>();
 
-  for (const fb of facBranchesRes.data) {
+  const sortedFacBranches = [...facBranchesRes.data].sort((a, b) => {
+    const aPrim = a.is_primary ? 0 : a.branch_id === facultyRow.branch_id ? 1 : 2;
+    const bPrim = b.is_primary ? 0 : b.branch_id === facultyRow.branch_id ? 1 : 2;
+    return aPrim - bPrim;
+  });
+
+  for (const fb of sortedFacBranches) {
     const resolved =
       branchById.get(fb.branch_id) ??
       ({
@@ -129,7 +161,11 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
   );
   if (matchedBranch && !seenBranchIds.has(matchedBranch.id)) {
     seenBranchIds.add(matchedBranch.id);
-    assignedBranches.unshift(matchedBranch);
+    if (sortedFacBranches.some((fb) => fb.is_primary)) {
+      assignedBranches.push(matchedBranch);
+    } else {
+      assignedBranches.unshift(matchedBranch);
+    }
   }
 
   const primaryAssigned = assignedBranches[0] ?? matchedBranch;
@@ -170,6 +206,12 @@ export const getCurrentFacultyContext = async (email: string | undefined) => {
     allocations: (allocs as FacultyAllocation[]) ?? [],
     error: null,
   };
+    },
+    {
+      force: forceRefresh,
+      shouldCache: (val) => !val.error && Boolean(val.facultyId),
+    }
+  );
 };
 
 export interface OpenStorageFileOptions {

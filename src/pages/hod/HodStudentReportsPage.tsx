@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { Users } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
+import { fetchAllPages, fetchBranchesSafe, fetchCampusSettingsSafe } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
@@ -41,6 +41,7 @@ const HodStudentReportsPage: React.FC = () => {
   const [semester, setSemester] = useState('');
   const [className, setClassName] = useState('');
   const [period, setPeriod] = useState<'Class' | 'Semester' | 'Week' | 'Month'>('Class');
+  const [attendanceThreshold, setAttendanceThreshold] = useState<number>(75);
   const [defaultersOnly, setDefaultersOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +62,7 @@ const HodStudentReportsPage: React.FC = () => {
     }
 
     const allowedIds = (scope.assignedBranches ?? []).map((b) => b.id);
-    const [studRes, tplRes, semRes] = await Promise.all([
+    const [studRes, tplRes, semRes, settingsRes] = await Promise.all([
       fetchAllPages<any>((from, to) => {
         let q = supabase
           .from('students')
@@ -83,7 +84,9 @@ const HodStudentReportsPage: React.FC = () => {
           'BRANCH_WISE',
         ]),
       fetchSemestersSafe(),
+      fetchCampusSettingsSafe(),
     ]);
+    setAttendanceThreshold(settingsRes.attendanceThreshold);
 
     if (studRes.error || tplRes.error || semRes.error) {
       setError(semRes.error || sanitizeErrorMessage(studRes.error || tplRes.error, 'Failed to load student reports.'));
@@ -145,7 +148,7 @@ const HodStudentReportsPage: React.FC = () => {
         if (branch && (hodScope?.isGroupHod ? s.branch_id !== branch : s.branch !== branch)) return false;
         if (semester && !matchesSemesterFilter(s.semester, semester)) return false;
         if (className && s.class_name !== className) return false;
-        if (defaultersOnly && !(s.is_defaulter || Number(s.attendance_percentage) < 75)) return false;
+        if (defaultersOnly && !(s.is_defaulter || Number(s.attendance_percentage) < attendanceThreshold)) return false;
         return true;
       })
       .sort(
@@ -153,7 +156,7 @@ const HodStudentReportsPage: React.FC = () => {
           (a.class_name ?? '').localeCompare(b.class_name ?? '', undefined, { numeric: true, sensitivity: 'base' }) ||
           String(a.roll_no ?? '').localeCompare(String(b.roll_no ?? ''), undefined, { numeric: true, sensitivity: 'base' })
       );
-  }, [students, year, branch, semester, className, defaultersOnly, hodScope?.isGroupHod]);
+  }, [students, year, branch, semester, className, defaultersOnly, attendanceThreshold, hodScope?.isGroupHod]);
 
   const handleGenerate = () => {
     setError(null);
@@ -171,7 +174,7 @@ const HodStudentReportsPage: React.FC = () => {
       semester: s.semester,
       class_name: s.class_name,
       attendance_percentage: s.attendance_percentage,
-      is_defaulter: s.is_defaulter || Number(s.attendance_percentage) < 75 ? 'Yes' : 'No',
+      is_defaulter: s.is_defaulter || Number(s.attendance_percentage) < attendanceThreshold ? 'Yes' : 'No',
       period,
     }));
     const activeBr = hodScope?.isGroupHod
@@ -211,7 +214,7 @@ const HodStudentReportsPage: React.FC = () => {
             branches={hodScope?.assignedBranches ?? []}
             department={
               hodScope?.isGroupHod
-                ? hodScope.assignedBranches?.find((b) => b.id === branch)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                ? hodScope.assignedBranches?.find((b) => b.id === branch)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (${hodScope.assignedBranches?.length || 11} Branches · FY)`
                 : hodScope?.branchName ?? (branch || null)
             }
             academicYear={year || null}
@@ -219,7 +222,7 @@ const HodStudentReportsPage: React.FC = () => {
             reportClassName={className || null}
             periodLabel={period}
             title={defaultersOnly ? 'HOD Student Defaulter Report' : 'HOD Student Report'}
-            subtitle={`View: ${period}`}
+            subtitle={defaultersOnly ? `View: ${period} · Threshold: < ${attendanceThreshold}%` : `View: ${period}`}
             columns={['Roll No', 'Name', 'Year', 'Level / Branch', 'Semester', 'Class', 'Attendance %']}
             rows={filtered.map((s) => [
               s.roll_no,
@@ -379,7 +382,7 @@ const HodStudentReportsPage: React.FC = () => {
               checked={defaultersOnly}
               onChange={(e) => setDefaultersOnly(e.target.checked)}
             />
-            <span>Defaulters Only (&lt; 75% attendance)</span>
+            <span>Defaulters Only (&lt; {attendanceThreshold}% attendance)</span>
           </label>
           <div className="flex flex-wrap items-end gap-2.5 w-full sm:w-auto">
             <div className="w-full min-w-0 sm:w-auto sm:max-w-xs">
@@ -446,7 +449,7 @@ const HodStudentReportsPage: React.FC = () => {
                     <td className="text-[#475569] dark:text-[#B8C7E8]">{formatSemesterLabel(s.semester, semesters, 'full')}</td>
                     <td className="text-[#475569] dark:text-[#B8C7E8]">{s.class_name}</td>
                     <td>
-                      <span className={pct >= 75 ? 'badge-green tabular-nums' : 'badge-rose tabular-nums'}>
+                      <span className={pct >= attendanceThreshold ? 'badge-green tabular-nums' : 'badge-rose tabular-nums'}>
                         {s.attendance_percentage}%
                       </span>
                     </td>

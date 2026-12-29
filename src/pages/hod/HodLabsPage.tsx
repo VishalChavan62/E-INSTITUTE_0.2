@@ -28,6 +28,7 @@ interface Lab {
   lab_code?: string | null;
   location: string | null;
   department?: string | null;
+  branch_id?: string | null;
 }
 
 const HodLabsPage: React.FC = () => {
@@ -168,6 +169,7 @@ const HodLabsPage: React.FC = () => {
     setEditingId(l.id);
     setName(l.name);
     setLocation(l.location ?? '');
+    setSelectedBranchId(l.branch_id ?? '');
     setError(null);
     setSuccess(null);
   };

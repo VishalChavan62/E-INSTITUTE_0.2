@@ -14,6 +14,7 @@ export interface ProvisionAdminHodInput {
   employeeId?: string | null;
   branchId?: string | null;
   branchName?: string | null;
+  groupCode?: string | null;
   accountStatus: 'ACTIVE' | 'DISABLED';
   replaceExisting: boolean;
   mustChangePassword: boolean;
@@ -73,7 +74,16 @@ export async function provisionAdminHodAccount(
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
   const employeeId = input.employeeId?.trim() || null;
-  const branchId = input.branchId || null;
+  const groupCode = input.groupCode?.trim().toUpperCase() || null;
+  const branchId = groupCode ? null : (input.branchId || null);
+
+  if (groupCode && input.branchId) {
+    return {
+      ok: false,
+      errorCategory: 'validation',
+      error: 'Select either a Department Group or an individual branch, not both.',
+    };
+  }
 
   if (inFlightAdminEmails.has(email)) {
     return {
@@ -119,6 +129,7 @@ export async function provisionAdminHodAccount(
               email,
               employeeId,
               branchId,
+              groupCode,
               password: input.password,
               accountStatus: input.accountStatus,
               replaceExisting: input.replaceExisting,

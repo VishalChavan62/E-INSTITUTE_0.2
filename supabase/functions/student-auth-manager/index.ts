@@ -984,6 +984,11 @@ Deno.serve(async (req: Request) => {
             })),
           { onConflict: 'job_id,row_index' }
         );
+        const persistedPayload = {
+          ...responsePayload,
+          credentialsRedacted: true,
+          issuedCredentials: issuedCredentials.map(({ temporary_password: _pw, ...rest }) => rest),
+        };
         await supabaseAdmin
           .from('import_jobs')
           .update({
@@ -991,7 +996,7 @@ Deno.serve(async (req: Request) => {
             skipped_count: skipped,
             failed_count: failed,
             status: 'COMPLETED',
-            result_payload: responsePayload,
+            result_payload: persistedPayload,
             completed_at: new Date().toISOString(),
           })
           .eq('id', importJobId);
@@ -1019,12 +1024,16 @@ Deno.serve(async (req: Request) => {
 
     const { data: stu, error: stuErr } = await supabaseAdmin
       .from('students')
-      .select('id, roll_no, name, email, year, branch, branch_id, academic_level, semester, class_name, student_code, user_id, auth_email, recovery_version')
+      .select('id, roll_no, name, email, year, branch, branch_id, academic_level, semester, class_name, student_code, user_id, auth_email, recovery_version, status')
       .eq('id', studentId)
       .maybeSingle();
 
     if (stuErr || !stu) {
       return jsonResponse({ error: 'Student record was not found.' }, 404);
+    }
+
+    if (['DISABLED', 'INACTIVE'].includes(String((stu as { status?: string | null }).status ?? 'ACTIVE').trim().toUpperCase())) {
+      return jsonResponse({ error: 'Cannot issue credentials for an inactive or disabled student account.' }, 403);
     }
 
     if (caller.role === 'HOD') {
@@ -1037,14 +1046,15 @@ Deno.serve(async (req: Request) => {
         !hodScope.isGroupHod &&
         !stu.branch_id &&
         String(stu.branch).trim().toLowerCase() === hodScope.branchName.toLowerCase() &&
-        (!stu.academic_level || String(stu.academic_level).toUpperCase() === hodScope.academicLevel);
+        Boolean(stu.academic_level) &&
+        String(stu.academic_level).toUpperCase() === hodScope.academicLevel;
       if (!sameBranchId && !sameLegacy) {
         return jsonResponse({ error: 'Forbidden: student belongs to another Course Type or Branch.' }, 403);
       }
       if (hodScope.firstYearOnly) {
         const stuSemNum = parseSemNumber(String(stu.semester ?? ''));
         const stuYearRaw = String(stu.year ?? '').trim();
-        const yearAllowed = !stuYearRaw || parseIsFirstYear(stuYearRaw);
+        const yearAllowed = Boolean(stuYearRaw) && parseIsFirstYear(stuYearRaw);
         if (!stuSemNum || stuSemNum > (hodScope.maxSemester ?? 2) || !yearAllowed) {
           return jsonResponse({ error: 'Forbidden: DESH Group HOD can manage First Year (Sem 1-2) students only.' }, 403);
         }
@@ -1060,7 +1070,10 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
       resolvedAcademicLevel = String(brLevelRow?.academic_level ?? '').trim().toUpperCase();
     }
-    const courseLevel = resolvedAcademicLevel === 'DEGREE' ? 'DEGREE' : 'DIPLOMA';
+    if (resolvedAcademicLevel !== 'DIPLOMA' && resolvedAcademicLevel !== 'DEGREE') {
+      return jsonResponse({ error: 'Student academic level (Diploma/Degree) must be assigned before issuing credentials.' }, 400);
+    }
+    const courseLevel = resolvedAcademicLevel;
     let studentCode = String(stu.student_code ?? '').trim().toUpperCase();
     if (!studentCode) {
       const { data: genCode, error: genErr } = await supabaseAdmin.rpc('generate_next_student_code', {
@@ -1419,12 +1432,12 @@ Deno.serve(async (req: Request) => {
     const caller = await verifyCallerJwtUser(supabaseAdmin, req, anonKey);
     const { data: stu } = await supabaseAdmin
       .from('students')
-      .select('id, user_id, auth_email')
+      .select('id, user_id, auth_email, status')
       .ilike('student_code', studentId)
       .limit(1)
       .maybeSingle();
 
-    if (!stu?.id || !stu.user_id || !stu.auth_email) {
+    if (!stu?.id || !stu.user_id || !stu.auth_email || ['DISABLED', 'INACTIVE'].includes(String((stu as { status?: string | null }).status ?? 'ACTIVE').trim().toUpperCase())) {
       const rlBump = await bumpRateLimitsFailClosed(supabaseAdmin, [
         { bucket: idBucket, threshold: 5 },
         { bucket: ipBucket, threshold: 300 },
@@ -1442,9 +1455,18 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'You can only update your own student account.' }, 403);
     }
 
+    const { data: stuProf } = await supabaseAdmin
+      .from('profiles')
+      .select('role, account_status')
+      .eq('id', stu.user_id)
+      .maybeSingle();
+    if (!stuProf || String(stuProf.role ?? '').trim().toUpperCase() !== 'STUDENT' || ['DISABLED', 'INACTIVE'].includes(String(stuProf.account_status ?? 'ACTIVE').trim().toUpperCase())) {
+      return jsonResponse({ error: 'Student account is inactive or unavailable for recovery.' }, 403);
+    }
+
     const { data: rec } = await supabaseAdmin
       .from('student_auth_recovery')
-      .select('recovery_hash, reset_token_hash, reset_token_expires_at')
+      .select('recovery_salt, recovery_hash, recovery_algo, reset_token_hash, reset_token_expires_at')
       .eq('student_id', stu.id)
       .maybeSingle();
 
@@ -1492,16 +1514,39 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Recovery session already used or expired. Verify again or contact your HOD.' }, 401);
     }
 
+    let existingStuMeta: Record<string, unknown> = {};
+    try {
+      const { data: authLookup } = await supabaseAdmin.auth.admin.getUserById(stu.user_id);
+      if (authLookup?.user?.user_metadata && typeof authLookup.user.user_metadata === 'object') {
+        existingStuMeta = authLookup.user.user_metadata as Record<string, unknown>;
+      }
+    } catch {
+      existingStuMeta = {};
+    }
+
     const { error: updAuthErr } = await supabaseAdmin.auth.admin.updateUserById(stu.user_id, {
       password: newPassword,
       email_confirm: true,
       user_metadata: {
+        ...existingStuMeta,
         role: 'STUDENT',
         student_code: studentId,
         must_change_password: false,
       },
     });
     if (updAuthErr) {
+      // Restore claimed recovery record so transient Auth errors do not permanently lock out the student
+      await supabaseAdmin
+        .from('student_auth_recovery')
+        .update({
+          recovery_salt: rec.recovery_salt,
+          recovery_hash: rec.recovery_hash,
+          recovery_algo: rec.recovery_algo,
+          reset_token_hash: rec.reset_token_hash,
+          reset_token_expires_at: rec.reset_token_expires_at,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('student_id', stu.id);
       return jsonResponse({ error: sanitizeServerError(updAuthErr, 'Unable to update authentication password.') }, 500);
     }
 

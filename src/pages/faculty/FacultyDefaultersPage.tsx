@@ -86,10 +86,12 @@ const FacultyDefaultersPage: React.FC = () => {
           .range(from, to);
         if (assignedBranchIds.length === 1 && assignedBranchNames.length <= 1) {
           q = q.eq('branch_id', assignedBranchIds[0]);
-        } else if (assignedBranchIds.length > 1) {
+        } else if (assignedBranchIds.length > 0) {
           q = q.in('branch_id', assignedBranchIds);
-        } else if (ctx.department) {
-          q = q.ilike('branch', ctx.department);
+        } else if (ctx.department && ctx.academicLevel) {
+          q = q.ilike('branch', ctx.department).eq('academic_level', ctx.academicLevel);
+        } else {
+          q = q.eq('id', '00000000-0000-0000-0000-000000000000');
         }
         return q;
       }),
@@ -115,7 +117,7 @@ const FacultyDefaultersPage: React.FC = () => {
             });
           }
         });
-      } else if (isMissingRpcError(tallyRpcRes.error, 'get_faculty_defaulter_tally') || tallyRpcRes.error) {
+      } else if (isMissingRpcError(tallyRpcRes.error, 'get_faculty_defaulter_tally')) {
         const sessRes = await supabase
           .from('theory_attendance_sessions')
           .select('id')

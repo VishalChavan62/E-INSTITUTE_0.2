@@ -274,17 +274,40 @@ export async function fetchAllPages<T>(
 export async function fetchByIdsChunked<T>(
   ids: string[],
   fetchChunkPage: (chunk: string[], from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: PostgrestErrorLike | null }>,
-  chunkSize = 60
+  chunkSize = 60,
+  concurrency = 4
 ): Promise<{ data: T[]; error: PostgrestErrorLike | null }> {
   if (ids.length === 0) return { data: [], error: null };
-  const rows: T[] = [];
+  const chunks: string[][] = [];
   for (let i = 0; i < ids.length; i += chunkSize) {
-    const chunk = ids.slice(i, i + chunkSize);
-    const res = await fetchAllPages<T>((from, to) => fetchChunkPage(chunk, from, to));
-    if (res.error) return { data: rows, error: res.error };
-    rows.push(...res.data);
+    chunks.push(ids.slice(i, i + chunkSize));
   }
-  return { data: rows, error: null };
+  const results = new Array<T[]>(chunks.length);
+  let nextIdx = 0;
+  let firstError: PostgrestErrorLike | null = null;
+  const workerCount = Math.min(Math.max(1, concurrency), chunks.length);
+
+  const worker = async () => {
+    while (true) {
+      if (firstError) return;
+      const idx = nextIdx++;
+      if (idx >= chunks.length) return;
+      const res = await fetchAllPages<T>((from, to) => fetchChunkPage(chunks[idx], from, to));
+      if (res.error) {
+        if (!firstError) firstError = res.error;
+        results[idx] = res.data;
+        return;
+      }
+      results[idx] = res.data;
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const rows: T[] = [];
+  for (const part of results) {
+    if (part && part.length > 0) rows.push(...part);
+  }
+  return { data: rows, error: firstError };
 }
 
 const branchesCache = createTimedResource<{
@@ -621,13 +644,15 @@ export function invalidateInstituteNameCache(): void {
 export async function fetchCampusSettingsSafe(
   forceRefresh = false
 ): Promise<{ campusName: string; attendanceThreshold: number }> {
+  let loadSucceeded = false;
   return campusSettingsCache.get(
     async () => {
       const { data, error } = await supabase
         .from('campus_settings')
-        .select('*')
+        .select('campus_name,attendance_threshold')
         .limit(1)
         .maybeSingle();
+      if (!error) loadSucceeded = true;
       const row = !error && data ? (data as { campus_name?: unknown; attendance_threshold?: unknown }) : null;
       const campusName = String(row?.campus_name ?? '').trim() || 'E-Institute';
       const rawThresh = Number(row?.attendance_threshold);
@@ -635,7 +660,7 @@ export async function fetchCampusSettingsSafe(
         Number.isFinite(rawThresh) && rawThresh > 0 && rawThresh <= 100 ? rawThresh : 75;
       return { campusName, attendanceThreshold };
     },
-    { force: forceRefresh, swr: true }
+    { force: forceRefresh, swr: true, shouldCache: () => loadSucceeded }
   );
 }
 
@@ -695,7 +720,8 @@ export function resolveRecordBranch(
     return idx.byLevelName.get(`${level}::${nameKey}`) ?? null;
   }
 
-  // Only match by name alone when the branch name exists in at most one academic level (e.g., IF, DESH, CS-IOT, EXTC).
+  // Only match by name alone when unambiguous AND NOT bare 'desh' (prevents DESH Group -> DIP-DESH collision).
+  if (nameKey === 'desh') return null;
   return idx.uniqueByName.get(nameKey) ?? null;
 }
 
@@ -743,11 +769,14 @@ export function isSameCourseBranch(
 
   const lvlA = a.academic_level?.trim().toUpperCase();
   const lvlB = b.academic_level?.trim().toUpperCase();
-  if ((lvlA === 'DIPLOMA' || lvlA === 'DEGREE') && (lvlB === 'DIPLOMA' || lvlB === 'DEGREE') && lvlA !== lvlB) {
+  const hasLvlA = lvlA === 'DIPLOMA' || lvlA === 'DEGREE';
+  const hasLvlB = lvlB === 'DIPLOMA' || lvlB === 'DEGREE';
+  if (hasLvlA && hasLvlB && lvlA !== lvlB) {
     return false;
   }
-  if (resA && (lvlB === 'DIPLOMA' || lvlB === 'DEGREE') && resA.academic_level !== lvlB) return false;
-  if (resB && (lvlA === 'DIPLOMA' || lvlA === 'DEGREE') && resB.academic_level !== lvlA) return false;
+  if (resA && hasLvlB && resA.academic_level !== lvlB) return false;
+  if (resB && hasLvlA && resB.academic_level !== lvlA) return false;
+  if (!resA && !resB && (hasLvlA !== hasLvlB)) return false;
 
   const nameA = normKey(a.branchName ?? resA?.branch_name);
   const nameB = normKey(b.branchName ?? resB?.branch_name);

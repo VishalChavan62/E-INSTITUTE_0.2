@@ -170,7 +170,8 @@ const DEPARTMENT_DISPLAY_MAP: Record<string, string> = {
   'engineering sciences & humanities (desh)': 'Engineering Sciences & Humanities (DESH)',
 };
 
-const DIPLOMA_ONLY_BRANCH_KEYS = new Set(['if', 'it', 'information technology', 'desh']);
+// Never classify bare 'desh' as Diploma-only because DESH Group covers both Diploma (5) & Degree (6) branches.
+const DIPLOMA_ONLY_BRANCH_KEYS = new Set(['if', 'it', 'information technology', 'dip-desh']);
 const DEGREE_ONLY_BRANCH_KEYS = new Set([
   'cs-iot',
   'cse-iot',

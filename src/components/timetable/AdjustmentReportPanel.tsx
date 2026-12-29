@@ -119,7 +119,7 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
     if (mode === 'HOD') {
       scope = await getCurrentHodScope(bRes.data);
       setHodScope(scope);
-      if (scope.invalid || !scope.branchId || !scope.branchName) {
+      if (scope.invalid || (!scope.branchId && !scope.isGroupHod) || (!scope.branchName && !scope.isGroupHod)) {
         setError(scope.error || 'HOD branch scope could not be resolved.');
         setRows([]);
         setLoading(false);
@@ -128,7 +128,7 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
     }
 
     const adjRes = await fetchFacultyAdjustmentsSafe({
-      branchId: mode === 'HOD' && scope?.branchId ? scope.branchId : null,
+      branchId: mode === 'HOD' && scope && !scope.isGroupHod && scope.branchId ? scope.branchId : null,
       includeCancelled: true,
     });
     setMigrationPending(adjRes.migrationPending);
@@ -142,8 +142,13 @@ const AdjustmentReportPanel: React.FC<AdjustmentReportPanelProps> = ({ mode, emb
     const scoped =
       mode === 'HOD' && scope
         ? adjRes.data.filter((a) => {
-            if (a.branch_id && scope!.branchId) return a.branch_id === scope!.branchId;
             const tt = getSingleRel(a.timetable);
+            if (scope!.isGroupHod) {
+              return tt
+                ? matchesHodRecordScope(tt, scope!, bRes.data)
+                : matchesHodRecordScope({ branch_id: a.branch_id, academic_level: a.academic_level }, scope!, bRes.data);
+            }
+            if (a.branch_id && scope!.branchId) return a.branch_id === scope!.branchId;
             return tt ? matchesHodRecordScope(tt, scope!, bRes.data) : false;
           })
         : adjRes.data;

@@ -201,7 +201,7 @@ const FacultyAnnouncementsPage: React.FC = () => {
               <option value="">All Assigned Classes</option>
               {allocations.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {`${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
+                  {`${a.academic_level ? `[${a.academic_level === 'DEGREE' ? 'Deg' : 'Dip'}] ` : ''}${formatAcademicYearLabel(a.year, 'short')} ${a.branch} ${formatSemesterLabel(a.semester, semesters, 'short')} ${a.class_name}`}
                 </option>
               ))}
             </select>

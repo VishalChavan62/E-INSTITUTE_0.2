@@ -332,6 +332,26 @@ Deno.serve(async (req: Request) => {
         if (gData.status !== 'ACTIVE') {
           return jsonResponse({ error: 'Cannot assign a new HOD to an inactive department group.' }, 400);
         }
+        const { data: grpBranches, error: grpBrErr } = await supabaseAdmin
+          .from('department_group_branches')
+          .select('branch_id, branches:branch_id(id, branch_code, status)')
+          .eq('group_id', gData.id);
+        const activeMapped = (Array.isArray(grpBranches) ? grpBranches : []).filter((row: any) => {
+          const br = Array.isArray(row?.branches) ? row.branches[0] : row?.branches;
+          return !br || String(br.status ?? 'ACTIVE').toUpperCase() === 'ACTIVE';
+        });
+        if (grpBrErr || activeMapped.length === 0) {
+          return jsonResponse({ error: `Department group "${groupCode}" has no active branch mappings.` }, 400);
+        }
+        if (groupCode === 'DESH') {
+          const hasLegacyDipDesh = activeMapped.some((row: any) => {
+            const br = Array.isArray(row?.branches) ? row.branches[0] : row?.branches;
+            return String(br?.branch_code ?? '').trim().toUpperCase() === 'DIP-DESH';
+          });
+          if (hasLegacyDipDesh) {
+            return jsonResponse({ error: 'Security violation: DIP-DESH must not be mapped inside DESH Group.' }, 400);
+          }
+        }
         groupRow = { id: String(gData.id), group_code: String(gData.group_code), status: String(gData.status) };
       } else if (branchId) {
         const { data: branchData, error: branchErr } = await supabaseAdmin
@@ -391,6 +411,7 @@ Deno.serve(async (req: Request) => {
       }
 
       const newUserId = createdAuth.user.id;
+      let createdHodId: string | null = null;
 
       try {
         if (accountStatus === 'DISABLED') {
@@ -468,6 +489,7 @@ Deno.serve(async (req: Request) => {
           .select('id')
           .single();
         if (insertHodErr || !insertedHod) throw insertHodErr ?? new Error('HOD record creation failed.');
+        createdHodId = insertedHod.id;
 
         if (groupRow) {
           const isActiveLink = accountStatus === 'ACTIVE';
@@ -517,7 +539,13 @@ Deno.serve(async (req: Request) => {
         }
         return jsonResponse(successBody, 201);
       } catch (dbErr) {
-        // Rollback auth user atomically if profile/hod creation failed
+        // Rollback group/branch/hod/profile/auth records to avoid orphan rows on partial failure
+        if (createdHodId) {
+          await supabaseAdmin.from('hod_department_groups').delete().eq('hod_id', createdHodId).catch(() => { });
+          await supabaseAdmin.from('hod_branch_assignments').delete().eq('hod_id', createdHodId).catch(() => { });
+          await supabaseAdmin.from('hods').delete().eq('id', createdHodId).catch(() => { });
+        }
+        await supabaseAdmin.from('profiles').delete().eq('id', newUserId).catch(() => { });
         await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => { });
         const classified = classifyServerError(dbErr, 'Database transaction failed during HOD creation.', 500);
         return jsonResponse({ error: classified.message }, classified.status);
@@ -598,7 +626,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (targetHod.user_id) {
-      await supabaseAdmin
+      const { error: profErr } = await supabaseAdmin
         .from('profiles')
         .update({
           account_status: status,
@@ -606,19 +634,26 @@ Deno.serve(async (req: Request) => {
           disabled_by: status === 'DISABLED' ? caller.id : null,
         })
         .eq('id', targetHod.user_id);
+      if (profErr) {
+        return jsonResponse({ error: sanitizeServerError(profErr, 'Failed to sync HOD profile status.') }, 500);
+      }
     } else {
-      await supabaseAdmin
+      const escapedEmail = String(targetHod.email ?? '').replace(/[\\%_]/g, '\\$&');
+      const { error: profErr } = await supabaseAdmin
         .from('profiles')
         .update({
           account_status: status,
           disabled_at: status === 'DISABLED' ? nowIso : null,
           disabled_by: status === 'DISABLED' ? caller.id : null,
         })
-        .ilike('email', targetHod.email);
+        .ilike('email', escapedEmail);
+      if (profErr) {
+        return jsonResponse({ error: sanitizeServerError(profErr, 'Failed to sync HOD profile status.') }, 500);
+      }
     }
 
     if (status === 'DISABLED') {
-      await supabaseAdmin
+      const { error: hbaErr } = await supabaseAdmin
         .from('hod_branch_assignments')
         .update({
           is_current: false,
@@ -628,45 +663,49 @@ Deno.serve(async (req: Request) => {
         })
         .eq('hod_id', hodId)
         .eq('is_current', true);
-      try {
-        await supabaseAdmin
-          .from('hod_department_groups')
-          .update({
-            is_active: false,
-            suspended_with_hod: true,
-            unassigned_at: nowIso,
-            unassigned_by: caller.id,
-            notes: reason || 'Suspended with disabled HOD account',
-          })
-          .eq('hod_id', hodId)
-          .eq('is_active', true);
-      } catch {
-        // Non-blocking prior to migration 047/048
+      if (hbaErr) {
+        return jsonResponse({ error: sanitizeServerError(hbaErr, 'Failed to close active HOD branch assignment.') }, 500);
+      }
+      const { error: hdgErr } = await supabaseAdmin
+        .from('hod_department_groups')
+        .update({
+          is_active: false,
+          suspended_with_hod: true,
+          unassigned_at: nowIso,
+          unassigned_by: caller.id,
+          notes: reason || 'Suspended with disabled HOD account',
+        })
+        .eq('hod_id', hodId)
+        .eq('is_active', true);
+      if (hdgErr && !['PGRST205', '42P01', '42703'].includes(String(hdgErr.code ?? ''))) {
+        return jsonResponse({ error: sanitizeServerError(hdgErr, 'Failed to suspend HOD group assignment.') }, 500);
       }
     } else if (targetHod.branch_id) {
-      await supabaseAdmin.from('hod_branch_assignments').insert({
+      const { error: hbaInsErr } = await supabaseAdmin.from('hod_branch_assignments').insert({
         hod_id: hodId,
         branch_id: targetHod.branch_id,
         is_current: true,
         assigned_by: caller.id,
         notes: reason || 'HOD re-enabled by Administrator',
       });
+      if (hbaInsErr && String(hbaInsErr.code ?? '') !== '23505') {
+        return jsonResponse({ error: sanitizeServerError(hbaInsErr, 'Failed to restore HOD branch assignment.') }, 500);
+      }
     } else {
-      try {
-        await supabaseAdmin
-          .from('hod_department_groups')
-          .update({
-            is_active: true,
-            suspended_with_hod: false,
-            unassigned_at: null,
-            unassigned_by: null,
-            notes: reason || 'Restored with re-enabled HOD account',
-          })
-          .eq('hod_id', hodId)
-          .eq('is_active', false)
-          .eq('suspended_with_hod', true);
-      } catch {
-        // Non-blocking prior to migration 047/048
+      const { error: hdgRestErr } = await supabaseAdmin
+        .from('hod_department_groups')
+        .update({
+          is_active: true,
+          suspended_with_hod: false,
+          unassigned_at: null,
+          unassigned_by: null,
+          notes: reason || 'Restored with re-enabled HOD account',
+        })
+        .eq('hod_id', hodId)
+        .eq('is_active', false)
+        .eq('suspended_with_hod', true);
+      if (hdgRestErr && !['PGRST205', '42P01', '42703'].includes(String(hdgRestErr.code ?? ''))) {
+        return jsonResponse({ error: sanitizeServerError(hdgRestErr, 'Failed to restore HOD group assignment.') }, 500);
       }
     }
 
@@ -811,23 +850,40 @@ Deno.serve(async (req: Request) => {
         const primaryBid = existingPrimaryBranchId ?? staffBranchId ?? mergedIds[0];
         const displayName = existingName || staffName || email.split('@')[0];
 
-        await supabaseAdmin.from('profiles').upsert(
-          { id: existingUid, email, role: 'FACULTY', account_status: 'ACTIVE' },
+        const [{ data: existingProfRow }, { data: existingFacRow }] = await Promise.all([
+          supabaseAdmin.from('profiles').select('account_status').eq('id', existingUid).maybeSingle(),
+          supabaseAdmin.from('faculty').select('department, academic_level, branch_id, employee_id, account_status').eq('id', existingUid).maybeSingle(),
+        ]);
+
+        const { error: pUpdErr } = await supabaseAdmin.from('profiles').upsert(
+          {
+            id: existingUid,
+            email,
+            role: 'FACULTY',
+            account_status: existingProfRow?.account_status ?? 'ACTIVE',
+          },
           { onConflict: 'id' }
         );
-        await supabaseAdmin.from('faculty').upsert(
+        if (pUpdErr) {
+          return jsonResponse({ error: sanitizeServerError(pUpdErr, 'Failed to sync existing faculty profile.') }, 500);
+        }
+
+        const { error: fUpdErr } = await supabaseAdmin.from('faculty').upsert(
           {
             id: existingUid,
             name: displayName,
             email,
-            department: resolvedDept || null,
-            academic_level: resolvedLevel,
-            branch_id: primaryBid,
-            employee_id: staffEmpId,
-            account_status: 'ACTIVE',
+            department: existingFacRow?.department ?? (resolvedDept || null),
+            academic_level: existingFacRow?.academic_level ?? resolvedLevel,
+            branch_id: existingFacRow?.branch_id ?? primaryBid,
+            employee_id: existingFacRow?.employee_id ?? staffEmpId,
+            account_status: existingFacRow?.account_status ?? 'ACTIVE',
           },
           { onConflict: 'id' }
         );
+        if (fUpdErr) {
+          return jsonResponse({ error: sanitizeServerError(fUpdErr, 'Failed to sync existing faculty directory record.') }, 500);
+        }
 
         const { error: assignErr } = await supabaseAdmin.rpc('admin_assign_faculty_branches', {
           p_faculty_id: existingUid,
@@ -842,7 +898,7 @@ Deno.serve(async (req: Request) => {
               .eq('id', bid)
               .maybeSingle();
             if (brRow) {
-              await supabaseAdmin.from('faculty_branches').upsert(
+              const { error: fbErr } = await supabaseAdmin.from('faculty_branches').upsert(
                 {
                   faculty_id: existingUid,
                   branch_id: brRow.id,
@@ -853,6 +909,9 @@ Deno.serve(async (req: Request) => {
                 },
                 { onConflict: 'faculty_id,branch_id' }
               );
+              if (fbErr) {
+                return jsonResponse({ error: sanitizeServerError(fbErr, 'Failed to assign faculty branch mapping.') }, 500);
+              }
             }
           }
         }
@@ -1229,6 +1288,7 @@ Deno.serve(async (req: Request) => {
       'STUDENT',
       'ACTIVITY_COORDINATOR',
       'TIME_TABLE_COORDINATOR',
+      'PARENT',
     ];
 
     if (!targetUserId || !UUID_RE.test(targetUserId)) {
@@ -1255,10 +1315,11 @@ Deno.serve(async (req: Request) => {
     const roleChanged = String(targetProfile.role ?? '').trim().toUpperCase() !== newRole;
 
     if (emailChanged) {
+      const escapedNewEmail = newEmail.replace(/[\\%_]/g, '\\$&');
       const { data: emailConflict } = await supabaseAdmin
         .from('profiles')
         .select('id')
-        .ilike('email', newEmail)
+        .ilike('email', escapedNewEmail)
         .neq('id', targetUserId)
         .maybeSingle();
       if (emailConflict?.id) {
@@ -1267,18 +1328,27 @@ Deno.serve(async (req: Request) => {
     }
 
     let existingMeta: Record<string, unknown> = {};
+    let existingAppMeta: Record<string, unknown> = {};
     try {
       const { data: authLookup } = await supabaseAdmin.auth.admin.getUserById(targetUserId);
       if (authLookup?.user?.user_metadata && typeof authLookup.user.user_metadata === 'object') {
         existingMeta = authLookup.user.user_metadata as Record<string, unknown>;
       }
+      if (authLookup?.user?.app_metadata && typeof authLookup.user.app_metadata === 'object') {
+        existingAppMeta = authLookup.user.app_metadata as Record<string, unknown>;
+      }
     } catch {
       existingMeta = {};
+      existingAppMeta = {};
     }
 
     const { error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
       email: newEmail,
       email_confirm: true,
+      app_metadata: {
+        ...existingAppMeta,
+        trusted_role: newRole,
+      },
       user_metadata: {
         ...existingMeta,
         role: newRole,
@@ -1296,6 +1366,32 @@ Deno.serve(async (req: Request) => {
     if (profUpdErr) {
       const classified = classifyServerError(profUpdErr, 'Failed to update user profile record.', 500);
       return jsonResponse({ error: classified.message }, classified.status);
+    }
+
+    // Close active HOD branch/group assignments if demoted away from HOD
+    const oldRole = String(targetProfile.role ?? '').trim().toUpperCase();
+    if (oldRole === 'HOD' && newRole !== 'HOD') {
+      const { data: demotedHods } = await supabaseAdmin
+        .from('hods')
+        .select('id')
+        .eq('user_id', targetUserId);
+      const nowIso = new Date().toISOString();
+      for (const h of demotedHods ?? []) {
+        await supabaseAdmin
+          .from('hods')
+          .update({ account_status: 'DISABLED', branch_id: null, department: null, academic_level: null, status_updated_at: nowIso, status_updated_by: caller.id })
+          .eq('id', h.id);
+        await supabaseAdmin
+          .from('hod_branch_assignments')
+          .update({ is_current: false, unassigned_at: nowIso, unassigned_by: caller.id, notes: `Role changed to ${newRole}` })
+          .eq('hod_id', h.id)
+          .eq('is_current', true);
+        await supabaseAdmin
+          .from('hod_department_groups')
+          .update({ is_active: false, suspended_with_hod: false, unassigned_at: nowIso, unassigned_by: caller.id, notes: `Role changed to ${newRole}` })
+          .eq('hod_id', h.id)
+          .eq('is_active', true);
+      }
     }
 
     if (emailChanged || roleChanged) {

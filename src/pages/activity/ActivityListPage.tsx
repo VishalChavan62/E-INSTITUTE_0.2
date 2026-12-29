@@ -163,11 +163,15 @@ const ActivityListPage: React.FC = () => {
         if (courseFilter !== 'ALL' && effLevel && effLevel !== courseFilter) return false;
         if (branchFilterId) {
           const matchesId = (resolved?.id && resolved.id === branchFilterId) || a.branch_id === branchFilterId;
-          const matchesName =
+          const matchesLegacyName =
+            !a.branch_id &&
+            !resolved &&
             selectedBranchObj &&
+            a.academic_level &&
+            a.academic_level === selectedBranchObj.academic_level &&
             a.target_branch &&
             String(a.target_branch).trim().toLowerCase() === selectedBranchObj.branch_name.trim().toLowerCase();
-          if (!matchesId && !matchesName) return false;
+          if (!matchesId && !matchesLegacyName) return false;
         }
       }
       return true;

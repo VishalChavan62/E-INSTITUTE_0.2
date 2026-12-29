@@ -15,6 +15,7 @@ import {
   resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
 import { BranchRow, fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
 import {
   buildAvailableSubjectsForAllocation,
@@ -476,6 +477,7 @@ const HodAllocationsPage: React.FC = () => {
         setSaving(false);
       }
 
+      invalidateCurrentFacultyContextCache();
       const nextFacName = facultyOpts.find((f) => f.id === subjectForm.faculty_id)?.label ?? 'selected faculty';
       setSuccess(
         `Reassigned "${editingSubjectAlloc.subject_name}" to ${nextFacName}. Previous allocation history has been preserved.`
@@ -582,6 +584,7 @@ const HodAllocationsPage: React.FC = () => {
         return;
       }
 
+      invalidateCurrentFacultyContextCache();
       setSuccess(`Allocated "${masterSub.subject_name} (${masterSub.subject_code ?? ''})" successfully.`);
       resetSubjectAllocationForm();
       await loadAll();
@@ -708,6 +711,9 @@ const HodAllocationsPage: React.FC = () => {
         }
         return;
       }
+      if (table === 'class_allocations' || table === 'subject_allocations') {
+        invalidateCurrentFacultyContextCache();
+      }
       setSuccess(successMessage);
       reset();
       loadAll();
@@ -726,6 +732,9 @@ const HodAllocationsPage: React.FC = () => {
     if (err) {
       setDeleteError(sanitizeErrorMessage(err, 'Failed to delete record.'));
       return;
+    }
+    if (deleteTarget.table === 'subject_allocations' || deleteTarget.table === 'class_allocations') {
+      invalidateCurrentFacultyContextCache();
     }
     setDeleteTarget(null);
     setSuccess('Allocation removed.');
@@ -1497,6 +1506,7 @@ const HodAllocationsPage: React.FC = () => {
                                   setError(null);
                                   setSuccess(null);
                                   setEditingSubjectAlloc(r);
+                                  if (r.branch_id) setSelectedSubjectBranchId(r.branch_id);
                                   setSubjectForm({
                                     faculty_id: r.faculty_id,
                                     subject_id: r.subject_id ?? '',

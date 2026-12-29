@@ -7,6 +7,9 @@ import { AuthContext } from '../../context/AuthContext';
 import { formatPostgrestFilterValue, sanitizeErrorMessage } from '../../lib/security';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import { fetchAllPages, isMissingColumnError } from '../../lib/adminHelpers';
+import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
+import { invalidateCurrentStudentProfileCache } from '../../lib/studentHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
@@ -115,12 +118,16 @@ const UsersList: React.FC = () => {
         .from('hods')
         .update({ account_status: nextStatus })
         .or(safeTargetEmail ? `user_id.eq.${target.id},email.ilike.${safeTargetEmail}` : `user_id.eq.${target.id}`);
+      invalidateCurrentHodScopeCache();
     } else if (target.role === 'FACULTY' || target.role === 'LAB_ASSISTANT') {
       const staffStat = nextStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
       await supabase
         .from('faculty')
         .update({ account_status: staffStat })
         .or(safeTargetEmail ? `id.eq.${target.id},email.ilike.${safeTargetEmail}` : `id.eq.${target.id}`);
+      invalidateCurrentFacultyContextCache();
+    } else if (target.role === 'STUDENT') {
+      invalidateCurrentStudentProfileCache();
     }
     setSuccess(`${target.email} is now ${nextStatus === 'ACTIVE' ? 'Active' : 'Disabled'}.`);
     await fetchUsers();
@@ -143,11 +150,15 @@ const UsersList: React.FC = () => {
         .from('hods')
         .update({ account_status: 'DISABLED' })
         .or(safeDeleteEmail ? `user_id.eq.${deleteTarget.id},email.ilike.${safeDeleteEmail}` : `user_id.eq.${deleteTarget.id}`);
+      invalidateCurrentHodScopeCache();
     } else if (deleteTarget.role === 'FACULTY' || deleteTarget.role === 'LAB_ASSISTANT') {
       await supabase
         .from('faculty')
         .update({ account_status: 'INACTIVE' })
         .or(safeDeleteEmail ? `id.eq.${deleteTarget.id},email.ilike.${safeDeleteEmail}` : `id.eq.${deleteTarget.id}`);
+      invalidateCurrentFacultyContextCache();
+    } else if (deleteTarget.role === 'STUDENT') {
+      invalidateCurrentStudentProfileCache();
     }
     const deletedEmail = deleteTarget.email;
     setDeleteTarget(null);

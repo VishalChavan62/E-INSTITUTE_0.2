@@ -66,18 +66,24 @@ export async function hodInspectOrAssignExistingFaculty(
   emailRaw: string,
   assign = false,
   name?: string,
-  client: SupabaseClient = supabase
+  client: SupabaseClient = supabase,
+  targetBranchId?: string | null
 ): Promise<HodExistingFacultyCheck> {
   const email = emailRaw.trim().toLowerCase();
   if (!email) {
     return { status: 'not_found', exists: false, isFaculty: false };
   }
 
-  const { data, error } = await client.rpc('hod_inspect_or_assign_existing_faculty', {
+  const rpcPayload: Record<string, unknown> = {
     p_email: email,
     p_assign: assign,
     p_name: name?.trim() || null,
-  });
+  };
+  if (targetBranchId) {
+    rpcPayload.p_target_branch_id = targetBranchId;
+  }
+
+  const { data, error } = await client.rpc('hod_inspect_or_assign_existing_faculty', rpcPayload);
 
   if (error) {
     if (isRpcMissing(error, 'hod_inspect_or_assign_existing_faculty')) {

@@ -1,5 +1,5 @@
 // src/components/timetable/MasterTimetablePanel.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Eye, RefreshCw } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage } from '../../lib/security';
@@ -102,20 +102,30 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
 
   const weekInfo = useMemo(() => getWeekDatesFromAnchor(weekAnchorDate), [weekAnchorDate]);
 
-  const loadData = useCallback(async () => {
+  const baseLoadSeqRef = useRef(0);
+  const overlayLoadSeqRef = useRef(0);
+  const [overlayReloadKey, setOverlayReloadKey] = useState(0);
+
+  const loadBaseData = useCallback(async (forceRefresh = false) => {
+    const seq = ++baseLoadSeqRef.current;
     setLoading(true);
     setError(null);
 
-    const [bRes, semRes] = await Promise.all([fetchBranchesSafe(), fetchSemestersSafe()]);
+    const [bRes, semRes] = await Promise.all([
+      fetchBranchesSafe(forceRefresh),
+      fetchSemestersSafe(forceRefresh),
+    ]);
+    if (seq !== baseLoadSeqRef.current) return;
     const branchRows = bRes.data;
     setBranches(branchRows);
     setSemesters(semRes.data);
 
     let scope: HodBranchScope | null = null;
     if (mode === 'HOD') {
-      scope = await getCurrentHodScope(branchRows);
+      scope = await getCurrentHodScope(branchRows, forceRefresh);
+      if (seq !== baseLoadSeqRef.current) return;
       setHodScope(scope);
-      if (scope.invalid || !scope.branchId || !scope.branchName) {
+      if (scope.invalid || (!scope.branchId && !scope.isGroupHod) || (!scope.branchName && !scope.isGroupHod)) {
         setError(scope.error || 'HOD branch assignment could not be resolved.');
         setSlots([]);
         setLoading(false);
@@ -123,7 +133,7 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
       }
     }
 
-    const ttPromise = fetchAllPages<MasterTimetableSlotRow>((from, to) => {
+    const ttRes = await fetchAllPages<MasterTimetableSlotRow>((from, to) => {
       let q = supabase
         .from('timetables')
         .select(
@@ -132,91 +142,96 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
         .order('start_time')
         .order('id')
         .range(from, to);
-      if (mode === 'HOD' && scope?.branchId) q = q.eq('branch_id', scope.branchId);
+      if (mode === 'HOD' && scope && !scope.isGroupHod && scope.branchId) {
+        q = q.eq('branch_id', scope.branchId);
+      } else if (mode === 'HOD' && scope?.isGroupHod) {
+        const ids = (scope.assignedBranches ?? []).map((b) => b.id);
+        if (ids.length > 0) q = q.in('branch_id', ids);
+      }
       return q;
     });
+    if (seq !== baseLoadSeqRef.current) return;
 
-    if (scheduleMode === 'WEEKLY') {
-      const ttRes = await ttPromise;
-      const firstErr = bRes.error || semRes.error || ttRes.error;
-      if (firstErr) {
-        setError(
-          bRes.error || semRes.error || sanitizeErrorMessage(ttRes.error, 'Failed to load master timetable.')
-        );
-        setSlots([]);
-        setLoading(false);
-        return;
-      }
-      setCompliancePending(false);
-      setTheorySessions([]);
-      setPracticalCompletions([]);
-      setPracticalDefaulters([]);
-      const rawSlots = ttRes.data ?? [];
-      const scopedSlots =
-        mode === 'HOD' && scope
-          ? rawSlots.filter((s) => matchesHodRecordScope(s, scope!, branchRows))
-          : rawSlots;
-      setSlots(scopedSlots);
-      setLoading(false);
-      return;
-    }
-
-    const [ttRes, tsRes, pcRes, pdRes] = await Promise.all([
-      ttPromise,
-      fetchAllPages<TheorySessionStatusRef>((from, to) => {
-        let q = supabase
-          .from('theory_attendance_sessions')
-          .select('id,lecture_date,start_time,end_time,subject_name,branch,branch_id,academic_level,class_name')
-          .gte('lecture_date', weekInfo.monday)
-          .lte('lecture_date', weekInfo.saturday)
-          .order('lecture_date')
-          .order('id')
-          .range(from, to);
-        if (mode === 'HOD' && scope?.branchId) q = q.eq('branch_id', scope.branchId);
-        return q;
-      }),
-      fetchPracticalCompletionsSafe(),
-      fetchPracticalDefaultersSafe({
-        branchId: mode === 'HOD' && scope?.branchId ? scope.branchId : null,
-      }),
-    ]);
-
-    const firstErr = bRes.error || semRes.error || ttRes.error || tsRes.error;
+    const firstErr = bRes.error || semRes.error || ttRes.error;
     if (firstErr) {
       setError(
-        bRes.error || semRes.error || sanitizeErrorMessage(ttRes.error || tsRes.error, 'Failed to load master timetable.')
+        bRes.error || semRes.error || sanitizeErrorMessage(ttRes.error, 'Failed to load master timetable.')
       );
       setSlots([]);
       setLoading(false);
       return;
     }
-
-    setCompliancePending(pcRes.migrationPending || pdRes.migrationPending);
-    setTheorySessions(tsRes.data ?? []);
-    setPracticalCompletions(
-      (pcRes.data ?? []).filter(
-        (c) => c.scheduled_date >= weekInfo.monday && c.scheduled_date <= weekInfo.saturday
-      )
-    );
-    setPracticalDefaulters(
-      (pdRes.data ?? []).filter(
-        (d) => d.scheduled_date >= weekInfo.monday && d.scheduled_date <= weekInfo.saturday
-      )
-    );
-
     const rawSlots = ttRes.data ?? [];
     const scopedSlots =
       mode === 'HOD' && scope
         ? rawSlots.filter((s) => matchesHodRecordScope(s, scope!, branchRows))
         : rawSlots;
-
     setSlots(scopedSlots);
     setLoading(false);
-  }, [mode, scheduleMode, weekInfo.monday, weekInfo.saturday]);
+  }, [mode]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    void loadBaseData(false);
+  }, [loadBaseData]);
+
+  // Separate effect: switching WEEKLY/WEEK_STATUS or week anchor never re-fetches branches/semesters/timetables
+  useEffect(() => {
+    if (scheduleMode !== 'WEEK_STATUS') {
+      setCompliancePending(false);
+      setTheorySessions([]);
+      setPracticalCompletions([]);
+      setPracticalDefaulters([]);
+      return;
+    }
+    if (mode === 'HOD' && (!hodScope || hodScope.invalid || (!hodScope.branchId && !hodScope.isGroupHod))) {
+      return;
+    }
+    const seq = ++overlayLoadSeqRef.current;
+    const branchScopeId = mode === 'HOD' && hodScope && !hodScope.isGroupHod && hodScope.branchId ? hodScope.branchId : null;
+    const groupBranchIds = mode === 'HOD' && hodScope?.isGroupHod ? (hodScope.assignedBranches ?? []).map((b) => b.id) : null;
+    const runOverlay = async () => {
+      const [tsRes, pcRes, pdRes] = await Promise.all([
+        fetchAllPages<TheorySessionStatusRef>((from, to) => {
+          let q = supabase
+            .from('theory_attendance_sessions')
+            .select('id,lecture_date,start_time,end_time,subject_name,branch,branch_id,academic_level,class_name')
+            .gte('lecture_date', weekInfo.monday)
+            .lte('lecture_date', weekInfo.saturday)
+            .order('lecture_date')
+            .order('id')
+            .range(from, to);
+          if (branchScopeId) q = q.eq('branch_id', branchScopeId);
+          else if (groupBranchIds && groupBranchIds.length > 0) q = q.in('branch_id', groupBranchIds);
+          return q;
+        }),
+        fetchPracticalCompletionsSafe(),
+        fetchPracticalDefaultersSafe({ branchId: branchScopeId }),
+      ]);
+      if (seq !== overlayLoadSeqRef.current) return;
+      if (tsRes.error) {
+        setError(sanitizeErrorMessage(tsRes.error, 'Failed to load weekly attendance overlay.'));
+        return;
+      }
+      setCompliancePending(pcRes.migrationPending || pdRes.migrationPending);
+      setTheorySessions(tsRes.data ?? []);
+      setPracticalCompletions(
+        (pcRes.data ?? []).filter(
+          (c) => c.scheduled_date >= weekInfo.monday && c.scheduled_date <= weekInfo.saturday
+        )
+      );
+      setPracticalDefaulters(
+        (pdRes.data ?? []).filter(
+          (d) => d.scheduled_date >= weekInfo.monday && d.scheduled_date <= weekInfo.saturday
+        )
+      );
+    };
+    void runOverlay();
+  }, [scheduleMode, weekInfo.monday, weekInfo.saturday, mode, hodScope, overlayReloadKey]);
+
+  const loadData = useCallback(() => {
+    void loadBaseData(true);
+    if (scheduleMode === 'WEEK_STATUS') setOverlayReloadKey((k) => k + 1);
+  }, [loadBaseData, scheduleMode]);
 
   const activeLevel: AcademicLevel | null =
     mode === 'ADMIN' ? adminWing : hodScope?.academicLevel ?? null;
@@ -246,9 +261,13 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
   );
 
   const semesterNumberOptions = useMemo(() => {
+    if (mode === 'HOD' && hodScope?.firstYearOnly) {
+      const maxSem = hodScope.maxSemester ?? 2;
+      return Array.from({ length: maxSem }, (_, i) => i + 1);
+    }
     const allowed = activeLevel ? getAllowedSemesterNumbersForLevel(activeLevel) : [1, 2, 3, 4, 5, 6, 7, 8];
     return allowed;
-  }, [activeLevel]);
+  }, [mode, hodScope?.firstYearOnly, hodScope?.maxSemester, activeLevel]);
 
   const classOptions = useMemo(
     () => Array.from(new Set(baseScopedSlots.map((s) => String(s.class_name ?? '').trim()).filter(Boolean))).sort(),
@@ -504,11 +523,10 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
             setScheduleMode('WEEKLY');
             setStatusFilter('ALL');
           }}
-          className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-bold transition ${
-            scheduleMode === 'WEEKLY'
-              ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-              : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
-          }`}
+          className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-bold transition ${scheduleMode === 'WEEKLY'
+            ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+            : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+            }`}
         >
           Permanent Weekly (No Dates)
         </button>
@@ -517,11 +535,10 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
           role="tab"
           aria-selected={scheduleMode === 'WEEK_STATUS'}
           onClick={() => setScheduleMode('WEEK_STATUS')}
-          className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-bold transition ${
-            scheduleMode === 'WEEK_STATUS'
-              ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-              : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
-          }`}
+          className={`min-h-[40px] rounded-lg px-4 py-2 text-xs font-bold transition ${scheduleMode === 'WEEK_STATUS'
+            ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+            : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+            }`}
         >
           Week Status Overlay (Dated)
         </button>
@@ -534,11 +551,10 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
             role="tab"
             aria-selected={adminWing === 'DEGREE'}
             onClick={() => switchAdminWing('DEGREE')}
-            className={`min-h-[42px] rounded-lg px-4 py-2 text-xs font-bold transition ${
-              adminWing === 'DEGREE'
-                ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-                : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
-            }`}
+            className={`min-h-[42px] rounded-lg px-4 py-2 text-xs font-bold transition ${adminWing === 'DEGREE'
+              ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+              : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+              }`}
           >
             Degree Master Timetable (Sem 1–8)
           </button>
@@ -547,11 +563,10 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
             role="tab"
             aria-selected={adminWing === 'DIPLOMA'}
             onClick={() => switchAdminWing('DIPLOMA')}
-            className={`min-h-[42px] rounded-lg px-4 py-2 text-xs font-bold transition ${
-              adminWing === 'DIPLOMA'
-                ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-                : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
-            }`}
+            className={`min-h-[42px] rounded-lg px-4 py-2 text-xs font-bold transition ${adminWing === 'DIPLOMA'
+              ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+              : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+              }`}
           >
             Diploma Master Timetable (Sem 1–6)
           </button>
@@ -596,51 +611,49 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Master timetable display view">
             {mode === 'ADMIN'
               ? (
-                  [
-                    ['CONSOLIDATED', 'Consolidated Grid'],
-                    ['BRANCH', 'Branch-Wise'],
-                    ['SEMESTER', 'Semester-Wise'],
-                    ['CLASS', 'Class-Wise'],
-                    ['FACULTY', 'Faculty-Wise'],
-                    ['SUBJECT', 'Subject-Wise'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={adminView === k}
-                    onClick={() => setAdminView(k)}
-                    className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                      adminView === k
-                        ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-                        : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                [
+                  ['CONSOLIDATED', 'Consolidated Grid'],
+                  ['BRANCH', 'Branch-Wise'],
+                  ['SEMESTER', 'Semester-Wise'],
+                  ['CLASS', 'Class-Wise'],
+                  ['FACULTY', 'Faculty-Wise'],
+                  ['SUBJECT', 'Subject-Wise'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={adminView === k}
+                  onClick={() => setAdminView(k)}
+                  className={`min-h-[36px] rounded-lg px-2.5 py-1 text-xs font-semibold transition ${adminView === k
+                    ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+                    : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
                     }`}
-                  >
-                    {lbl}
-                  </button>
-                ))
+                >
+                  {lbl}
+                </button>
+              ))
               : (
-                  [
-                    ['GRID', 'Weekly Grid'],
-                    ['LIST', 'List View'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    role="tab"
-                    aria-selected={hodLayout === k}
-                    onClick={() => setHodLayout(k)}
-                    className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                      hodLayout === k
-                        ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
-                        : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                [
+                  ['GRID', 'Weekly Grid'],
+                  ['LIST', 'List View'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={hodLayout === k}
+                  onClick={() => setHodLayout(k)}
+                  className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-semibold transition ${hodLayout === k
+                    ? 'bg-[#2563EB] text-white dark:bg-[#00E5FF] dark:text-[#0B122C]'
+                    : 'border border-[#CBD5E1] bg-white text-[#475569] hover:border-[#2563EB] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
                     }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+                >
+                  {lbl}
+                </button>
+              ))}
           </div>
           <button
             type="button"
@@ -844,34 +857,33 @@ const MasterTimetablePanel: React.FC<MasterTimetablePanelProps> = ({ mode }) => 
                       : [i.slot.day_of_week, timeStr, semCls, i.slot.subject_name, i.facultyName, i.classroomName]
                     : mode === 'ADMIN'
                       ? [
-                          `${i.slotDate} (${i.slot.day_of_week.slice(0, 3)})`,
-                          timeStr,
-                          i.branchLabel,
-                          semCls,
-                          i.slot.subject_name,
-                          i.facultyName,
-                          i.classroomName,
-                          meta.label,
-                          i.sourceLabel,
-                        ]
+                        `${i.slotDate} (${i.slot.day_of_week.slice(0, 3)})`,
+                        timeStr,
+                        i.branchLabel,
+                        semCls,
+                        i.slot.subject_name,
+                        i.facultyName,
+                        i.classroomName,
+                        meta.label,
+                        i.sourceLabel,
+                      ]
                       : [
-                          `${i.slotDate} (${i.slot.day_of_week.slice(0, 3)})`,
-                          timeStr,
-                          semCls,
-                          i.slot.subject_name,
-                          i.facultyName,
-                          i.classroomName,
-                          meta.label,
-                          i.sourceLabel,
-                        ];
+                        `${i.slotDate} (${i.slot.day_of_week.slice(0, 3)})`,
+                        timeStr,
+                        semCls,
+                        i.slot.subject_name,
+                        i.facultyName,
+                        i.classroomName,
+                        meta.label,
+                        i.sourceLabel,
+                      ];
                 return (
                   <tr key={`${i.slot.id}-${i.slotDate || 'weekly'}`}>
                     {rowCells.map((val, ci) => (
                       <td
                         key={ci}
-                        className={`text-xs ${
-                          ci === 0 || ci === 1 || ci === statusColIdx ? 'whitespace-nowrap' : 'min-w-[120px]'
-                        }`}
+                        className={`text-xs ${ci === 0 || ci === 1 || ci === statusColIdx ? 'whitespace-nowrap' : 'min-w-[120px]'
+                          }`}
                       >
                         {ci === statusColIdx ? (
                           <span className={meta.badgeClass}>{val}</span>

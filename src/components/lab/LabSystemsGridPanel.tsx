@@ -130,9 +130,11 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
 
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
+  const loadSeqRef = useRef(0);
 
   const loadComputers = useCallback(
     async (manual = false) => {
+      const seq = ++loadSeqRef.current;
       if (!labId) {
         setComputers([]);
         setLoading(false);
@@ -143,6 +145,7 @@ export const LabSystemsGridPanel: React.FC<LabSystemsGridPanelProps> = ({
       setError(null);
 
       const res = await fetchLabComputers(labId);
+      if (seq !== loadSeqRef.current) return;
       setMigrationPending(res.migrationPending);
       if (res.error) {
         setError(res.error);

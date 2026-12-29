@@ -1,5 +1,6 @@
 // src/lib/studentHelpers.ts
 import { supabase } from './supabaseClient';
+import { createUserScopedResource } from './referenceCache';
 import { isMissingColumnError } from './adminHelpers';
 import { sanitizeErrorMessage } from './security';
 
@@ -26,9 +27,19 @@ const FULL_STUDENT_SELECT =
 const LEGACY_STUDENT_SELECT =
   'id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter';
 
+const studentProfileCache = createUserScopedResource<{
+  student: StudentProfile | null;
+  error: string | null;
+}>(60_000, 10);
+
+export function invalidateCurrentStudentProfileCache(): void {
+  studentProfileCache.invalidate();
+}
+
 export const getCurrentStudentProfile = async (
   email?: string | null,
-  userId?: string | null
+  userId?: string | null,
+  forceRefresh = false
 ) => {
   const cleanEmail = email?.trim() || '';
   const cleanUid = userId?.trim() || '';
@@ -36,6 +47,11 @@ export const getCurrentStudentProfile = async (
   if (!cleanEmail && !cleanUid) {
     return { student: null as StudentProfile | null, error: 'Student account identity not available.' };
   }
+
+  const cacheKey = `${cleanUid}|${cleanEmail.toLowerCase()}`;
+  return studentProfileCache.get(
+    cacheKey,
+    async () => {
 
   let useLegacyCols = false;
 
@@ -99,6 +115,12 @@ export const getCurrentStudentProfile = async (
     student: null as StudentProfile | null,
     error: 'No student record found matching your account.',
   };
+    },
+    {
+      force: forceRefresh,
+      shouldCache: (val) => !val.error && Boolean(val.student),
+    }
+  );
 };
 
 export interface LabSessionCheck {

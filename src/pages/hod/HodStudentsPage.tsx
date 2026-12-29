@@ -33,6 +33,7 @@ import {
   validateYearSemesterCombination,
 } from '../../lib/semesterHelpers';
 import { fetchStudentCredentialStatuses, StudentCredentialStatus } from '../../lib/studentProvisioning';
+import { invalidateCurrentStudentProfileCache } from '../../lib/studentHelpers';
 import {
   sanitizeErrorMessage,
   sanitizeText,
@@ -346,6 +347,7 @@ const HodStudentsPage: React.FC = () => {
         return;
       }
 
+      invalidateCurrentStudentProfileCache();
       setSuccess(editingId ? 'Student updated.' : 'Student added. Issue login credentials from the modal or table action.');
       setEditingId(null);
       setSelectedFormBranchId('');
@@ -387,6 +389,7 @@ const HodStudentsPage: React.FC = () => {
       setDeleteError(sanitizeErrorMessage(deleteError, 'Failed to delete student record.'));
       return;
     }
+    invalidateCurrentStudentProfileCache();
     setDeleteTarget(null);
     setSuccess('Student record deleted.');
     fetchStudents();

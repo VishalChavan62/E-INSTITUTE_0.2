@@ -19,8 +19,14 @@ import {
   markAllNotificationsReadRpc,
   markNotificationReadRpc,
 } from '../../lib/notificationHelpers';
+import { createUserScopedResource } from '../../lib/referenceCache';
 
 const ALLOWED_ROLES = new Set(['FACULTY', 'HOD', 'TIME_TABLE_COORDINATOR']);
+const notificationsCache = createUserScopedResource<{
+  data: AppNotificationRow[];
+  migrationPending: boolean;
+  error: string | null;
+}>(20_000, 10);
 
 function formatTimestamp(iso: string): string {
   try {
@@ -58,7 +64,7 @@ function isSafeInternalPath(path: string | null): path is string {
 }
 
 const NotificationBell: React.FC = () => {
-  const { session, role } = React.useContext(AuthContext);
+  const { session, user, role } = React.useContext(AuthContext);
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotificationRow[]>([]);
@@ -67,18 +73,23 @@ const NotificationBell: React.FC = () => {
   const [busyAll, setBusyAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const lastFetchRef = useRef(0);
   const panelId = useId();
 
-  const enabled = Boolean(session && role && ALLOWED_ROLES.has(role));
+  const userKey = user?.id ?? '';
+  const enabled = Boolean(session && userKey && role && ALLOWED_ROLES.has(role));
 
   const loadNotifications = useCallback(async (force = false) => {
     if (!enabled) return;
-    const now = Date.now();
-    if (!force && now - lastFetchRef.current < 10_000) return;
-    lastFetchRef.current = now;
     setLoading(true);
-    const res = await fetchMyNotificationsSafe(30);
+    const res = await notificationsCache.get(
+      userKey,
+      () => fetchMyNotificationsSafe(30),
+      {
+        force,
+        swr: true,
+        shouldCache: (val) => !val.error,
+      }
+    );
     setMigrationPending(res.migrationPending);
     if (res.error) {
       setError(res.error);
@@ -87,7 +98,7 @@ const NotificationBell: React.FC = () => {
       setItems(res.data);
     }
     setLoading(false);
-  }, [enabled]);
+  }, [enabled, userKey]);
 
   useEffect(() => {
     if (!enabled) {
@@ -95,7 +106,7 @@ const NotificationBell: React.FC = () => {
       setOpen(false);
       return;
     }
-    loadNotifications(true);
+    loadNotifications(false);
     const onFocus = () => loadNotifications(false);
     const onCustomUpdate = () => loadNotifications(true);
     window.addEventListener('focus', onFocus);
@@ -108,7 +119,7 @@ const NotificationBell: React.FC = () => {
 
   useEffect(() => {
     if (!open) return;
-    loadNotifications(true);
+    loadNotifications(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
@@ -133,6 +144,7 @@ const NotificationBell: React.FC = () => {
     if (!item.is_read) {
       const res = await markNotificationReadRpc(item.id);
       if (res.ok) {
+        notificationsCache.invalidate(userKey);
         setItems((prev) =>
           prev.map((row) =>
             row.id === item.id
@@ -156,6 +168,7 @@ const NotificationBell: React.FC = () => {
     const res = await markAllNotificationsReadRpc();
     setBusyAll(false);
     if (res.ok) {
+      notificationsCache.invalidate(userKey);
       const stamp = new Date().toISOString();
       setItems((prev) =>
         prev.map((row) => (row.is_read ? row : { ...row, is_read: true, read_at: stamp }))

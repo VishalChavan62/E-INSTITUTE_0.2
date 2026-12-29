@@ -4,7 +4,8 @@ import { FileSpreadsheet } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { fetchBranchesSafe, isMissingColumnError } from '../../lib/adminHelpers';
-import { getCurrentHodScope, HodBranchScope, matchesHodRecordScope, mutateWithOptionalScope } from '../../lib/hodHelpers';
+import { getCurrentHodScope, HodBranchScope, matchesHodRecordScope, mutateWithOptionalScope, resolveHodTargetBranch } from '../../lib/hodHelpers';
+import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
 import { ReportTemplateRecord } from '../../lib/reportGenerator';
 import { sanitizeErrorMessage, sanitizeReportHtmlTemplate, validateUploadFileAsync } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
@@ -31,6 +32,7 @@ const CATEGORIES = [
 const HodReportFormatsPage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [templates, setTemplates] = useState<ReportTemplateRecord[]>([]);
   const [name, setName] = useState('');
   const [category, setCategory] = useState<string>('STUDENT_REPORT');
@@ -94,11 +96,15 @@ const HodReportFormatsPage: React.FC = () => {
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (uploading) return;
-    if (!hodScope || hodScope.invalid || !hodScope.branchName) {
+    if (!hodScope || hodScope.invalid || (!hodScope.branchName && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Your HOD profile lacks a valid branch assignment.');
       return;
     }
-    if (uploading) return;
+    const targetBranch = resolveHodTargetBranch(hodScope, selectedBranchId);
+    if (!targetBranch) {
+      setError('Select one actual branch assigned to your DESH Group for this report format.');
+      return;
+    }
     if (!file || !name.trim()) {
       setError('Template name and file are required.');
       return;
@@ -165,12 +171,12 @@ const HodReportFormatsPage: React.FC = () => {
         file_name: file.name,
         file_type: ext,
         template_schema,
-        branch: hodScope.branchName,
+        branch: targetBranch.branch_name,
         created_by: user?.id ?? null,
       };
       const { error: insertErr } = await mutateWithOptionalScope(
         basePayload,
-        { branchId: hodScope.branchId, academicLevel: hodScope.academicLevel },
+        { branchId: targetBranch.id, academicLevel: targetBranch.academic_level },
         async (finalPayload) => {
           const r = await supabase.from('report_templates').insert(finalPayload);
           if (r.error && isMissingColumnError(r.error)) {
@@ -233,6 +239,18 @@ const HodReportFormatsPage: React.FC = () => {
 
       <form onSubmit={handleUpload} className="no-print card-fintech space-y-4">
         <h2 className="section-title">Upload New Report Format</h2>
+        {hodScope?.isGroupHod && (
+          <div className="max-w-sm">
+            <LockedHodBranchField
+              id="hod-rf-branch"
+              scope={hodScope}
+              label="Target DESH Branch *"
+              selectedBranchId={selectedBranchId}
+              onBranchChange={setSelectedBranchId}
+              required
+            />
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
           <div>
             <label htmlFor="hod-rf-name" className="form-label">Template Name *</label>

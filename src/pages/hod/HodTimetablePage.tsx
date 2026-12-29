@@ -256,7 +256,7 @@ const HodTimetablePage: React.FC = () => {
       if (a.faculty_id) map.set(a.faculty_id, facName ?? 'Assigned Faculty');
     });
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [allocs, form.year, form.branch, form.semester, form.class_name, form.subject_name]);
+  }, [allocs, form.year, form.branch, form.semester, form.class_name, form.subject_name, matchAllocBranch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -437,7 +437,7 @@ const HodTimetablePage: React.FC = () => {
             branchId={hodScope?.isGroupHod ? filterBranchId || null : hodScope?.branchId ?? null}
             department={
               hodScope?.isGroupHod
-                ? resolveHodTargetBranch(hodScope, filterBranchId)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                ? resolveHodTargetBranch(hodScope, filterBranchId)?.branch_name ?? `${hodScope.groupCode || 'DESH'} (${hodScope.assignedBranches?.length || 11} Branches · FY)`
                 : hodScope?.branchName ?? null
             }
             branches={branches}
@@ -616,7 +616,7 @@ const HodTimetablePage: React.FC = () => {
                   const matchedFac = allocs.find(
                     (a) =>
                       (!form.year || matchesYearFilter(a.year, form.year)) &&
-                      (!form.branch || a.branch.trim().toLowerCase() === form.branch.trim().toLowerCase()) &&
+                      matchAllocBranch(a) &&
                       (!form.semester || matchesSemesterFilter(a.semester, form.semester)) &&
                       (!form.class_name || a.class_name === form.class_name) &&
                       a.subject_name === subj

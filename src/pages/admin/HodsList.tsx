@@ -45,6 +45,7 @@ import {
   normKey,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
+import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
 
 const formatAuditDetails = (details: Record<string, unknown> | null | undefined): string => {
   if (!details || Object.keys(details).length === 0) return '—';
@@ -164,9 +165,9 @@ const HodsList: React.FC = () => {
       const matchedBranch = groupInfo
         ? null
         : resolveRecordBranch(
-            { branch_id: h.branch_id, academic_level: h.academic_level, branchName: h.department },
-            branches
-          );
+          { branch_id: h.branch_id, academic_level: h.academic_level, branchName: h.department },
+          branches
+        );
       const effectiveStatus: AccountStatus =
         h.account_status === 'DISABLED' || profile?.account_status === 'DISABLED'
           ? 'DISABLED'
@@ -288,6 +289,7 @@ const HodsList: React.FC = () => {
       }
     }
 
+    invalidateCurrentHodScopeCache();
     setStatusBusy(false);
     setSuccess(
       nextStatus === 'DISABLED'
@@ -331,6 +333,23 @@ const HodsList: React.FC = () => {
     if (assignLevel === 'DESH_GROUP') {
       setAssignBusy(true);
       setAssignError(null);
+      // Prefer single-transaction atomic switch RPC (Migration 049); fallback safely if absent
+      const { error: swErr } = await supabase.rpc('admin_switch_hod_assignment', {
+        p_hod_id: assignTarget.id,
+        p_target_kind: 'GROUP',
+        p_branch_id: null,
+        p_group_code: 'DESH',
+        p_replace_existing: false,
+        p_notes: sanitizeText(assignNotes, 300) || null,
+      });
+      if (!swErr) {
+        invalidateCurrentHodScopeCache();
+        setAssignBusy(false);
+        setSuccess(`Assigned "${assignTarget.name}" as DESH Group HOD (11 branches · FY Sem 1–2).`);
+        setAssignTarget(null);
+        await loadData();
+        return;
+      }
       if (assignTarget.branch_id) {
         const { error: unErr } = await supabase.rpc('admin_assign_hod_branch', {
           p_hod_id: assignTarget.id,
@@ -362,7 +381,8 @@ const HodsList: React.FC = () => {
         );
         return;
       }
-      setSuccess(`Assigned "${assignTarget.name}" as DESH Group HOD (9 branches · FY Sem 1–2).`);
+      invalidateCurrentHodScopeCache();
+      setSuccess(`Assigned "${assignTarget.name}" as DESH Group HOD (11 branches · FY Sem 1–2).`);
       setAssignTarget(null);
       await loadData();
       return;
@@ -406,6 +426,7 @@ const HodsList: React.FC = () => {
       return;
     }
 
+    invalidateCurrentHodScopeCache();
     setSuccess(`Updated branch assignment for "${assignTarget.name}".`);
     setAssignTarget(null);
     await loadData();
@@ -602,11 +623,10 @@ const HodsList: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openStatusDialog(hod)}
-                    className={`btn-inline-action flex-1 text-xs ${
-                      effectiveStatus === 'ACTIVE'
-                        ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300'
-                        : 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300'
-                    }`}
+                    className={`btn-inline-action flex-1 text-xs ${effectiveStatus === 'ACTIVE'
+                      ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300'
+                      : 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      }`}
                   >
                     {effectiveStatus === 'ACTIVE' ? <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" /> : <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
                     <span>{effectiveStatus === 'ACTIVE' ? 'Disable' : 'Enable'}</span>
@@ -659,132 +679,131 @@ const HodsList: React.FC = () => {
           </div>
 
           <div tabIndex={0} role="region" aria-label="HOD management list" className="hidden md:block table-shell">
-          <table className="min-w-[920px]">
-            <caption className="sr-only">Institute Heads of Department Management Directory</caption>
-            <thead>
-              <tr>
-                <th scope="col">HOD Name</th>
-                <th scope="col">Email</th>
-                <th scope="col">Academic Level</th>
-                <th scope="col">Assigned Branch</th>
-                <th scope="col">Employee ID</th>
-                <th scope="col">Account Status</th>
-                <th scope="col">Created Date</th>
-                <th scope="col">Last Login</th>
-                <th scope="col" className="no-print text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRows.map(({ hod, matchedBranch, effectiveStatus, effectiveLevel, effectiveBranchLabel, lastLogin }) => (
-                <tr key={hod.id}>
-                  <td className="font-bold">{hod.name}</td>
-                  <td className="text-xs text-[#475569] dark:text-[#B8C7E8]">{hod.email}</td>
-                  <td>
-                    {effectiveLevel ? (
-                      <span className={effectiveLevel === 'DIPLOMA' ? 'badge-amethyst' : 'badge-green'}>
-                        {effectiveLevel}
+            <table className="min-w-[920px]">
+              <caption className="sr-only">Institute Heads of Department Management Directory</caption>
+              <thead>
+                <tr>
+                  <th scope="col">HOD Name</th>
+                  <th scope="col">Email</th>
+                  <th scope="col">Academic Level</th>
+                  <th scope="col">Assigned Branch</th>
+                  <th scope="col">Employee ID</th>
+                  <th scope="col">Account Status</th>
+                  <th scope="col">Created Date</th>
+                  <th scope="col">Last Login</th>
+                  <th scope="col" className="no-print text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredRows.map(({ hod, matchedBranch, effectiveStatus, effectiveLevel, effectiveBranchLabel, lastLogin }) => (
+                  <tr key={hod.id}>
+                    <td className="font-bold">{hod.name}</td>
+                    <td className="text-xs text-[#475569] dark:text-[#B8C7E8]">{hod.email}</td>
+                    <td>
+                      {effectiveLevel ? (
+                        <span className={effectiveLevel === 'DIPLOMA' ? 'badge-amethyst' : 'badge-green'}>
+                          {effectiveLevel}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-[#64748B] dark:text-[#8294BC]">—</span>
+                      )}
+                    </td>
+                    <td>
+                      {effectiveBranchLabel ? (
+                        <span className="font-medium">{effectiveBranchLabel}</span>
+                      ) : (
+                        <span className="badge-amber">Unassigned</span>
+                      )}
+                    </td>
+                    <td className="font-mono text-xs">{hod.employee_id || '—'}</td>
+                    <td>
+                      <span className={effectiveStatus === 'ACTIVE' ? 'badge-green' : 'badge-rose'}>
+                        {effectiveStatus}
                       </span>
-                    ) : (
-                      <span className="text-xs text-[#64748B] dark:text-[#8294BC]">—</span>
-                    )}
-                  </td>
-                  <td>
-                    {effectiveBranchLabel ? (
-                      <span className="font-medium">{effectiveBranchLabel}</span>
-                    ) : (
-                      <span className="badge-amber">Unassigned</span>
-                    )}
-                  </td>
-                  <td className="font-mono text-xs">{hod.employee_id || '—'}</td>
-                  <td>
-                    <span className={effectiveStatus === 'ACTIVE' ? 'badge-green' : 'badge-rose'}>
-                      {effectiveStatus}
-                    </span>
-                  </td>
-                  <td className="text-xs text-[#475569] dark:text-[#B8C7E8] tabular-nums">
-                    {formatDateShort(hod.created_at)}
-                  </td>
-                  <td className="text-xs text-[#475569] dark:text-[#B8C7E8] tabular-nums">
-                    {formatDateTimeShort(lastLogin)}
-                  </td>
-                  <td className="no-print whitespace-nowrap text-right">
-                    <div className="inline-flex items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openStatusDialog(hod)}
-                        className={`btn-inline-action text-xs ${
-                          effectiveStatus === 'ACTIVE'
+                    </td>
+                    <td className="text-xs text-[#475569] dark:text-[#B8C7E8] tabular-nums">
+                      {formatDateShort(hod.created_at)}
+                    </td>
+                    <td className="text-xs text-[#475569] dark:text-[#B8C7E8] tabular-nums">
+                      {formatDateTimeShort(lastLogin)}
+                    </td>
+                    <td className="no-print whitespace-nowrap text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openStatusDialog(hod)}
+                          className={`btn-inline-action text-xs ${effectiveStatus === 'ACTIVE'
                             ? 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-900/50'
                             : 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50'
-                        }`}
-                      >
-                        {effectiveStatus === 'ACTIVE' ? (
-                          <>
-                            <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Disable</span>
-                          </>
-                        ) : (
-                          <>
-                            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Enable</span>
-                          </>
-                        )}
-                      </button>
+                            }`}
+                        >
+                          {effectiveStatus === 'ACTIVE' ? (
+                            <>
+                              <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Disable</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Enable</span>
+                            </>
+                          )}
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openAssignDialog(hod, matchedBranch)}
-                        className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
-                      >
-                        <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Branch</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => openAssignDialog(hod, matchedBranch)}
+                          className="btn-inline-action text-xs text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554]"
+                        >
+                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Branch</span>
+                        </button>
 
-                      <Link
-                        to={`/admin/hods/edit/${hod.id}`}
-                        className="btn-inline-action text-xs text-[#475569] hover:bg-[#EFF6FF] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:bg-[#172554] dark:hover:text-white"
-                      >
-                        <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </Link>
+                        <Link
+                          to={`/admin/hods/edit/${hod.id}`}
+                          className="btn-inline-action text-xs text-[#475569] hover:bg-[#EFF6FF] hover:text-[#2563EB] dark:text-[#B8C7E8] dark:hover:bg-[#172554] dark:hover:text-white"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit</span>
+                        </Link>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPasswordResetTarget({
-                            id: hod.id,
-                            userId: hod.user_id,
-                            name: hod.name,
-                            email: hod.email,
-                            role: 'HOD',
-                            branchLabel: effectiveBranchLabel
-                              ? `${effectiveLevel ? `${effectiveLevel} · ` : ''}${effectiveBranchLabel}`
-                              : effectiveLevel ?? 'Unassigned',
-                          })
-                        }
-                        className="btn-inline-action text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
-                        title="Reset HOD Password"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Reset Password</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPasswordResetTarget({
+                              id: hod.id,
+                              userId: hod.user_id,
+                              name: hod.name,
+                              email: hod.email,
+                              role: 'HOD',
+                              branchLabel: effectiveBranchLabel
+                                ? `${effectiveLevel ? `${effectiveLevel} · ` : ''}${effectiveBranchLabel}`
+                                : effectiveLevel ?? 'Unassigned',
+                            })
+                          }
+                          className="btn-inline-action text-xs text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+                          title="Reset HOD Password"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Reset Password</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openHistoryDialog(hod)}
-                        className="btn-inline-action text-xs text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] dark:text-[#8294BC] dark:hover:bg-[#172554] dark:hover:text-white"
-                        title="Assignment & Audit History"
-                      >
-                        <History className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>History</span>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        <button
+                          type="button"
+                          onClick={() => openHistoryDialog(hod)}
+                          className="btn-inline-action text-xs text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] dark:text-[#8294BC] dark:hover:bg-[#172554] dark:hover:text-white"
+                          title="Assignment & Audit History"
+                        >
+                          <History className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>History</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
 
@@ -843,8 +862,8 @@ const HodsList: React.FC = () => {
                 {statusBusy
                   ? 'Processing…'
                   : selectedStatusHodCurrent === 'ACTIVE'
-                  ? 'Confirm Disable HOD'
-                  : 'Confirm Enable HOD'}
+                    ? 'Confirm Disable HOD'
+                    : 'Confirm Enable HOD'}
               </span>
             </button>
           </div>
@@ -877,7 +896,7 @@ const HodsList: React.FC = () => {
               >
                 <option value="DIPLOMA">Diploma</option>
                 <option value="DEGREE">Degree</option>
-                <option value="DESH_GROUP">DESH Group (9 Branches · FY Sem 1–2)</option>
+                <option value="DESH_GROUP">DESH Group (11 Branches · FY Sem 1–2)</option>
               </select>
             </div>
             <div>

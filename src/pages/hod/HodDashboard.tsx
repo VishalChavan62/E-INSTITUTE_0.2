@@ -1,5 +1,5 @@
 // src/pages/hod/HodDashboard.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -467,26 +467,32 @@ const HodDashboard: React.FC = () => {
     []
   );
 
+  const loadSeqRef = useRef(0);
+  const skipNextServerMetricsRef = useRef(false);
+  const filtersRef = useRef({ yearFilter, semesterFilter, classFilter, startDate, endDate });
+  filtersRef.current = { yearFilter, semesterFilter, classFilter, startDate, endDate };
+
   const loadAnalytics = useCallback(async (isManualRefresh = false) => {
+    const seq = ++loadSeqRef.current;
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
     setQueryErrors({});
 
-    const emailNormalized = (user?.email ?? '').trim().toLowerCase();
-
-    // 1. Resolve authoritative HOD Course Type + Branch scope first so Diploma vs Degree branches never mix
-    const bRes = await fetchBranchesSafe();
+    // 1. Fetch cached reference datasets in parallel, then resolve HOD scope (cached per-user 60s)
+    const [bRes, campusCfg, semRes] = await Promise.all([
+      fetchBranchesSafe(isManualRefresh),
+      fetchCampusSettingsSafe(isManualRefresh),
+      fetchSemestersSafe(isManualRefresh),
+    ]);
+    if (seq !== loadSeqRef.current) return;
     const branchList = bRes.data;
     setBranches(branchList);
-
-    const [scope, campusCfg, semRes] = await Promise.all([
-      getCurrentHodScope(branchList),
-      fetchCampusSettingsSafe(),
-      fetchSemestersSafe(),
-    ]);
     setSemesters(semRes.data);
     setSemMigrationPending(semRes.migrationPending);
+
+    const scope = await getCurrentHodScope(branchList, isManualRefresh);
+    if (seq !== loadSeqRef.current) return;
     setHodScope(scope);
 
     const metaName =
@@ -526,6 +532,9 @@ const HodDashboard: React.FC = () => {
     }
 
     // 2. Fetch branch-scoped datasets with complete pagination (plus strict client-side Course+Branch matching)
+    const allowedIds = scope.isGroupHod ? (scope.assignedBranches ?? []).map((b) => b.id).filter(Boolean) : [];
+    const safeGroupIds = allowedIds.length > 0 ? allowedIds : ['00000000-0000-0000-0000-000000000000'];
+
     const [
       crRes,
       labRes,
@@ -540,63 +549,47 @@ const HodDashboard: React.FC = () => {
       actRes,
       facDefRes,
     ] = await Promise.all([
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('classrooms')
-          .select('id,name,department,branch_id')
-          .ilike('department', resolvedDept)
-          .order('name')
-          .order('id')
-          .range(from, to)
-      ),
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('labs')
-          .select('id,name,department,branch_id')
-          .ilike('department', resolvedDept)
-          .order('name')
-          .order('id')
-          .range(from, to)
-      ),
-      fetchAllPages<StudentRow>((from, to) =>
-        supabase
+      fetchAllPages<any>((from, to) => {
+        let q = supabase.from('classrooms').select('id,name,department,branch_id,academic_level');
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('department', resolvedDept);
+        return q.order('name').order('id').range(from, to);
+      }),
+      fetchAllPages<any>((from, to) => {
+        let q = supabase.from('labs').select('id,name,department,branch_id,academic_level');
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('department', resolvedDept);
+        return q.order('name').order('id').range(from, to);
+      }),
+      fetchAllPages<StudentRow>((from, to) => {
+        let q = supabase
           .from('students')
-          .select('id,roll_no,name,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter')
-          .ilike('branch', resolvedDept)
-          .order('roll_no')
-          .order('id')
-          .range(from, to)
-      ),
+          .select('id,roll_no,name,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter');
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('branch', resolvedDept);
+        return q.order('roll_no').order('id').range(from, to);
+      }),
       fetchHodBranchFaculty(scope, branchList),
-      fetchAllPages<LectureSessionRow>((from, to) =>
-        supabase
+      fetchAllPages<LectureSessionRow>((from, to) => {
+        let q = supabase
           .from('theory_attendance_sessions')
-          .select('id,faculty_id,subject_name,year,branch,branch_id,academic_level,semester,class_name,lecture_date,start_time,end_time')
-          .ilike('branch', resolvedDept)
-          .order('lecture_date', { ascending: false })
-          .order('id', { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllPages<PracticalRow>((from, to) =>
-        supabase
+          .select('id,faculty_id,subject_name,year,branch,branch_id,academic_level,semester,class_name,lecture_date,start_time,end_time');
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('branch', resolvedDept);
+        return q.order('lecture_date', { ascending: false }).order('id', { ascending: false }).range(from, to);
+      }),
+      fetchAllPages<PracticalRow>((from, to) => {
+        let q = supabase
           .from('practicals')
-          .select('id,faculty_id,title,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date')
-          .ilike('branch', resolvedDept)
-          .order('practical_date', { ascending: false })
-          .order('id', { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllPages<TimetableRow>((from, to) =>
-        supabase
+          .select('id,faculty_id,title,subject_name,year,branch,branch_id,academic_level,semester,class_name,practical_date');
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('branch', resolvedDept);
+        return q.order('practical_date', { ascending: false }).order('id', { ascending: false }).range(from, to);
+      }),
+      fetchAllPages<TimetableRow>((from, to) => {
+        let q = supabase
           .from('timetables')
           .select(
             'id,day_of_week,start_time,end_time,subject_name,year,branch,branch_id,academic_level,semester,class_name,faculty_id,faculty:faculty_id(name),classroom:classroom_id(name)'
-          )
-          .ilike('branch', resolvedDept)
-          .order('start_time')
-          .order('id')
-          .range(from, to)
-      ),
+          );
+        q = scope.isGroupHod ? q.in('branch_id', safeGroupIds) : q.ilike('branch', resolvedDept);
+        return q.order('start_time').order('id').range(from, to);
+      }),
       fetchAllPages<CorrectionRow>((from, to) =>
         supabase
           .from('attendance_correction_requests')
@@ -607,11 +600,13 @@ const HodDashboard: React.FC = () => {
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchActiveSubjectAllocationsSafe({ branchName: resolvedDept }),
+      scope.isGroupHod
+        ? fetchActiveSubjectAllocationsSafe({})
+        : fetchActiveSubjectAllocationsSafe({ branchName: resolvedDept }),
       fetchAllPages<AnnouncementRow>((from, to) =>
         supabase
           .from('announcements')
-          .select('id,title,content,year,branch,semester,class_name,is_published,created_at')
+          .select('id,title,content,year,branch,branch_id,academic_level,semester,class_name,is_published,created_at')
           .eq('is_published', true)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
@@ -620,7 +615,7 @@ const HodDashboard: React.FC = () => {
       fetchAllPages<ActivityRow>((from, to) =>
         supabase
           .from('activities')
-          .select('id,title,description,activity_date,event_time,speaker_name,target_branch,target_class')
+          .select('id,title,description,activity_date,event_time,speaker_name,target_branch,branch_id,academic_level,target_class')
           .order('activity_date', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
@@ -628,7 +623,7 @@ const HodDashboard: React.FC = () => {
       fetchAllPages<FacultyDefaulterRow>((from, to) =>
         supabase
           .from('faculty_defaulters')
-          .select('id,faculty_id,reason,report_date,period_type,faculty:faculty_id(department,branch_id,academic_level)')
+          .select('id,faculty_id,reason,report_date,period_type,branch,branch_id,academic_level,faculty:faculty_id(department,branch_id,academic_level)')
           .order('report_date', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
@@ -646,15 +641,16 @@ const HodDashboard: React.FC = () => {
     const deptSessionIds = scopedLectures.map((l) => l.id);
     const deptLabIds = scopedLabs.map((l: any) => l.id);
 
+    const activeFilters = filtersRef.current;
     const [metricsRpcRes, labLogRes] = await Promise.all([
       supabase.rpc('get_hod_dashboard_metrics', {
         p_branch_id: scope.branchId ?? null,
         p_academic_level: scope.academicLevel ?? null,
-        p_year: yearFilter || null,
-        p_semester: semesterFilter || null,
-        p_class: classFilter || null,
-        p_date_from: startDate || null,
-        p_date_to: endDate || null,
+        p_year: activeFilters.yearFilter || null,
+        p_semester: activeFilters.semesterFilter || null,
+        p_class: activeFilters.classFilter || null,
+        p_date_from: activeFilters.startDate || null,
+        p_date_to: activeFilters.endDate || null,
       }),
       labRes.error
         ? Promise.resolve({ data: [] as LabStatusRow[], error: labRes.error })
@@ -689,14 +685,20 @@ const HodDashboard: React.FC = () => {
       error: null,
     };
 
+    if (seq !== loadSeqRef.current) return;
     if (!metricsRpcRes.error && metricsRpcRes.data && typeof metricsRpcRes.data === 'object') {
-      setServerMetricsMode(true);
+      setServerMetricsMode((prev) => {
+        if (!prev) skipNextServerMetricsRef.current = true;
+        return true;
+      });
       setServerAgg(metricsRpcRes.data as HodServerMetrics);
     } else if (lecRes.error) {
+      skipNextServerMetricsRef.current = false;
       setServerMetricsMode(false);
       setServerAgg(null);
       recRes = { data: [], error: lecRes.error };
-    } else if (isMissingRpcError(metricsRpcRes.error, 'get_hod_dashboard_metrics') || metricsRpcRes.error) {
+    } else if (isMissingRpcError(metricsRpcRes.error, 'get_hod_dashboard_metrics')) {
+      skipNextServerMetricsRef.current = false;
       setServerMetricsMode(false);
       setServerAgg(null);
       recRes = await fetchByIdsChunked<LectureRecordRow>(deptSessionIds, (chunk, from, to) =>
@@ -708,6 +710,11 @@ const HodDashboard: React.FC = () => {
           .order('student_id')
           .range(from, to)
       );
+      if (seq !== loadSeqRef.current) return;
+    } else {
+      skipNextServerMetricsRef.current = false;
+      setServerMetricsMode(false);
+      setServerAgg(null);
     }
 
     const nextErrors: Partial<Record<QueryKey, string>> = {};
@@ -810,11 +817,21 @@ const HodDashboard: React.FC = () => {
 
   useEffect(() => {
     if (role !== 'HOD' || !serverMetricsMode) return;
+    if (skipNextServerMetricsRef.current) {
+      skipNextServerMetricsRef.current = false;
+      return;
+    }
     let active = true;
+    const targetBranchId = hodScope?.isGroupHod
+      ? (branchFilter || null)
+      : (hodScope?.branchId ?? null);
+    const targetLevel = hodScope?.isGroupHod
+      ? (branchFilter ? (hodScope.assignedBranches?.find((b) => b.id === branchFilter)?.academic_level ?? null) : null)
+      : (hodScope?.academicLevel ?? null);
     const timer = window.setTimeout(async () => {
       const { data: rpcData, error: rpcErr } = await supabase.rpc('get_hod_dashboard_metrics', {
-        p_branch_id: hodScope?.branchId ?? null,
-        p_academic_level: hodScope?.academicLevel ?? null,
+        p_branch_id: targetBranchId,
+        p_academic_level: targetLevel,
         p_year: yearFilter || null,
         p_semester: semesterFilter || null,
         p_class: classFilter || null,
@@ -829,7 +846,7 @@ const HodDashboard: React.FC = () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [role, serverMetricsMode, hodScope?.branchId, hodScope?.academicLevel, yearFilter, semesterFilter, classFilter, startDate, endDate]);
+  }, [role, serverMetricsMode, hodScope?.isGroupHod, hodScope?.branchId, hodScope?.academicLevel, hodScope?.assignedBranches, branchFilter, yearFilter, semesterFilter, classFilter, startDate, endDate]);
 
   // Filter options derived strictly from live database rows
   const yearOptions = useMemo(
@@ -891,102 +908,137 @@ const HodDashboard: React.FC = () => {
     [students, lectures, practicals, subjectAllocations, timetables]
   );
 
+  const effectiveScope = useMemo<HodBranchScope | null>(() => {
+    if (!hodScope) return null;
+    if (hodScope.isGroupHod && branchFilter) {
+      return { ...hodScope, activeBranchId: branchFilter };
+    }
+    return hodScope;
+  }, [hodScope, branchFilter]);
+
+  const rowMatchesScope = useCallback(
+    (row: any) => {
+      if (!effectiveScope) return true;
+      return matchesHodRecordScope(row, effectiveScope, branches);
+    },
+    [effectiveScope, branches]
+  );
+
   // Scoped Infrastructure Counts
   const filteredClassroomsCount = useMemo(() => {
+    if (effectiveScope?.isGroupHod) {
+      return classrooms.filter((c) => rowMatchesScope(c)).length;
+    }
     const scopeBranch = branchFilter || hodDept || '';
     if (!scopeBranch) return classrooms.length;
     return classrooms.filter((c) => !c.department || matchesBranch(c.department, scopeBranch)).length;
-  }, [classrooms, branchFilter, hodDept]);
+  }, [classrooms, branchFilter, hodDept, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredLabsCount = useMemo(() => {
+    if (effectiveScope?.isGroupHod) {
+      return labs.filter((l) => rowMatchesScope(l)).length;
+    }
     const scopeBranch = branchFilter || hodDept || '';
     if (!scopeBranch) return labs.length;
     return labs.filter((l) => !l.department || matchesBranch(l.department, scopeBranch)).length;
-  }, [labs, branchFilter, hodDept]);
+  }, [labs, branchFilter, hodDept, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   // Filtered Datasets
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
+      if (effectiveScope?.isGroupHod && !rowMatchesScope(s)) return false;
       if (yearFilter && !matchesYearFilter(s.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(s.semester, semesterFilter)) return false;
-      if (branchFilter && !matchesBranch(s.branch, branchFilter)) return false;
+      if (!effectiveScope?.isGroupHod && branchFilter && !matchesBranch(s.branch, branchFilter)) return false;
       if (classFilter && !matchesBranch(s.class_name, classFilter)) return false;
       return true;
     });
-  }, [students, yearFilter, semesterFilter, branchFilter, classFilter]);
+  }, [students, yearFilter, semesterFilter, branchFilter, classFilter, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredFaculty = useMemo(() => {
+    if (effectiveScope?.isGroupHod) {
+      if (!branchFilter) return faculty;
+      return faculty.filter((f) => rowMatchesScope(f));
+    }
     const branchScope = branchFilter || hodDept || '';
     if (!branchScope) return faculty;
     return faculty.filter((f) => Boolean(f.department && matchesBranch(f.department, branchScope)));
-  }, [faculty, branchFilter, hodDept]);
+  }, [faculty, branchFilter, hodDept, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredLectures = useMemo(() => {
     return lectures.filter((l) => {
+      if (effectiveScope?.isGroupHod && !rowMatchesScope(l)) return false;
       if (yearFilter && !matchesYearFilter(l.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(l.semester, semesterFilter)) return false;
-      if (branchFilter && !matchesBranch(l.branch, branchFilter)) return false;
+      if (!effectiveScope?.isGroupHod && branchFilter && !matchesBranch(l.branch, branchFilter)) return false;
       if (classFilter && !matchesBranch(l.class_name, classFilter)) return false;
       if (startDate && l.lecture_date < startDate) return false;
       if (endDate && l.lecture_date > endDate) return false;
       return true;
     });
-  }, [lectures, yearFilter, semesterFilter, branchFilter, classFilter, startDate, endDate]);
+  }, [lectures, yearFilter, semesterFilter, branchFilter, classFilter, startDate, endDate, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredPracticals = useMemo(() => {
     return practicals.filter((p) => {
+      if (effectiveScope?.isGroupHod && !rowMatchesScope(p)) return false;
       if (yearFilter && !matchesYearFilter(p.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(p.semester, semesterFilter)) return false;
-      if (branchFilter && !matchesBranch(p.branch, branchFilter)) return false;
+      if (!effectiveScope?.isGroupHod && branchFilter && !matchesBranch(p.branch, branchFilter)) return false;
       if (classFilter && !matchesBranch(p.class_name, classFilter)) return false;
       if (startDate && p.practical_date < startDate) return false;
       if (endDate && p.practical_date > endDate) return false;
       return true;
     });
-  }, [practicals, yearFilter, semesterFilter, branchFilter, classFilter, startDate, endDate]);
+  }, [practicals, yearFilter, semesterFilter, branchFilter, classFilter, startDate, endDate, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredTimetables = useMemo(() => {
     return timetables.filter((t) => {
+      if (effectiveScope?.isGroupHod && !rowMatchesScope(t)) return false;
       if (yearFilter && !matchesYearFilter(t.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(t.semester, semesterFilter)) return false;
-      if (branchFilter && !matchesBranch(t.branch, branchFilter)) return false;
+      if (!effectiveScope?.isGroupHod && branchFilter && !matchesBranch(t.branch, branchFilter)) return false;
       if (classFilter && !matchesBranch(t.class_name, classFilter)) return false;
       return true;
     });
-  }, [timetables, yearFilter, semesterFilter, branchFilter, classFilter]);
+  }, [timetables, yearFilter, semesterFilter, branchFilter, classFilter, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredSubjectAllocations = useMemo(() => {
     return subjectAllocations.filter((sa) => {
+      if (effectiveScope?.isGroupHod && !rowMatchesScope(sa)) return false;
       if (yearFilter && !matchesYearFilter(sa.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(sa.semester, semesterFilter)) return false;
-      if (branchFilter && !matchesBranch(sa.branch, branchFilter)) return false;
+      if (!effectiveScope?.isGroupHod && branchFilter && !matchesBranch(sa.branch, branchFilter)) return false;
       if (classFilter && !matchesBranch(sa.class_name, classFilter)) return false;
       return true;
     });
-  }, [subjectAllocations, yearFilter, semesterFilter, branchFilter, classFilter]);
+  }, [subjectAllocations, yearFilter, semesterFilter, branchFilter, classFilter, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredAnnouncements = useMemo(() => {
     const scopeBranch = branchFilter || hodDept || '';
     return announcements.filter((a) => {
       if (!a.is_published) return false;
-      if (scopeBranch && a.branch && !matchesBranch(a.branch, scopeBranch)) return false;
+      if (effectiveScope?.isGroupHod) {
+        if (!rowMatchesScope(a)) return false;
+      } else if (scopeBranch && a.branch && !matchesBranch(a.branch, scopeBranch)) return false;
       if (yearFilter && !matchesYearFilter(a.year, yearFilter)) return false;
       if (semesterFilter && !matchesSemesterFilter(a.semester, semesterFilter)) return false;
       if (classFilter && a.class_name && !matchesBranch(a.class_name, classFilter)) return false;
       return true;
     });
-  }, [announcements, branchFilter, hodDept, yearFilter, semesterFilter, classFilter]);
+  }, [announcements, branchFilter, hodDept, yearFilter, semesterFilter, classFilter, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const filteredActivities = useMemo(() => {
     const scopeBranch = branchFilter || hodDept || '';
     return activities.filter((a) => {
-      if (scopeBranch && a.target_branch && !matchesBranch(a.target_branch, scopeBranch)) return false;
+      if (effectiveScope?.isGroupHod) {
+        if (!rowMatchesScope(a)) return false;
+      } else if (scopeBranch && a.target_branch && !matchesBranch(a.target_branch, scopeBranch)) return false;
       if (classFilter && a.target_class && !matchesBranch(a.target_class, classFilter)) return false;
       if (startDate && a.activity_date < startDate) return false;
       if (endDate && a.activity_date > endDate) return false;
       return true;
     });
-  }, [activities, branchFilter, hodDept, classFilter, startDate, endDate]);
+  }, [activities, branchFilter, hodDept, classFilter, startDate, endDate, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   // Derived Today's Scheduled vs Conducted Lectures + Pending Attendance
   const todayScheduledLectures = useMemo(
@@ -1052,38 +1104,49 @@ const HodDashboard: React.FC = () => {
       if (c.status !== 'PENDING') return false;
       const sess = getRelSingle(c.session);
       const stu = getRelSingle(c.student);
-      const fac = getRelSingle(c.faculty);
-      const rowBranch = sess?.branch ?? stu?.branch ?? fac?.department;
-      if (scopeBranch && rowBranch && !matchesBranch(rowBranch, scopeBranch)) return false;
-      if (branchFilter && !rowBranch) return false;
+      if (effectiveScope?.isGroupHod) {
+        const ref = sess ?? stu;
+        if (!ref || !rowMatchesScope(ref)) return false;
+      } else {
+        const fac = getRelSingle(c.faculty);
+        const rowBranch = sess?.branch ?? stu?.branch ?? fac?.department;
+        if (scopeBranch && rowBranch && !matchesBranch(rowBranch, scopeBranch)) return false;
+        if (branchFilter && !rowBranch) return false;
+      }
       if (yearFilter && !matchesYearFilter(sess?.year, yearFilter)) return false;
       if (semesterFilter && (!sess?.semester || !matchesSemesterFilter(sess.semester, semesterFilter))) return false;
       if (classFilter && (!sess?.class_name || !matchesBranch(sess.class_name, classFilter))) return false;
       return true;
     });
-  }, [corrections, branchFilter, hodDept, yearFilter, semesterFilter, classFilter]);
+  }, [corrections, branchFilter, hodDept, yearFilter, semesterFilter, classFilter, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   // Latest lab status per department lab -> identify maintenance/closed/offline alerts
   const latestLabStatuses = useMemo(() => {
     const scopeBranch = branchFilter || hodDept || '';
     const allowedLabIds = new Set(
       labs
-        .filter((l) => !scopeBranch || !l.department || matchesBranch(l.department, scopeBranch))
+        .filter((l) =>
+          effectiveScope?.isGroupHod
+            ? rowMatchesScope(l)
+            : !scopeBranch || !l.department || matchesBranch(l.department, scopeBranch)
+        )
         .map((l) => l.id)
     );
     const seen = new Set<string>();
     const latest: LabStatusRow[] = [];
     labLogs.forEach((log) => {
       if (labs.length > 0 && !allowedLabIds.has(log.lab_id)) return;
-      const labDept = getRelSingle(log.lab)?.department;
-      if (scopeBranch && labDept && !matchesBranch(labDept, scopeBranch)) return;
+      if (!effectiveScope?.isGroupHod) {
+        const labDept = getRelSingle(log.lab)?.department;
+        if (scopeBranch && labDept && !matchesBranch(labDept, scopeBranch)) return;
+      }
       if (!seen.has(log.lab_id)) {
         seen.add(log.lab_id);
         latest.push(log);
       }
     });
     return latest;
-  }, [labLogs, labs, branchFilter, hodDept]);
+  }, [labLogs, labs, branchFilter, hodDept, effectiveScope?.isGroupHod, rowMatchesScope]);
 
   const flaggedLabAlerts = useMemo(
     () =>
@@ -1319,7 +1382,7 @@ const HodDashboard: React.FC = () => {
           b.lecturesCount + b.practicalsCount - (a.lecturesCount + a.practicalsCount) ||
           a.subject.localeCompare(b.subject)
       );
-  }, [filteredSubjectAllocations, filteredLectures, filteredPracticals, lectureRecords, filteredStudents, faculty]);
+  }, [serverMetricsMode, serverAgg, filteredSubjectAllocations, filteredLectures, filteredPracticals, lectureRecords, filteredStudents, faculty]);
 
   // Faculty Academic Activity Rows
   const facultyActivityRows = useMemo(() => {
@@ -1501,7 +1564,7 @@ const HodDashboard: React.FC = () => {
     });
 
     return subjectRows.sort((a, b) => a.percentage - b.percentage);
-  }, [filteredLectures, filteredStudents, lectureRecords, defaulterStudents, attendanceThreshold, studentAttendanceById]);
+  }, [serverMetricsMode, serverAgg, filteredLectures, filteredStudents, lectureRecords, defaulterStudents, attendanceThreshold, studentAttendanceById]);
 
   // Period Breakdowns (Lectures & Practicals)
   const lectureBreakdown = useMemo(() => {
@@ -1763,6 +1826,7 @@ const HodDashboard: React.FC = () => {
                 }}
                 semesters={semesters}
                 academicLevel={hodScope?.academicLevel}
+                firstYearOnly={Boolean(hodScope?.firstYearOnly)}
                 existingValues={yearOptions}
               />
             </div>
@@ -1777,13 +1841,28 @@ const HodDashboard: React.FC = () => {
                 semesters={semesters}
                 academicYear={yearFilter}
                 academicLevel={hodScope?.academicLevel}
+                maxSemester={hodScope?.firstYearOnly ? (hodScope.maxSemester ?? 2) : undefined}
                 existingValues={existingSemesterValues}
               />
             </div>
 
             <div>
               {hodScope ? (
-                <LockedHodBranchField id="hod-filter-branch" scope={hodScope} label="Branch (Locked)" />
+                <LockedHodBranchField
+                  id="hod-filter-branch"
+                  scope={hodScope}
+                  label={hodScope.isGroupHod ? 'Branch Filter (DESH 11)' : 'Branch (Locked)'}
+                  selectedBranchId={branchFilter}
+                  onBranchChange={
+                    hodScope.isGroupHod
+                      ? (bid) => {
+                          setBranchFilter(bid);
+                          setClassFilter('');
+                        }
+                      : undefined
+                  }
+                  includeAllOption={Boolean(hodScope.isGroupHod)}
+                />
               ) : (
                 <>
                   <label htmlFor="hod-filter-branch" className="form-label">Branch</label>

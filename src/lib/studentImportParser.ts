@@ -387,9 +387,7 @@ export function buildStudentImportTemplateWorkbook(
             'DESH-IF-A',
             'DESH-AIML-A',
           ]
-      : options?.isGroupHod
-        ? ['Computer_A', 'Civil_A', 'AIML_A', 'Mechanical_A']
-        : ['Computer_A', 'Civil_A', 'AIML_A', 'Mechanical_A', 'CS-IOT_A', 'EXTC_A'];
+      : ['Computer_A', 'Civil_A', 'AIML_A', 'Mechanical_A', 'CS-IOT_A', 'EXTC_A'];
 
   const seen = new Set<string>();
   for (const name of sheetNames) {

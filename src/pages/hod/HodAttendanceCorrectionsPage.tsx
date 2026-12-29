@@ -72,7 +72,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
 
     if (!ksRes.error && !ksRes.rpcMissing) {
       const scoped = ksRes.items.filter((r: any) => {
-        const ref = r.session ?? r.student ?? r.faculty;
+        const ref = r.session ?? r.student;
         return ref ? matchesHodRecordScope(ref, scope, branches) : false;
       });
       setRequests(scoped);
@@ -98,7 +98,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
       setError(sanitizeErrorMessage(fetchErr, 'Failed to load correction requests.'));
     } else {
       const scoped = (data ?? []).filter((r: any) => {
-        const ref = r.session ?? r.student ?? r.faculty;
+        const ref = r.session ?? r.student;
         return ref ? matchesHodRecordScope(ref, scope, branches) : false;
       });
       setRequests(scoped);
@@ -124,7 +124,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
       setError(sanitizeErrorMessage(ksRes.error, 'Failed to load older correction requests.'));
     } else {
       const scoped = ksRes.items.filter((r: any) => {
-        const ref = r.session ?? r.student ?? r.faculty;
+        const ref = r.session ?? r.student;
         return ref ? matchesHodRecordScope(ref, hodScope, bRes.data) : false;
       });
       setRequests((prev) => {
@@ -155,7 +155,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
       setError(sanitizeErrorMessage(fetchErr, 'Failed to load full correction history.'));
     } else {
       const scoped = (data ?? []).filter((r: any) => {
-        const ref = r.session ?? r.student ?? r.faculty;
+        const ref = r.session ?? r.student;
         return ref ? matchesHodRecordScope(ref, hodScope, bRes.data) : false;
       });
       setRequests(scoped);
@@ -256,7 +256,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
             branches={hodScope?.assignedBranches ?? []}
             department={
               hodScope?.isGroupHod
-                ? `${hodScope.groupCode || 'DESH'} (9 Branches · FY)`
+                ? `${hodScope.groupCode || 'DESH'} (${hodScope.assignedBranches?.length || 11} Branches · FY)`
                 : hodScope?.branchName ?? null
             }
             periodLabel={statusFilter !== 'ALL' ? `Status: ${statusFilter}` : undefined}

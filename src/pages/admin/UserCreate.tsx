@@ -20,6 +20,8 @@ import {
   isMissingColumnError,
 } from '../../lib/adminHelpers';
 import { provisionAdminHodAccount, provisionAdminUserAccount } from '../../lib/adminProvisioning';
+import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
 import {
   assignExistingFacultyToBranches,
   ExistingFacultyLookup,
@@ -60,6 +62,15 @@ const UserCreate: React.FC = () => {
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('DIPLOMA');
   const [branchId, setBranchId] = useState('');
+  const [hodAssignmentMode, setHodAssignmentMode] = useState<'SINGLE_BRANCH' | 'DESH_GROUP'>('SINGLE_BRANCH');
+  const [deshGroupInfo, setDeshGroupInfo] = useState<{
+    groupCode: string;
+    branchCount: number;
+    dipCount: number;
+    degCount: number;
+    maxSemester: number;
+    hasDipDesh: boolean;
+  } | null>(null);
   const [facultyBranchIds, setFacultyBranchIds] = useState<string[]>([]);
   const [facultyPrimaryBranchId, setFacultyPrimaryBranchId] = useState('');
   const [existingFacultyMatch, setExistingFacultyMatch] = useState<ExistingFacultyLookup | null>(null);
@@ -83,8 +94,36 @@ const UserCreate: React.FC = () => {
 
   useEffect(() => {
     if (currentRole !== 'ADMIN') return;
-    fetchBranchesSafe().then((res) => {
+    Promise.all([
+      fetchBranchesSafe(),
+      supabase
+        .from('department_groups')
+        .select('id,group_code,max_semester,status')
+        .eq('group_code', 'DESH')
+        .eq('status', 'ACTIVE')
+        .maybeSingle(),
+    ]).then(async ([res, grpRes]) => {
       setBranches(res.data);
+      if (!grpRes.error && grpRes.data?.id) {
+        const dgbRes = await supabase
+          .from('department_group_branches')
+          .select('branch_id')
+          .eq('group_id', grpRes.data.id);
+        const byId = new Map(res.data.map((b) => [b.id, b]));
+        const mapped = (dgbRes.data ?? [])
+          .map((r: any) => byId.get(r.branch_id))
+          .filter((b): b is BranchRow => Boolean(b && b.status === 'ACTIVE'));
+        setDeshGroupInfo({
+          groupCode: String(grpRes.data.group_code),
+          branchCount: mapped.length,
+          dipCount: mapped.filter((b) => b.academic_level === 'DIPLOMA').length,
+          degCount: mapped.filter((b) => b.academic_level === 'DEGREE').length,
+          maxSemester: Number(grpRes.data.max_semester ?? 2) || 2,
+          hasDipDesh: mapped.some((b) => String(b.branch_code ?? '').toUpperCase() === 'DIP-DESH'),
+        });
+      } else {
+        setDeshGroupInfo(null);
+      }
     });
   }, [currentRole]);
 
@@ -190,12 +229,22 @@ const UserCreate: React.FC = () => {
         setError(nameCheck.error || 'HOD Full Name is required.');
         return;
       }
-      if (!branchId && branchesForLevel.length > 0) {
+      const isDeshGroup = hodAssignmentMode === 'DESH_GROUP';
+      if (isDeshGroup) {
+        if (!deshGroupInfo || deshGroupInfo.branchCount === 0) {
+          setError('DESH Department Group is unavailable or has no active branches. Apply Migrations 047–049 first.');
+          return;
+        }
+        if (deshGroupInfo.hasDipDesh) {
+          setError('Security block: legacy DIP-DESH branch must not be mapped inside DESH Group.');
+          return;
+        }
+      } else if (!branchId && branchesForLevel.length > 0) {
         setError('Please select a branch for this HOD.');
         return;
       }
 
-      const selectedBranch = branches.find((b) => b.id === branchId) ?? null;
+      const selectedBranch = isDeshGroup ? null : (branches.find((b) => b.id === branchId) ?? null);
       submitLockRef.current = true;
       setLoading(true);
       try {
@@ -204,10 +253,11 @@ const UserCreate: React.FC = () => {
           email: emailCheck.value,
           password,
           employeeId: sanitizeText(employeeId, 40) || null,
-          branchId: branchId || null,
-          branchName: selectedBranch?.branch_name ?? null,
+          branchId: isDeshGroup ? null : (branchId || null),
+          branchName: isDeshGroup ? null : (selectedBranch?.branch_name ?? null),
+          groupCode: isDeshGroup ? deshGroupInfo!.groupCode : null,
           accountStatus: 'ACTIVE',
-          replaceExisting: replaceExistingHod,
+          replaceExisting: isDeshGroup ? false : replaceExistingHod,
           mustChangePassword,
         });
 
@@ -220,10 +270,13 @@ const UserCreate: React.FC = () => {
           return;
         }
 
+        invalidateCurrentHodScopeCache();
         setPassword('');
         setConfirmPassword('');
         setNotice(
-          `Successfully created HOD user & department profile for "${nameCheck.value}". Navigating to Users list…`
+          isDeshGroup
+            ? `Successfully created DESH Group HOD "${nameCheck.value}" (${deshGroupInfo!.branchCount} branches · FY Sem 1–${deshGroupInfo!.maxSemester}). Navigating to Users list…`
+            : `Successfully created HOD user & department profile for "${nameCheck.value}". Navigating to Users list…`
         );
         setRedirecting(true);
         redirectTimerRef.current = window.setTimeout(() => navigate('/admin/users'), 700);
@@ -304,6 +357,7 @@ const UserCreate: React.FC = () => {
           setError(assignRes.error || 'Failed to assign branches to existing Faculty account.');
           return;
         }
+        invalidateCurrentFacultyContextCache();
         setPassword('');
         setConfirmPassword('');
         setNotice(
@@ -393,6 +447,7 @@ const UserCreate: React.FC = () => {
         }
       }
 
+      if (isStaffRole) invalidateCurrentFacultyContextCache();
       setPassword('');
       setConfirmPassword('');
       setNotice(
@@ -595,45 +650,80 @@ const UserCreate: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="create-hod-level" className="form-label">
-                    Academic Level <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-                  </label>
-                  <select
-                    id="create-hod-level"
-                    value={academicLevel}
-                    onChange={(e) => {
-                      setAcademicLevel(e.target.value as AcademicLevel);
-                      setBranchId('');
-                    }}
-                    className="w-full"
-                  >
-                    <option value="DIPLOMA">Diploma</option>
-                    <option value="DEGREE">Degree</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="create-hod-branch" className="form-label">
-                    {role === 'HOD' ? 'Branch Ownership' : 'Assigned Department / Branch'} {branchesForLevel.length > 0 && <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>}
-                  </label>
-                  <select
-                    id="create-hod-branch"
-                    value={branchId}
-                    onChange={(e) => setBranchId(e.target.value)}
-                    className="w-full"
-                    required={branchesForLevel.length > 0}
-                  >
-                    <option value="">
-                      {branchesForLevel.length === 0 ? `No active ${academicLevel} branches` : `Select ${academicLevel} Branch`}
-                    </option>
-                    {branchesForLevel.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.branch_name} ({b.branch_code})
+              <div className="space-y-3">
+                {role === 'HOD' && (
+                  <div>
+                    <label htmlFor="create-hod-scope" className="form-label">Assignment Scope</label>
+                    <select
+                      id="create-hod-scope"
+                      value={hodAssignmentMode}
+                      onChange={(e) => {
+                        const next = e.target.value as 'SINGLE_BRANCH' | 'DESH_GROUP';
+                        setHodAssignmentMode(next);
+                        if (next === 'DESH_GROUP') {
+                          setBranchId('');
+                          setReplaceExistingHod(false);
+                        }
+                      }}
+                      className="w-full"
+                    >
+                      <option value="SINGLE_BRANCH">Single Branch HOD</option>
+                      <option value="DESH_GROUP">
+                        {deshGroupInfo
+                          ? `DESH Group (${deshGroupInfo.branchCount} Branches · FY Sem 1–${deshGroupInfo.maxSemester})`
+                          : 'DESH Department Group (Unavailable)'}
                       </option>
-                    ))}
-                  </select>
-                </div>
+                    </select>
+                  </div>
+                )}
+                {role === 'HOD' && hodAssignmentMode === 'DESH_GROUP' ? (
+                  <p className={`text-[11px] ${deshGroupInfo ? 'text-[#475569] dark:text-[#B8C7E8]' : 'text-rose-600 dark:text-rose-400'}`}>
+                    {deshGroupInfo
+                      ? `Covers ${deshGroupInfo.dipCount} Diploma + ${deshGroupInfo.degCount} Degree branches · Semesters 1–${deshGroupInfo.maxSemester} (FY) only · DIP-DESH excluded.`
+                      : 'DESH Group is unavailable until Migrations 047–049 are applied.'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="create-hod-level" className="form-label">
+                        Academic Level <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                      </label>
+                      <select
+                        id="create-hod-level"
+                        value={academicLevel}
+                        onChange={(e) => {
+                          setAcademicLevel(e.target.value as AcademicLevel);
+                          setBranchId('');
+                        }}
+                        className="w-full"
+                      >
+                        <option value="DIPLOMA">Diploma</option>
+                        <option value="DEGREE">Degree</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="create-hod-branch" className="form-label">
+                        {role === 'HOD' ? 'Branch Ownership' : 'Assigned Department / Branch'} {branchesForLevel.length > 0 && <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>}
+                      </label>
+                      <select
+                        id="create-hod-branch"
+                        value={branchId}
+                        onChange={(e) => setBranchId(e.target.value)}
+                        className="w-full"
+                        required={branchesForLevel.length > 0}
+                      >
+                        <option value="">
+                          {branchesForLevel.length === 0 ? `No active ${academicLevel} branches` : `Select ${academicLevel} Branch`}
+                        </option>
+                        {branchesForLevel.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.branch_name} ({b.branch_code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -650,7 +740,7 @@ const UserCreate: React.FC = () => {
               />
             </div>
 
-            {role === 'HOD' && (
+            {role === 'HOD' && hodAssignmentMode === 'SINGLE_BRANCH' && (
               <label className="flex items-center gap-2.5 text-xs font-semibold text-[#0B122C] dark:text-[#F4F7FF] cursor-pointer">
                 <input
                   type="checkbox"

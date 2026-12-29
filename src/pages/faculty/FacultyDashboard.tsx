@@ -92,6 +92,7 @@ const FacultyDashboard: React.FC = () => {
 
   useEffect(() => {
     if (role !== 'FACULTY') return;
+    let cancelled = false;
     const loadTimetable = async () => {
       setLoadingTt(true);
       setError(null);
@@ -99,6 +100,7 @@ const FacultyDashboard: React.FC = () => {
         getCurrentFacultyContext(user?.email),
         fetchSemestersSafe(),
       ]);
+      if (cancelled) return;
       setSemesters(semRes.data);
       setSemMigrationPending(semRes.migrationPending);
       setFacultyLevel(ctx.academicLevel);
@@ -120,6 +122,7 @@ const FacultyDashboard: React.FC = () => {
           .eq('faculty_id', ctx.facultyId)
           .order('day_of_week')
           .order('start_time');
+        if (cancelled) return;
         if (ttRes.error && String(ttRes.error?.code ?? '') === 'PGRST200') {
           ttRes = (await supabase
             .from('timetables')
@@ -127,6 +130,7 @@ const FacultyDashboard: React.FC = () => {
             .eq('faculty_id', ctx.facultyId)
             .order('day_of_week')
             .order('start_time')) as any;
+          if (cancelled) return;
         }
         if (ttRes.error) setError(sanitizeErrorMessage(ttRes.error, 'Failed to load schedule data.'));
         setTimetable(ttRes.data ?? []);
@@ -135,6 +139,9 @@ const FacultyDashboard: React.FC = () => {
       setLoadingTt(false);
     };
     loadTimetable();
+    return () => {
+      cancelled = true;
+    };
   }, [role, user?.email]);
 
   useEffect(() => {
@@ -192,11 +199,11 @@ const FacultyDashboard: React.FC = () => {
     () =>
       facultyId
         ? buildDailyEffectiveSchedule({
-            selectedDate: scheduleDate,
-            facultyId,
-            weeklyTimetable: timetable,
-            adjustments: dailyAdjustments,
-          })
+          selectedDate: scheduleDate,
+          facultyId,
+          weeklyTimetable: timetable,
+          adjustments: dailyAdjustments,
+        })
         : { weekday: null, effectiveSlots: [], adjustedOutSlots: [] },
     [facultyId, scheduleDate, timetable, dailyAdjustments]
   );
@@ -388,11 +395,10 @@ const FacultyDashboard: React.FC = () => {
                 {dailySchedule.effectiveSlots.map((slot) => (
                   <div
                     key={slot.key}
-                    className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
-                      slot.kind === 'SUBSTITUTE'
-                        ? 'border-[#00E5FF]/50 bg-[#EFF6FF]/70 dark:border-[#00E5FF]/40 dark:bg-[#172554]/70'
-                        : 'border-[#CBD5E1] bg-[#F8FAFC] dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80'
-                    }`}
+                    className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${slot.kind === 'SUBSTITUTE'
+                      ? 'border-[#00E5FF]/50 bg-[#EFF6FF]/70 dark:border-[#00E5FF]/40 dark:bg-[#172554]/70'
+                      : 'border-[#CBD5E1] bg-[#F8FAFC] dark:border-[#3B82F6]/25 dark:bg-[#111B40]/80'
+                      }`}
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

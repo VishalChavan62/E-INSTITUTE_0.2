@@ -1,5 +1,6 @@
 // src/lib/hodHelpers.ts
 import { supabase } from './supabaseClient';
+import { createUserScopedResource } from './referenceCache';
 import {
   AcademicLevel,
   AdminFacultyBranchRow,
@@ -85,13 +86,14 @@ export const isRecordWithinHodYearSemScope = (
   const rawYear = record.year ?? record.academic_year;
 
   if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== '') {
-    const rawYrLower = String(rawYear).trim().toLowerCase();
+    const rawYrLower = String(rawYear).trim().toLowerCase().replace(/\s+/g, ' ');
+    const compactYr = rawYrLower.replace(/[.\s-]+/g, '');
     const firstYearAliases = new Set([
-      'fy', '1', '1st', '1st year', '1st yr', 'first', 'first year', 'first-year',
-      'year 1', 'year-1', 'fe', 'f.e.', 'f.y.', 'fy diploma', 'fy degree',
+      'fy', '1', '1st', '1styear', '1styr', 'first', 'firstyear',
+      'year1', 'fe', 'fydiploma', 'fydegree',
     ]);
     const normYr = normalizeAcademicYear(String(rawYear));
-    if (normYr !== 'FY' && !firstYearAliases.has(rawYrLower)) return false;
+    if (normYr !== 'FY' && !firstYearAliases.has(compactYr)) return false;
   }
   if (rawSem !== undefined && rawSem !== null && String(rawSem).trim() !== '') {
     const normSem = normalizeSemesterValue(String(rawSem));
@@ -111,7 +113,16 @@ export const getCurrentHodDepartment = async (): Promise<string | null> => {
   return scope.invalid ? null : scope.branchName;
 };
 
-export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<HodBranchScope> => {
+const hodScopeCache = createUserScopedResource<HodBranchScope>(60_000, 10);
+
+export function invalidateCurrentHodScopeCache(): void {
+  hodScopeCache.invalidate();
+}
+
+export const getCurrentHodScope = async (
+  branchesHint?: BranchRow[],
+  forceRefresh = false
+): Promise<HodBranchScope> => {
   const empty = (error: string | null, invalid = true): HodBranchScope => ({
     hodId: null,
     hodName: null,
@@ -145,6 +156,10 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     return empty('Active session is required to resolve HOD branch ownership.');
   }
 
+  return hodScopeCache.get(
+    user.id,
+    async () => {
+
   let hodRow: {
     id: string;
     name: string;
@@ -176,8 +191,22 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     hodRow = await tryFetchHod('email', user.email);
   }
 
-  // Check Department Group HOD assignment when no individual branch_id is set (e.g., DESH -> 9 branches)
-  if (hodRow?.id && !hodRow.branch_id && hodRow.account_status !== 'DISABLED') {
+  // Reject inactive or disabled HOD accounts before any group or branch resolution
+  if (hodRow && ['DISABLED', 'INACTIVE'].includes(String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase())) {
+    return {
+      ...empty('Your HOD account is currently inactive or disabled. Contact Admin for reactivation.'),
+      hodId: hodRow.id,
+      hodName: hodRow.name ?? null,
+      hodEmail: hodRow.email ?? user.email ?? null,
+      branchId: hodRow.branch_id ?? null,
+      academicLevel: (hodRow.academic_level?.trim().toUpperCase() as AcademicLevel) || null,
+      branchName: hodRow.department ?? null,
+      accountStatus: String(hodRow.account_status).trim().toUpperCase(),
+    };
+  }
+
+  // Check Department Group HOD assignment when no individual branch_id is set (e.g., DESH -> 11 branches)
+  if (hodRow?.id && !hodRow.branch_id) {
     const grpLinkRes = await supabase
       .from('hod_department_groups')
       .select('group_id,assigned_at')
@@ -291,7 +320,19 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     };
   }
 
-  if (hodRow?.account_status === 'DISABLED') {
+  // Fail closed for bare 'DESH' without branch_id / academic_level / active group link (never fall back to DIP-DESH)
+  if (rawDept.toUpperCase() === 'DESH' && !explicitLevel && !rawBranchId) {
+    return {
+      ...empty('DESH Group HOD assignment is missing, inactive, or empty. Contact Admin to restore your DESH group mapping.'),
+      hodId: hodRow?.id ?? user.id,
+      hodName: hodRow?.name ?? null,
+      hodEmail: hodRow?.email ?? user.email ?? null,
+      branchName: 'DESH',
+      accountStatus: hodRow?.account_status ?? 'ACTIVE',
+    };
+  }
+
+  if (hodRow && ['DISABLED', 'INACTIVE'].includes(String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase())) {
     return {
       ...empty('Your HOD account is currently disabled. Contact Admin for reactivation.'),
       hodId: hodRow.id,
@@ -363,6 +404,12 @@ export const getCurrentHodScope = async (branchesHint?: BranchRow[]): Promise<Ho
     invalid: false,
     error: null,
   };
+    },
+    {
+      force: forceRefresh,
+      shouldCache: (scope) => !scope.invalid,
+    }
+  );
 };
 
 export const matchesHodRecordScope = (
@@ -504,6 +551,7 @@ export async function mutateWithOptionalScope<T extends { error: any; data?: any
 
 export interface HodBranchFacultyResult {
   faculty: AdminFacultyRow[];
+  allFaculty: AdminFacultyRow[];
   facultyBranches: AdminFacultyBranchRow[];
   branchAssignmentsMap: Map<string, BranchRow[]>;
   migrationPending: boolean;
@@ -523,6 +571,7 @@ export async function fetchHodBranchFaculty(
   if (scope.invalid || (!scope.branchName && !scope.isGroupHod)) {
     return {
       faculty: [],
+      allFaculty: [],
       facultyBranches: [],
       branchAssignmentsMap: new Map(),
       migrationPending: false,
@@ -566,6 +615,7 @@ export async function fetchHodBranchFaculty(
   if (facRes.error) {
     return {
       faculty: [],
+      allFaculty: [],
       facultyBranches: [],
       branchAssignmentsMap: new Map(),
       migrationPending: fbRes.migrationPending,
@@ -599,6 +649,7 @@ export async function fetchHodBranchFaculty(
 
   return {
     faculty: branchScopedFaculty,
+    allFaculty: facRes.data ?? [],
     facultyBranches: fbRes.data,
     branchAssignmentsMap,
     migrationPending: fbRes.migrationPending,

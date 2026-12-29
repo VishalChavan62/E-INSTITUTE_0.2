@@ -65,20 +65,22 @@ export function isComplianceTableMissingError(error: any): boolean {
   );
 }
 
+const IST_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: COMPLIANCE_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
 /**
  * Returns current date & minutes-since-midnight in Asia/Kolkata (IST) reliably,
  * independent of the browser/OS local timezone.
  */
 export function getNowInIst(now: Date = new Date()): { dateIso: string; minutesSinceMidnight: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: COMPLIANCE_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(now);
+  const parts = IST_DATE_TIME_FORMATTER.formatToParts(now);
 
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const hour = Number(map.hour === '24' ? '0' : map.hour);

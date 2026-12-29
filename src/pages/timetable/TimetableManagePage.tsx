@@ -312,11 +312,15 @@ const normKey = (v?: string | null) => String(v ?? '').trim().toLowerCase();
       }
       if (displayFilters.branch_id) {
         const target = branches.find((b) => b.id === displayFilters.branch_id);
-        if (
-          resolved?.id !== displayFilters.branch_id &&
-          e.branch_id !== displayFilters.branch_id &&
-          (!target || normKey(e.branch) !== normKey(target.branch_name))
-        ) {
+        const matchesId = resolved?.id === displayFilters.branch_id || e.branch_id === displayFilters.branch_id;
+        const matchesLegacyName =
+          !e.branch_id &&
+          !resolved &&
+          target &&
+          e.academic_level &&
+          e.academic_level === target.academic_level &&
+          normKey(e.branch) === normKey(target.branch_name);
+        if (!matchesId && !matchesLegacyName) {
           return false;
         }
       }

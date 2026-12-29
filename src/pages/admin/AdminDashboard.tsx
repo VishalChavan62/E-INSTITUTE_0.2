@@ -1,5 +1,5 @@
 // src/pages/admin/AdminDashboard.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -113,9 +113,11 @@ const AdminDashboard: React.FC = () => {
     () => new Date().toLocaleDateString('en-US', { weekday: 'long' }),
     []
   );
-  const nowHHMM = getCurrentHHMM();
+  const loadSeqRef = useRef(0);
 
   const loadDashboard = useCallback(async (manual = false) => {
+    const seq = ++loadSeqRef.current;
+    const nowHHMM = getCurrentHHMM();
     if (manual) setRefreshing(true);
     else setLoading(true);
     setError(null);
@@ -135,6 +137,7 @@ const AdminDashboard: React.FC = () => {
         p_now_hhmm: nowHHMM,
       }),
     ]);
+    if (seq !== loadSeqRef.current) return;
 
     setInstituteName(instName);
     setMigrationPending(branchRes.migrationPending);
@@ -162,12 +165,9 @@ const AdminDashboard: React.FC = () => {
     }
 
     setServerSummary(null);
-    const useLegacy =
-      !summaryRpcRes.error ||
-      isMissingRpcError(summaryRpcRes.error, 'get_admin_dashboard_summary') ||
-      Boolean(summaryRpcRes.error);
-
-    if (!useLegacy) {
+    if (!isMissingRpcError(summaryRpcRes.error, 'get_admin_dashboard_summary')) {
+      const rpcErr = branchRes.error || hodRes.error || sanitizeErrorMessage(summaryRpcRes.error, 'Unable to load dashboard summary.');
+      setError(rpcErr);
       setLoading(false);
       setRefreshing(false);
       return;
@@ -209,6 +209,7 @@ const AdminDashboard: React.FC = () => {
           .range(from, to)
       ),
     ]);
+    if (seq !== loadSeqRef.current) return;
 
     const firstErr =
       branchRes.error ||
@@ -230,7 +231,7 @@ const AdminDashboard: React.FC = () => {
 
     setLoading(false);
     setRefreshing(false);
-  }, [todayIso, todayWeekday, nowHHMM]);
+  }, [todayIso, todayWeekday]);
 
   useEffect(() => {
     if (role === 'ADMIN') loadDashboard(false);
@@ -244,7 +245,7 @@ const AdminDashboard: React.FC = () => {
     const activeHodsList = hods.filter((h) => (h.account_status ?? 'ACTIVE') === 'ACTIVE');
     const disabledHodsList = hods.filter((h) => h.account_status === 'DISABLED');
     const unassignedBranches = activeBranches.filter(
-      (b) => !activeHodsList.some((h) => h.branch_id === b.id || (!h.branch_id && normKey(h.department) === normKey(b.branch_name) && (h.academic_level === b.academic_level || !h.academic_level)))
+      (b) => !activeHodsList.some((h) => h.branch_id === b.id || (!h.branch_id && normKey(h.department) !== 'desh' && normKey(h.department) === normKey(b.branch_name) && (h.academic_level === b.academic_level || !h.academic_level)))
     );
 
     if (serverSummary?.metrics) {
@@ -319,8 +320,9 @@ const AdminDashboard: React.FC = () => {
     const todayTotalLectures = todayTotalTheory + todayPracticals.length;
 
     // Upcoming Sessions: unlogged scheduled slots later today + future logged/scheduled dates
+    const currentHHMM = getCurrentHHMM();
     const upcomingTodaySlots = unloggedTodaySlots.filter(
-      (slot) => (slot.start_time ?? '').slice(0, 5) > nowHHMM
+      (slot) => (slot.start_time ?? '').slice(0, 5) > currentHHMM
     );
     const futureTheory = theorySessions.filter((s) => s.lecture_date > todayIso);
     const futurePracticals = practicals.filter((p) => p.practical_date > todayIso);
@@ -346,7 +348,7 @@ const AdminDashboard: React.FC = () => {
       upcomingSessions: upcomingCount,
       unassignedBranchesCount: unassignedBranches.length,
     };
-  }, [serverSummary, branches, students, faculty, hods, theorySessions, practicals, timetables, todayIso, todayWeekday, nowHHMM]);
+  }, [serverSummary, branches, students, faculty, hods, theorySessions, practicals, timetables, todayIso, todayWeekday]);
 
   // Single-pass O(F + S + T + P) Branch Comparison Matrix across Diploma & Degree
   const branchComparison = useMemo(() => {
@@ -413,6 +415,7 @@ const AdminDashboard: React.FC = () => {
             (h.account_status ?? 'ACTIVE') === 'ACTIVE' &&
             (h.branch_id === branch.id ||
               (!h.branch_id &&
+                normKey(h.department) !== 'desh' &&
                 normKey(h.department) === normKey(branch.branch_name) &&
                 (!h.academic_level || h.academic_level === branch.academic_level)))
         );

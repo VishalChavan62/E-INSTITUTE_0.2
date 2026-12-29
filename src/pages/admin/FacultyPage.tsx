@@ -38,6 +38,7 @@ import {
   lookupExistingStaffByEmail,
   provisionHodStaffAccount,
 } from '../../lib/staffProvisioning';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
 import { StatCard } from '../../components/ui/DashboardCard';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import {
@@ -230,6 +231,7 @@ export const FacultyList: React.FC = () => {
     }
     // Keep portal profiles synchronized when deleting a provisioned faculty user
     await supabase.from('profiles').delete().eq('id', deleteTarget.id);
+    invalidateCurrentFacultyContextCache();
     setDeleting(false);
     const deletedName = deleteTarget.name;
     setDeleteTarget(null);
@@ -929,6 +931,7 @@ export const FacultyForm: React.FC = () => {
               async (patch) => await supabase.from('faculty').update(patch).eq('id', lookup.facultyId!)
             );
           }
+          invalidateCurrentFacultyContextCache();
           navigate('/admin/faculty');
         } finally {
           submitLockRef.current = false;
@@ -986,6 +989,7 @@ export const FacultyForm: React.FC = () => {
           await supabase.from('profiles').update({ account_status: 'DISABLED' }).eq('id', provRes.userId);
         }
 
+        invalidateCurrentFacultyContextCache();
         setPassword('');
         setConfirmPassword('');
         navigate('/admin/faculty');
@@ -1063,6 +1067,7 @@ export const FacultyForm: React.FC = () => {
           .ilike('email', originalEmail.trim().toLowerCase());
       }
 
+      invalidateCurrentFacultyContextCache();
       navigate('/admin/faculty');
     } finally {
       submitLockRef.current = false;

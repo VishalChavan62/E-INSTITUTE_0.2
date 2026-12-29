@@ -35,8 +35,10 @@ import {
   HodBranchScope,
   matchesHodRecordScope,
   mutateWithOptionalScope,
+  resolveHodTargetBranch,
 } from '../../lib/hodHelpers';
 import { fetchActiveSubjectAllocationsSafe } from '../../lib/subjectHelpers';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
 import PasswordStrengthMeter from '../../components/common/PasswordStrengthMeter';
 import PasswordResetModal from '../../components/common/PasswordResetModal';
@@ -68,6 +70,7 @@ export interface StaffRow {
   name: string;
   email: string;
   department: string | null;
+  branch_id?: string | null;
   role: StaffRole;
   account_status?: string | null;
   mobile?: string;
@@ -81,6 +84,7 @@ export const HodFacultyList: React.FC = () => {
   const [rows, setRows] = useState<StaffRow[]>([]);
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -88,6 +92,8 @@ export const HodFacultyList: React.FC = () => {
   const [filterRole, setFilterRole] = useState<'ALL' | 'FACULTY' | 'LAB_ASSISTANT'>('ALL');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StaffRow | null>(null);
+  const [removeBranchOptions, setRemoveBranchOptions] = useState<BranchRow[]>([]);
+  const [removeBranchId, setRemoveBranchId] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [passwordResetTarget, setPasswordResetTarget] = useState<PasswordResetTarget | null>(null);
@@ -122,11 +128,8 @@ export const HodFacultyList: React.FC = () => {
       return r;
     };
 
-    const [branchFacRes, allFacRes, profRes] = await Promise.all([
+    const [branchFacRes, profRes] = await Promise.all([
       fetchHodBranchFaculty(scope, branchList),
-      fetchAllPages<{ id: string; email: string; department: string | null; branch_id?: string | null; academic_level?: string | null }>((from, to) =>
-        supabase.from('faculty').select('id,email,department,branch_id,academic_level').order('id').range(from, to)
-      ),
       fetchScopedProfiles(),
     ]);
 
@@ -139,7 +142,7 @@ export const HodFacultyList: React.FC = () => {
     const scopedFaculty = branchFacRes.faculty;
     const assignedOtherDeptIds = new Set<string>();
     const assignedOtherDeptEmails = new Set<string>();
-    allFacRes.data.forEach((row) => {
+    branchFacRes.allFaculty.forEach((row) => {
       const hasAssignment = Boolean(row.department?.trim() || row.branch_id || row.academic_level);
       if (hasAssignment && !matchesHodRecordScope(row, scope, branchList)) {
         assignedOtherDeptIds.add(row.id);
@@ -178,6 +181,7 @@ export const HodFacultyList: React.FC = () => {
         name: f.name || 'Unnamed',
         email: f.email,
         department: isPrimaryInScope ? f.department : scope.branchName,
+        branch_id: isPrimaryInScope ? (f.branch_id ?? null) : null,
         role: roleVal,
         account_status: mergedStatus,
         created_at: f.created_at ?? undefined,
@@ -273,6 +277,31 @@ export const HodFacultyList: React.FC = () => {
 
       setDeletingId(null);
       setDeleteError(null);
+      if (hodScope?.isGroupHod) {
+        const groupBranches = hodScope.assignedBranches ?? [];
+        const groupBranchIds = new Set(groupBranches.map((b) => b.id));
+        const fbRes = await supabase
+          .from('faculty_branches')
+          .select('branch_id,status')
+          .eq('faculty_id', staff.id);
+        if (fbRes.error) {
+          setError(sanitizeErrorMessage(fbRes.error, 'Unable to verify faculty branch assignments.'));
+          setDeletingId(null);
+          return;
+        }
+        const matchingIds = new Set<string>(
+          (fbRes.data ?? [])
+            .filter((r: any) => String(r.status ?? 'ACTIVE').toUpperCase() === 'ACTIVE' && groupBranchIds.has(r.branch_id))
+            .map((r: any) => String(r.branch_id))
+        );
+        if (staff.branch_id && groupBranchIds.has(staff.branch_id)) matchingIds.add(staff.branch_id);
+        const opts = groupBranches.filter((b) => matchingIds.has(b.id));
+        setRemoveBranchOptions(opts);
+        setRemoveBranchId(opts.length === 1 ? opts[0].id : (staff.branch_id && matchingIds.has(staff.branch_id) ? staff.branch_id : ''));
+      } else {
+        setRemoveBranchOptions([]);
+        setRemoveBranchId(hodScope?.branchId ?? staff.branch_id ?? '');
+      }
       setDeleteTarget(staff);
     } catch (err: any) {
       setError(sanitizeErrorMessage(err, 'Failed to verify dependencies before deletion.'));
@@ -285,34 +314,39 @@ export const HodFacultyList: React.FC = () => {
     setDeletingId(deleteTarget.id);
     setDeleteError(null);
     try {
-      const { data: rpcRes, error: rpcErr } = await supabase.rpc('hod_remove_faculty_from_my_branch', {
-        p_faculty_id: deleteTarget.id,
-      });
+      const targetBranchId = hodScope?.isGroupHod
+        ? (removeBranchId || deleteTarget.branch_id || null)
+        : (hodScope?.branchId ?? deleteTarget.branch_id ?? null);
+      if (hodScope?.isGroupHod && !targetBranchId) {
+        throw new Error('Select the specific DESH branch to unassign this faculty member from.');
+      }
+      const rpcPayload: Record<string, unknown> = { p_faculty_id: deleteTarget.id };
+      if (targetBranchId) rpcPayload.p_target_branch_id = targetBranchId;
+
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('hod_remove_faculty_from_my_branch', rpcPayload);
       if (!rpcErr) {
+        invalidateCurrentFacultyContextCache();
         const mode = (rpcRes as { mode?: string } | null)?.mode;
         setSuccessMsg(
-          mode === 'unassigned_branch'
-            ? `"${deleteTarget.name}" unassigned from your branch. Their multi-branch login remains active for other assigned branches.`
-            : `${deleteTarget.name} removed successfully.`
+          mode === 'unassigned_branch' || mode === 'unassigned_last_branch'
+            ? `"${deleteTarget.name}" unassigned from this branch. Their account and other branch assignments remain intact.`
+            : mode === 'already_removed'
+              ? `"${deleteTarget.name}" was already removed from this branch.`
+              : `${deleteTarget.name} unassigned successfully.`
         );
         setDeleteTarget(null);
+        setRemoveBranchOptions([]);
+        setRemoveBranchId('');
         loadData();
         return;
       }
 
-      if (!isRpcMissingError(rpcErr, 'hod_remove_faculty_from_my_branch')) {
-        throw rpcErr;
+      if (isRpcMissingError(rpcErr, 'hod_remove_faculty_from_my_branch')) {
+        throw new Error('Safe branch-only removal service (Migration 048/049) is not deployed. Removal cancelled to protect multi-branch faculty accounts.');
       }
-
-      const { error: facDelErr } = await supabase.from('faculty').delete().eq('id', deleteTarget.id);
-      if (facDelErr) throw facDelErr;
-      const { error: profDelErr } = await supabase.from('profiles').delete().eq('id', deleteTarget.id);
-      if (profDelErr) throw profDelErr;
-      setSuccessMsg(`${deleteTarget.name} removed successfully.`);
-      setDeleteTarget(null);
-      loadData();
+      throw rpcErr;
     } catch (err: any) {
-      setDeleteError(sanitizeErrorMessage(err, 'Failed to delete record.'));
+      setDeleteError(sanitizeErrorMessage(err, 'Failed to remove faculty from branch.'));
     } finally {
       setDeletingId(null);
     }
@@ -621,6 +655,8 @@ export const HodFacultyList: React.FC = () => {
         open={!!deleteTarget}
         onClose={() => {
           setDeleteTarget(null);
+          setRemoveBranchOptions([]);
+          setRemoveBranchId('');
           setDeleteError(null);
         }}
         onConfirm={confirmDelete}
@@ -633,8 +669,30 @@ export const HodFacultyList: React.FC = () => {
         confirmLabel={deleteTarget?.isMultiBranchSecondary ? 'Unassign from Branch' : 'Remove Staff'}
         variant="danger"
         loading={!!deleteTarget && deletingId === deleteTarget.id}
+        confirmDisabled={Boolean(hodScope?.isGroupHod && !removeBranchId && !deleteTarget?.branch_id)}
         error={deleteError}
-      />
+      >
+        {hodScope?.isGroupHod && removeBranchOptions.length > 0 && (
+          <div>
+            <label htmlFor="hod-remove-branch-select" className="form-label">
+              Target DESH Branch to Unassign *
+            </label>
+            <select
+              id="hod-remove-branch-select"
+              value={removeBranchId}
+              onChange={(e) => setRemoveBranchId(e.target.value)}
+              className="w-full"
+            >
+              <option value="">Select branch…</option>
+              {removeBranchOptions.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.academic_level} · {b.branch_name} ({b.branch_code})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </ConfirmDialog>
 
       {
         resetAuditLogs.length > 0 && (
@@ -706,6 +764,7 @@ export const HodFacultyForm: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [checkingExisting, setCheckingExisting] = useState(false);
@@ -730,7 +789,14 @@ export const HodFacultyForm: React.FC = () => {
       }
       setCheckingExisting(true);
       try {
-        const res = await hodInspectOrAssignExistingFaculty(emailCheck.value, false);
+        const targetBr = hodScope ? resolveHodTargetBranch(hodScope, selectedBranchId) : null;
+        const res = await hodInspectOrAssignExistingFaculty(
+          emailCheck.value,
+          false,
+          undefined,
+          supabase,
+          targetBr?.id ?? null
+        );
         setExistingFacultyCheck(res);
         if (res.status === 'existing_available') {
           if (res.name && !name.trim()) setName(res.name);
@@ -740,7 +806,7 @@ export const HodFacultyForm: React.FC = () => {
         setCheckingExisting(false);
       }
     },
-    [id, staffRole, name]
+    [id, staffRole, name, hodScope, selectedBranchId]
   );
 
   useEffect(() => {
@@ -805,8 +871,14 @@ export const HodFacultyForm: React.FC = () => {
       return;
     }
 
-    if (!hodScope || hodScope.invalid || !hodScope.branchName) {
+    if (!hodScope || hodScope.invalid || (!hodScope.branchName && !hodScope.isGroupHod)) {
       setError(hodScope?.error || 'Your HOD account has no valid branch assignment. Contact Admin.');
+      return;
+    }
+
+    const targetBranch = resolveHodTargetBranch(hodScope, selectedBranchId);
+    if (!id && !targetBranch) {
+      setError('Please select one actual branch assigned to your DESH Group.');
       return;
     }
 
@@ -844,7 +916,9 @@ export const HodFacultyForm: React.FC = () => {
       return;
     }
 
-    const deptVal = sanitizeText(hodScope.branchName, 100);
+    const deptVal = sanitizeText(targetBranch?.branch_name ?? hodScope.branchName ?? '', 100);
+    const effectiveBranchId = targetBranch?.id ?? hodScope.branchId;
+    const effectiveAcademicLevel = targetBranch?.academic_level ?? hodScope.academicLevel;
 
     if (!id && !linkingExisting) {
       const pwCheck = validateStrongPassword(password, emailCheck.value);
@@ -867,7 +941,9 @@ export const HodFacultyForm: React.FC = () => {
           const assignedRes = await hodInspectOrAssignExistingFaculty(
             emailCheck.value,
             true,
-            nameCheck.value
+            nameCheck.value,
+            supabase,
+            effectiveBranchId
           );
 
           if (assignedRes.error || assignedRes.status === 'role_conflict' || assignedRes.status === 'not_found') {
@@ -900,8 +976,8 @@ export const HodFacultyForm: React.FC = () => {
               password,
               staffRole,
               department: deptVal,
-              branchId: hodScope?.branchId,
-              academicLevel: hodScope?.academicLevel,
+              branchId: effectiveBranchId,
+              academicLevel: effectiveAcademicLevel,
               mobile: mobileCheck.value,
             });
             if (!edgeFallbackRes.ok) {
@@ -923,8 +999,8 @@ export const HodFacultyForm: React.FC = () => {
             password,
             staffRole,
             department: deptVal,
-            branchId: hodScope?.branchId,
-            academicLevel: hodScope?.academicLevel,
+            branchId: effectiveBranchId,
+            academicLevel: effectiveAcademicLevel,
             mobile: mobileCheck.value,
           });
 
@@ -947,17 +1023,24 @@ export const HodFacultyForm: React.FC = () => {
           );
         }
       } else {
-        // ── UPDATE EXISTING STAFF ─────────────────────────────────────────────
+        // ── UPDATE EXISTING STAFF (never overwrite real primary branch w/ DESH/NULL) ──
+        const updatePayload: Record<string, unknown> = {
+          id,
+          name: nameCheck.value,
+          email: emailCheck.value,
+        };
+        if (!hodScope.isGroupHod) {
+          updatePayload.department = deptVal || null;
+        } else if (targetBranch) {
+          updatePayload.department = targetBranch.branch_name;
+        }
         const facRes = await mutateWithOptionalScope(
-          {
-            id,
-            name: nameCheck.value,
-            email: emailCheck.value,
-            department: deptVal || null,
-          },
-          { branchId: hodScope?.branchId, academicLevel: hodScope?.academicLevel },
+          updatePayload,
+          hodScope.isGroupHod && !targetBranch
+            ? { branchId: undefined, academicLevel: undefined }
+            : { branchId: effectiveBranchId, academicLevel: effectiveAcademicLevel },
           async (payload) =>
-            await supabase.from('faculty').upsert(payload, { onConflict: 'id' })
+            await supabase.from('faculty').update(payload).eq('id', id)
         );
         const facUpdateErr = facRes.error;
 
@@ -976,6 +1059,7 @@ export const HodFacultyForm: React.FC = () => {
           return;
         }
 
+        invalidateCurrentFacultyContextCache();
         setRedirecting(true);
         setSuccessMsg('Staff member details updated successfully.');
       }
@@ -1166,9 +1250,19 @@ export const HodFacultyForm: React.FC = () => {
           </div>
         )}
 
-        {/* Department (Locked to HOD Branch) */}
+        {/* Department (Locked to HOD Branch, or explicit 11-branch picker for DESH Group HOD) */}
         {hodScope ? (
-          <LockedHodBranchField id="hod-staff-dept" scope={hodScope} label="Department / Branch *" />
+          <LockedHodBranchField
+            id="hod-staff-dept"
+            scope={hodScope}
+            label="Department / Branch *"
+            selectedBranchId={selectedBranchId}
+            onBranchChange={(bid) => {
+              setSelectedBranchId(bid);
+              setExistingFacultyCheck(null);
+            }}
+            required={Boolean(hodScope.isGroupHod && !id)}
+          />
         ) : (
           <div className="rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] px-3.5 py-2.5 text-xs text-[#64748B] dark:border-[#1E3A8A] dark:bg-[#111B40] dark:text-[#8294BC]">
             Loading branch scope...

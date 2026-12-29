@@ -6,6 +6,9 @@ import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { isValidUuid, sanitizeErrorMessage, validateEmail } from '../../lib/security';
 import { invokeEdgeWithResilience } from '../../lib/edgeInvokeHelper';
+import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
+import { invalidateCurrentStudentProfileCache } from '../../lib/studentHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import { LoadingSkeleton } from '../../components/ui/FeedbackStates';
 
@@ -128,6 +131,9 @@ const UserEdit: React.FC = () => {
         return;
       }
 
+      invalidateCurrentHodScopeCache();
+      invalidateCurrentFacultyContextCache();
+      invalidateCurrentStudentProfileCache();
       navigate('/admin/users');
     } catch (err) {
       setError(sanitizeErrorMessage(err, 'Failed to communicate with user management service.'));

@@ -11,7 +11,8 @@ import {
   uploadToStorage,
 } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
-import { formatSubjectOptionLabel } from '../../lib/subjectHelpers';
+import { formatSubjectOptionLabel, mutateWithOptionalFields } from '../../lib/subjectHelpers';
+import { isMissingColumnError } from '../../lib/adminHelpers';
 import PageHeader from '../../components/ui/PageHeader';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
@@ -24,9 +25,10 @@ const FacultyCourseFilesPage: React.FC = () => {
 
   const [title, setTitle] = useState('');
   const [documentType, setDocumentType] = useState<'LAB_DOCUMENT' | 'TEACHING_PLAN' | 'OTHER'>('LAB_DOCUMENT');
-  const [subjectName, setSubjectName] = useState('');
+  const [selectedAllocationId, setSelectedAllocationId] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadingRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -51,17 +53,29 @@ const FacultyCourseFilesPage: React.FC = () => {
     setFacultyId(ctx.facultyId);
     setAllocations(ctx.allocations);
     if (ctx.allocations.length > 0) {
-      setSubjectName((prev) => prev || ctx.allocations[0].subject_name);
+      setSelectedAllocationId((prev) =>
+        ctx.allocations.some((a) => a.id === prev) ? prev : ctx.allocations[0].id
+      );
+    } else {
+      setSelectedAllocationId('');
     }
 
-    const { data, error: fetchErr } = await supabase
+    let fetchRes: { data: any[] | null; error: any } = await supabase
       .from('course_files')
-      .select('id,title,document_type,subject_name,file_url,created_at')
+      .select('id,title,document_type,subject_name,subject_id,branch_id,academic_level,semester,class_name,file_url,created_at')
       .eq('faculty_id', ctx.facultyId)
       .order('created_at', { ascending: false });
 
-    if (fetchErr) setError(sanitizeErrorMessage(fetchErr, 'Failed to load course documents.'));
-    else setFiles(data ?? []);
+    if (fetchRes.error && isMissingColumnError(fetchRes.error)) {
+      fetchRes = await supabase
+        .from('course_files')
+        .select('id,title,document_type,subject_name,file_url,created_at')
+        .eq('faculty_id', ctx.facultyId)
+        .order('created_at', { ascending: false });
+    }
+
+    if (fetchRes.error) setError(sanitizeErrorMessage(fetchRes.error, 'Failed to load course documents.'));
+    else setFiles(fetchRes.data ?? []);
     setLoading(false);
   }, [user?.email]);
 
@@ -71,11 +85,14 @@ const FacultyCourseFilesPage: React.FC = () => {
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!facultyId || !file || !subjectName) {
-      setError('Title, subject, and file are required.');
+    if (uploadingRef.current || uploading) return;
+    const selectedAlloc = allocations.find((a) => a.id === selectedAllocationId) ?? null;
+    if (!facultyId || !file || !selectedAlloc) {
+      setError('Title, authorized subject allocation, and file are required.');
       return;
     }
 
+    uploadingRef.current = true;
     setUploading(true);
     setError(null);
     setSuccess(null);
@@ -84,17 +101,26 @@ const FacultyCourseFilesPage: React.FC = () => {
       const cleanTitle = sanitizeText(title, 150);
       if (!cleanTitle) {
         setError('Document title is required.');
-        setUploading(false);
         return;
       }
       uploadedFileUrl = await uploadToStorage('course-files', file);
-      const { error: insErr } = await supabase.from('course_files').insert({
-        faculty_id: facultyId,
-        title: cleanTitle,
-        document_type: documentType,
-        subject_name: subjectName,
-        file_url: uploadedFileUrl,
-      });
+      const { error: insErr } = await mutateWithOptionalFields(
+        {
+          faculty_id: facultyId,
+          title: cleanTitle,
+          document_type: documentType,
+          subject_name: selectedAlloc.subject_name,
+          file_url: uploadedFileUrl,
+        },
+        {
+          branch_id: selectedAlloc.branch_id ?? null,
+          academic_level: selectedAlloc.academic_level ?? null,
+          semester: selectedAlloc.semester || null,
+          subject_id: selectedAlloc.subject_id ?? null,
+          class_name: selectedAlloc.class_name || null,
+        },
+        async (finalPayload) => await supabase.from('course_files').insert(finalPayload)
+      );
       if (insErr) throw insErr;
       uploadedFileUrl = null;
 
@@ -109,42 +135,46 @@ const FacultyCourseFilesPage: React.FC = () => {
       }
       setError(sanitizeErrorMessage(err, 'Failed to upload course file.'));
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
     }
   };
 
   const confirmDelete = async () => {
-    if (deleting || !deleteTarget) return;
+    if (deleting || !deleteTarget || !facultyId) return;
     setDeleting(true);
     setDeleteError(null);
     const fileToRemove = deleteTarget.file_url;
-    const { error: delErr } = await supabase.from('course_files').delete().eq('id', deleteTarget.id);
+    const { error: delErr } = await supabase
+      .from('course_files')
+      .delete()
+      .eq('id', deleteTarget.id)
+      .eq('faculty_id', facultyId);
     setDeleting(false);
     if (delErr) {
       setDeleteError(sanitizeErrorMessage(delErr, 'Failed to delete course document.'));
       return;
     }
+    let storageWarn: string | null = null;
     if (fileToRemove && !String(fileToRemove).startsWith('http')) {
-      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => { });
+      const { error: rmErr } = await supabase.storage.from('e-institute-files').remove([fileToRemove]);
+      if (rmErr) storageWarn = 'Record deleted, but storage file cleanup reported an error.';
     }
     setDeleteTarget(null);
-    setSuccess('Course document deleted.');
+    setSuccess(storageWarn || 'Course document deleted.');
     loadData();
   };
 
   if (role !== 'FACULTY') return <p className="alert-error">Access denied.</p>;
 
-  const uniqueSubjects = Array.from(
-    allocations.reduce((map, a) => {
-      if (!map.has(a.subject_name)) {
-        map.set(
-          a.subject_name,
-          formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type)
-        );
-      }
-      return map;
-    }, new Map<string, string>()).entries()
-  );
+  const allocationOptions = allocations.map((a) => {
+    const levelTag = a.academic_level === 'DEGREE' ? '[Deg] ' : a.academic_level === 'DIPLOMA' ? '[Dip] ' : '';
+    const subLabel = formatSubjectOptionLabel(a.subject_name, a.subject_code, a.subject_type);
+    const meta = [a.branch, a.semester ? `Sem ${a.semester}` : '', a.class_name ? `Class ${a.class_name}` : '']
+      .filter(Boolean)
+      .join(' · ');
+    return { id: a.id, label: `${levelTag}${subLabel}${meta ? ` — ${meta}` : ''}` };
+  });
 
   return (
     <div className="space-y-6">
@@ -187,17 +217,17 @@ const FacultyCourseFilesPage: React.FC = () => {
             </select>
           </div>
           <div>
-            <label htmlFor="course-file-subject" className="form-label">Subject *</label>
+            <label htmlFor="course-file-subject" className="form-label">Subject Allocation *</label>
             <select
               id="course-file-subject"
               required
-              value={subjectName}
-              onChange={(e) => setSubjectName(e.target.value)}
+              value={selectedAllocationId}
+              onChange={(e) => setSelectedAllocationId(e.target.value)}
               className="w-full"
             >
-              <option value="">Select Subject</option>
-              {uniqueSubjects.map(([name, label]) => (
-                <option key={name} value={name}>{label}</option>
+              <option value="">Select Subject Allocation</option>
+              {allocationOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>{opt.label}</option>
               ))}
             </select>
           </div>
@@ -241,17 +271,27 @@ const FacultyCourseFilesPage: React.FC = () => {
                 <th scope="col">Title</th>
                 <th scope="col">Type</th>
                 <th scope="col">Subject</th>
+                <th scope="col">Scope</th>
                 <th scope="col" className="no-print text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {files.map((f) => (
+              {files.map((f) => {
+                const scopeParts = [
+                  f.academic_level ? String(f.academic_level) : '',
+                  f.semester ? `Sem ${f.semester}` : '',
+                  f.class_name ? `Class ${f.class_name}` : '',
+                ].filter(Boolean);
+                return (
                 <tr key={f.id}>
                   <td className="font-semibold text-[#0B122C] dark:text-[#F4F7FF]">{f.title}</td>
                   <td>
                     <span className="badge-amethyst">{f.document_type.replace('_', ' ')}</span>
                   </td>
                   <td className="text-[#475569] dark:text-[#B8C7E8]">{f.subject_name}</td>
+                  <td className="text-xs text-[#64748B] dark:text-[#8294BC]">
+                    {scopeParts.length > 0 ? scopeParts.join(' · ') : 'Legacy'}
+                  </td>
                   <td className="no-print space-x-3 whitespace-nowrap text-right">
                     <div className="inline-flex items-center justify-end gap-1">
                       <button
@@ -295,7 +335,8 @@ const FacultyCourseFilesPage: React.FC = () => {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

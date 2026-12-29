@@ -467,7 +467,7 @@ Deno.serve(async (req: Request) => {
       } else if (facBranchId && hodBranchId) {
         branchAuthorized = facBranchId === hodBranchId;
       } else if (facDept && hodDept && facDept === hodDept.toLowerCase()) {
-        branchAuthorized = !facLevel || !hodNormLevel || facLevel === hodNormLevel;
+        branchAuthorized = Boolean(facLevel && hodNormLevel && facLevel === hodNormLevel);
       }
 
       if (!branchAuthorized) {
@@ -484,10 +484,42 @@ Deno.serve(async (req: Request) => {
             const fbDept = String(fb.department ?? '').trim().toLowerCase();
             const fbLevel = fb.academic_level ? String(fb.academic_level).trim().toUpperCase() : null;
             return Boolean(
-              fbDept && hodDept && fbDept === hodDept.toLowerCase() && (!fbLevel || !hodNormLevel || fbLevel === hodNormLevel)
+              fbDept && hodDept && fbDept === hodDept.toLowerCase() && fbLevel && hodNormLevel && fbLevel === hodNormLevel
             );
           }
         );
+      }
+
+      // DESH Group HOD semester scope: deny reset if faculty holds ONLY Sem 3-8 active allocations inside group branches
+      if (branchAuthorized && hodIsGroup) {
+        const { data: groupAllocs } = await supabaseAdmin
+          .from('subject_allocations')
+          .select('branch_id, semester, status')
+          .eq('faculty_id', targetFac.id)
+          .in('branch_id', Array.from(hodAllowedBranchIds));
+        const activeGroupAllocs = (groupAllocs ?? []).filter(
+          (a: { status?: string | null }) => String(a.status ?? 'ACTIVE').trim().toUpperCase() === 'ACTIVE'
+        );
+        if (activeGroupAllocs.length > 0) {
+          const hasFyAlloc = activeGroupAllocs.some((a: { semester?: string | null }) => {
+            const m = /^(?:sem(?:ester)?[\s_-]*)?0*([1-8])$/i.exec(String(a.semester ?? '').trim());
+            return m ? Number(m[1]) <= 2 : false;
+          });
+          if (!hasFyAlloc) {
+            await recordAudit({
+              targetUserId: targetFac.id,
+              targetEmail: targetFac.email,
+              branchId: facBranchId,
+              department: targetFac.department,
+              status: 'DENIED',
+              reason: 'DESH Group HOD password reset blocked for non-FY faculty.',
+            });
+            return jsonResponse(
+              { error: 'Access denied: DESH Group HOD can reset passwords only for First Year (Sem 1-2) faculty.' },
+              403
+            );
+          }
+        }
       }
 
       if (!branchAuthorized) {
@@ -946,12 +978,11 @@ Deno.serve(async (req: Request) => {
     const mergedBranchIds = Array.from(new Set([...resolvedExistingAssignedBranchIds, ...targetBranchIds]));
     const primaryBid = resolvedExistingPrimaryBranchId ?? resolvedBranchId ?? mergedBranchIds[0];
 
-    const { data: existingProfRow } = await supabaseAdmin
-      .from('profiles')
-      .select('account_status')
-      .eq('id', resolvedExistingUserId)
-      .maybeSingle();
-    await supabaseAdmin.from('profiles').upsert(
+    const [{ data: existingProfRow }, { data: existingFacRow }] = await Promise.all([
+      supabaseAdmin.from('profiles').select('account_status').eq('id', resolvedExistingUserId).maybeSingle(),
+      supabaseAdmin.from('faculty').select('department, academic_level, branch_id, employee_id, account_status').eq('id', resolvedExistingUserId).maybeSingle(),
+    ]);
+    const { error: pUpdErr } = await supabaseAdmin.from('profiles').upsert(
       {
         id: resolvedExistingUserId,
         email,
@@ -960,19 +991,25 @@ Deno.serve(async (req: Request) => {
       },
       { onConflict: 'id' }
     );
-    await supabaseAdmin.from('faculty').upsert(
+    if (pUpdErr) {
+      return jsonResponse({ error: sanitizeServerError(pUpdErr, 'Failed to sync existing faculty profile.') }, 500);
+    }
+    const { error: fUpdErr } = await supabaseAdmin.from('faculty').upsert(
       {
         id: resolvedExistingUserId,
         name: displayName,
         email,
-        department: resolvedDepartment,
-        academic_level: resolvedLevel,
-        branch_id: primaryBid,
-        employee_id: employeeId,
-        account_status: accountStatus,
+        department: existingFacRow?.department ?? resolvedDepartment,
+        academic_level: existingFacRow?.academic_level ?? resolvedLevel,
+        branch_id: existingFacRow?.branch_id ?? primaryBid,
+        employee_id: existingFacRow?.employee_id ?? employeeId,
+        account_status: existingFacRow?.account_status ?? accountStatus,
       },
       { onConflict: 'id' }
     );
+    if (fUpdErr) {
+      return jsonResponse({ error: sanitizeServerError(fUpdErr, 'Failed to sync existing faculty directory record.') }, 500);
+    }
 
     const { error: assignErr } = await supabaseAdmin.rpc('admin_assign_faculty_branches', {
       p_faculty_id: resolvedExistingUserId,
@@ -988,7 +1025,7 @@ Deno.serve(async (req: Request) => {
           .eq('id', bid)
           .maybeSingle();
         if (brRow) {
-          await supabaseAdmin.from('faculty_branches').upsert(
+          const { error: fbErr } = await supabaseAdmin.from('faculty_branches').upsert(
             {
               faculty_id: resolvedExistingUserId,
               branch_id: brRow.id,
@@ -999,6 +1036,9 @@ Deno.serve(async (req: Request) => {
             },
             { onConflict: 'faculty_id,branch_id' }
           );
+          if (fbErr) {
+            return jsonResponse({ error: sanitizeServerError(fbErr, 'Failed to assign faculty branch mapping.') }, 500);
+          }
         }
       }
     }

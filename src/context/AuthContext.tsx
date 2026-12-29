@@ -2,7 +2,7 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { Session, User } from '@supabase/supabase-js';
-import { clearTransientAuthStorage, formatPostgrestFilterValue, isSessionTokenValid } from '../lib/security';
+import { clearTransientAuthStorage, escapeLikePattern, formatPostgrestFilterValue, isSessionTokenValid } from '../lib/security';
 import { invalidateAllReferenceCaches } from '../lib/referenceCache';
 
 export type Role =
@@ -68,9 +68,13 @@ export const normalizeInstitutionalRole = (rawRole: unknown): Role | null => {
 };
 
 const fetchUserAccessState = async (userId: string): Promise<UserAccessState> => {
-  // Fast single-round-trip RPC path (enabled by migration 038); gracefully falls back when absent
+  // Fast single-round-trip RPC path (enabled by migration 038) overlapped with local JWT AAL check
   try {
-    const { data: rpcData, error: rpcErr } = await supabase.rpc('get_my_access_state');
+    const [rpcRes, aalRes] = await Promise.all([
+      supabase.rpc('get_my_access_state'),
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({ data: null })),
+    ]);
+    const { data: rpcData, error: rpcErr } = rpcRes;
     if (!rpcErr && rpcData && typeof rpcData === 'object') {
       const row = rpcData as {
         role?: string;
@@ -79,17 +83,10 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
       };
       const parsedRpcRole = normalizeInstitutionalRole(row.role);
       if (parsedRpcRole) {
-        let mfaRequired = false;
-        if (!row.disabled) {
-          try {
-            const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-            if (aalData && aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
-              mfaRequired = true;
-            }
-          } catch {
-            mfaRequired = false;
-          }
-        }
+        const aalData = aalRes?.data ?? null;
+        const mfaRequired =
+          !row.disabled &&
+          Boolean(aalData && aalData.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2');
         return {
           role: parsedRpcRole,
           disabled: Boolean(row.disabled),
@@ -130,11 +127,12 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
   );
 
   if (!disabled && parsedRole === 'HOD') {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(profile.email) : '';
+    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
     const { data: hodRow, error: hodErr } = await supabase
       .from('hods')
-      .select('account_status')
+      .select('account_status,user_id')
       .or(safeEmail ? `user_id.eq.${userId},email.ilike.${safeEmail}` : `user_id.eq.${userId}`)
+      .order('user_id', { ascending: true, nullsFirst: false })
       .limit(1)
       .maybeSingle();
 
@@ -146,34 +144,40 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
       disabled = true;
     }
   } else if (!disabled && (parsedRole === 'FACULTY' || parsedRole === 'LAB_ASSISTANT')) {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(profile.email) : '';
+    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
     const { data: facRow, error: facErr } = await supabase
       .from('faculty')
-      .select('account_status')
+      .select('account_status,id')
       .or(safeEmail ? `id.eq.${userId},email.ilike.${safeEmail}` : `id.eq.${userId}`)
-      .limit(1)
-      .maybeSingle();
+      .limit(2);
+
+    const matchedFac = Array.isArray(facRow)
+      ? facRow.find((r) => r.id === userId) ?? facRow[0] ?? null
+      : null;
 
     if (
       !facErr &&
-      facRow &&
-      ['DISABLED', 'INACTIVE'].includes(String(facRow.account_status ?? 'ACTIVE').trim().toUpperCase())
+      matchedFac &&
+      ['DISABLED', 'INACTIVE'].includes(String(matchedFac.account_status ?? 'ACTIVE').trim().toUpperCase())
     ) {
       disabled = true;
     }
   } else if (!disabled && parsedRole === 'STUDENT') {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(profile.email) : '';
+    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
     const { data: stuRow, error: stuErr } = await supabase
       .from('students')
-      .select('status')
-      .or(safeEmail ? `user_id.eq.${userId},email.ilike.${safeEmail}` : `user_id.eq.${userId}`)
-      .limit(1)
-      .maybeSingle();
+      .select('status,user_id')
+      .or(safeEmail ? `user_id.eq.${userId},and(user_id.is.null,email.ilike.${safeEmail})` : `user_id.eq.${userId}`)
+      .limit(2);
+
+    const matchedStu = Array.isArray(stuRow)
+      ? stuRow.find((r) => r.user_id === userId) ?? stuRow[0] ?? null
+      : null;
 
     if (
       !stuErr &&
-      stuRow &&
-      ['DISABLED', 'INACTIVE'].includes(String(stuRow.status ?? 'ACTIVE').trim().toUpperCase())
+      matchedStu &&
+      ['DISABLED', 'INACTIVE'].includes(String(matchedStu.status ?? 'ACTIVE').trim().toUpperCase())
     ) {
       disabled = true;
     }
@@ -346,6 +350,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           } else {
             await supabase.auth.signOut().catch(() => { });
             clearTransientAuthStorage();
+            invalidateAllReferenceCaches();
             activeSession = null;
           }
         }
@@ -357,6 +362,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           if (userErr && isAuthRejectionError(userErr)) {
             await supabase.auth.signOut().catch(() => { });
             clearTransientAuthStorage();
+            invalidateAllReferenceCaches();
             activeSession = null;
           } else if (userData?.user) {
             setUser(userData.user);
@@ -403,6 +409,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!isSessionTokenValid(nextSession)) {
         accessSeqRef.current += 1;
         pendingAccessRef.current = null;
+        invalidateAllReferenceCaches();
         userIdRef.current = null;
         roleRef.current = null;
         lastVerifiedUserRef.current = null;
@@ -441,25 +448,67 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       const sameActiveUser = Boolean(userIdRef.current && nextSession.user?.id === userIdRef.current && roleRef.current);
       if (sameActiveUser) {
-        applyAccessState(nextSession);
+        const withinFreshWindow =
+          event === 'SIGNED_IN' &&
+          lastVerifiedUserRef.current === nextSession.user?.id &&
+          Date.now() - lastVerifiedAtRef.current < 30_000;
+        setSession(nextSession);
+        if (!withinFreshWindow) {
+          applyAccessState(nextSession);
+        }
         return;
       }
 
+      if (userIdRef.current && nextSession.user?.id !== userIdRef.current) {
+        invalidateAllReferenceCaches();
+      }
       setLoading(true);
       applyAccessState(nextSession).finally(() => {
         if (mountedRef.current) setLoading(false);
       });
     });
 
-    // Multi-tab logout & token eviction sync
+    // Multi-tab logout, token eviction & cross-tab account-switch sync
     const handleStorageSync = (e: StorageEvent) => {
-      if (e.key && e.key.includes('auth-token') && e.newValue === null) {
+      if (!e.key || !e.key.includes('auth-token')) return;
+      if (e.newValue === null) {
         accessSeqRef.current += 1;
+        pendingAccessRef.current = null;
         clearTransientAuthStorage();
+        invalidateAllReferenceCaches();
+        userIdRef.current = null;
+        roleRef.current = null;
+        lastVerifiedUserRef.current = null;
+        lastVerifiedAtRef.current = 0;
         setSession(null);
         setUser(null);
         setRole(null);
         setMustChangePassword(false);
+        setMfaRequired(false);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(e.newValue) as { user?: { id?: string } };
+        const nextUid = parsed?.user?.id ?? null;
+        if (nextUid && userIdRef.current && nextUid !== userIdRef.current) {
+          accessSeqRef.current += 1;
+          pendingAccessRef.current = null;
+          invalidateAllReferenceCaches();
+          roleRef.current = null;
+          lastVerifiedUserRef.current = null;
+          lastVerifiedAtRef.current = 0;
+          void supabase.auth.getSession().then(({ data }) => {
+            if (!mountedRef.current) return;
+            if (data.session?.user?.id === nextUid) {
+              setLoading(true);
+              applyAccessState(data.session, { force: true }).finally(() => {
+                if (mountedRef.current) setLoading(false);
+              });
+            }
+          });
+        }
+      } catch {
+        // Ignore malformed non-JSON storage updates
       }
     };
     window.addEventListener('storage', handleStorageSync);

@@ -70,7 +70,7 @@ const HodAdjustmentsReadOnlyView: React.FC = () => {
     const scope = await getCurrentHodScope(branches);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchId || !scope.branchName) {
+    if (scope.invalid || (!scope.branchId && !scope.isGroupHod) || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'HOD branch scope could not be resolved.');
       setRows([]);
       setLoading(false);
@@ -78,7 +78,7 @@ const HodAdjustmentsReadOnlyView: React.FC = () => {
     }
 
     const adjRes = await fetchFacultyAdjustmentsSafe({
-      branchId: scope.branchId,
+      branchId: scope.isGroupHod ? null : scope.branchId,
       includeCancelled: true,
     });
 
@@ -91,8 +91,13 @@ const HodAdjustmentsReadOnlyView: React.FC = () => {
     }
 
     const scoped = adjRes.data.filter((a) => {
-      if (a.branch_id && scope.branchId) return a.branch_id === scope.branchId;
       const tt = getSingleRel(a.timetable);
+      if (scope.isGroupHod) {
+        return tt
+          ? matchesHodRecordScope(tt, scope, branches)
+          : matchesHodRecordScope({ branch_id: a.branch_id, academic_level: a.academic_level }, scope, branches);
+      }
+      if (a.branch_id && scope.branchId) return a.branch_id === scope.branchId;
       return tt ? matchesHodRecordScope(tt, scope, branches) : false;
     });
     setRows(scoped);

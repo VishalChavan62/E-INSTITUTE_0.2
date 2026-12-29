@@ -13,7 +13,9 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   variant?: 'danger' | 'warning' | 'primary';
   loading?: boolean;
+  confirmDisabled?: boolean;
   error?: string | null;
+  children?: React.ReactNode;
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
@@ -26,7 +28,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel = 'Cancel',
   variant = 'danger',
   loading = false,
+  confirmDisabled = false,
   error = null,
+  children,
 }) => {
   const confirmButtonClass =
     variant === 'danger'
@@ -60,6 +64,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </p>
         </div>
 
+        {children}
+
         {error && (
           <div role="alert" className="alert-error text-xs">
             {error}
@@ -78,7 +84,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </button>
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || confirmDisabled}
             onClick={onConfirm}
             className={confirmButtonClass}
           >

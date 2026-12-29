@@ -71,7 +71,7 @@ const PracticalCompliancePanel: React.FC = () => {
     const scope = await getCurrentHodScope(branchRows);
     setHodScope(scope);
 
-    if (scope.invalid || !scope.branchId || !scope.branchName) {
+    if (scope.invalid || (!scope.branchId && !scope.isGroupHod) || (!scope.branchName && !scope.isGroupHod)) {
       setError(scope.error || 'HOD branch scope could not be resolved.');
       setDefaulters([]);
       setCompletions([]);
@@ -80,7 +80,7 @@ const PracticalCompliancePanel: React.FC = () => {
     }
 
     const [defRes, compRes] = await Promise.all([
-      fetchPracticalDefaultersSafe({ branchId: scope.branchId }),
+      fetchPracticalDefaultersSafe({ branchId: scope.isGroupHod ? null : scope.branchId }),
       fetchPracticalCompletionsSafe({ scheduledDate: checkDate }),
     ]);
 

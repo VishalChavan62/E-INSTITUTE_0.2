@@ -24,6 +24,7 @@ interface Classroom {
   name: string;
   capacity: number | null;
   department?: string | null;
+  branch_id?: string | null;
 }
 
 const HodClassroomsPage: React.FC = () => {
@@ -170,6 +171,7 @@ const HodClassroomsPage: React.FC = () => {
     setEditingId(c.id);
     setName(c.name);
     setCapacity(c.capacity != null ? String(c.capacity) : '');
+    setSelectedBranchId(c.branch_id ?? '');
     setError(null);
     setSuccess(null);
   };

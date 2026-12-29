@@ -37,6 +37,9 @@ import {
   normKey,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
+import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
+import { invalidateCurrentFacultyContextCache } from '../../lib/facultyHelpers';
+import { invalidateCurrentStudentProfileCache } from '../../lib/studentHelpers';
 
 interface DependencySummary {
   hods: number;
@@ -91,7 +94,7 @@ const BranchesPage: React.FC = () => {
     setLoading(true);
     setError(null);
     const [bRes, fRes, sRes, hRes] = await Promise.all([
-      fetchBranchesSafe(true),
+      fetchBranchesSafe(),
       fetchFacultySafe(),
       fetchStudentsSafe(),
       fetchHodsSafe(),
@@ -134,6 +137,7 @@ const BranchesPage: React.FC = () => {
             (h.account_status ?? 'ACTIVE') === 'ACTIVE' &&
             (h.branch_id === branch.id ||
               (!h.branch_id &&
+                normKey(h.department) !== 'desh' &&
                 normKey(h.department) === normKey(branch.branch_name) &&
                 (!h.academic_level || h.academic_level === branch.academic_level)))
         );
@@ -242,6 +246,9 @@ const BranchesPage: React.FC = () => {
     }
 
     invalidateBranchesCache();
+    invalidateCurrentHodScopeCache();
+    invalidateCurrentFacultyContextCache();
+    invalidateCurrentStudentProfileCache();
     setFormOpen(false);
     setSuccess(editingBranch ? `Updated branch "${cleanName}" (${formLevel}).` : `Created branch "${cleanName}" (${formLevel}).`);
     await loadData();
@@ -262,7 +269,7 @@ const BranchesPage: React.FC = () => {
     if (depErr) {
       const facCount = faculty.filter((f) => resolveRecordBranch({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department }, branches)?.id === branch.id).length;
       const stuCount = students.filter((s) => resolveRecordBranch({ branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch }, branches)?.id === branch.id).length;
-      const hodCount = hods.filter((h) => h.branch_id === branch.id || (!h.branch_id && normKey(h.department) === normKey(branch.branch_name) && (!h.academic_level || h.academic_level === branch.academic_level))).length;
+      const hodCount = hods.filter((h) => h.branch_id === branch.id || (!h.branch_id && normKey(h.department) !== 'desh' && normKey(h.department) === normKey(branch.branch_name) && (!h.academic_level || h.academic_level === branch.academic_level))).length;
       setDependencies({
         hods: hodCount,
         faculty: facCount,
@@ -293,6 +300,10 @@ const BranchesPage: React.FC = () => {
       setDeleteModalError(sanitizeErrorMessage(updErr, 'Unable to deactivate branch.'));
       return;
     }
+    invalidateBranchesCache();
+    invalidateCurrentHodScopeCache();
+    invalidateCurrentFacultyContextCache();
+    invalidateCurrentStudentProfileCache();
     setSuccess(`Branch "${deleteTarget.branch_name}" (${deleteTarget.academic_level}) was safely deactivated (historical records preserved).`);
     setDeleteTarget(null);
     await loadData();
@@ -309,6 +320,9 @@ const BranchesPage: React.FC = () => {
       return;
     }
     invalidateBranchesCache();
+    invalidateCurrentHodScopeCache();
+    invalidateCurrentFacultyContextCache();
+    invalidateCurrentStudentProfileCache();
     setSuccess(`Deleted branch "${deleteTarget.branch_name}" (${deleteTarget.academic_level}).`);
     setDeleteTarget(null);
     await loadData();
@@ -346,6 +360,9 @@ const BranchesPage: React.FC = () => {
       return;
     }
     invalidateBranchesCache();
+    invalidateCurrentHodScopeCache();
+    invalidateCurrentFacultyContextCache();
+    invalidateCurrentStudentProfileCache();
     setSuccess(`Added ${missing.length} standard branch record(s) cleanly.`);
     await loadData();
   };

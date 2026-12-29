@@ -50,6 +50,7 @@ const StudentDashboard: React.FC = () => {
 
   useEffect(() => {
     if (role !== 'STUDENT') return;
+    let cancelled = false;
     const loadDashboard = async () => {
       setLoading(true);
       setError(null);
@@ -57,6 +58,7 @@ const StudentDashboard: React.FC = () => {
         getCurrentStudentProfile(user?.email, user?.id),
         fetchSemestersSafe(),
       ]);
+      if (cancelled) return;
       setSemesters(semRes.data);
       if (res.error || !res.student) {
         setError(sanitizeErrorMessage(res.error, 'Student profile not found.'));
@@ -129,7 +131,7 @@ const StudentDashboard: React.FC = () => {
         fallbackAbsent = Number(s.absent_count ?? Math.max(0, fallbackTotal - fallbackPresent));
         fallbackPct =
           fallbackTotal > 0 ? Number(((fallbackPresent / fallbackTotal) * 100).toFixed(1)) : null;
-      } else if (!summaryRpcRes.error || isMissingRpcError(summaryRpcRes.error, 'get_student_attendance_summary') || summaryRpcRes.error) {
+      } else if (isMissingRpcError(summaryRpcRes.error, 'get_student_attendance_summary')) {
         const thRecRes = await supabase
           .from('theory_attendance_records')
           .select('status')
@@ -147,6 +149,7 @@ const StudentDashboard: React.FC = () => {
           fallbackAbsent = 0;
         }
       }
+      if (cancelled) return;
 
       if (annRes.error || defRes.error || ttRes.error) {
         setError(
@@ -161,8 +164,9 @@ const StudentDashboard: React.FC = () => {
             if (a.academic_level && stu.academic_level && String(a.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
             if (a.branch_id && stu.branch_id) {
               if (a.branch_id !== stu.branch_id) return false;
-            } else if (a.branch && String(a.branch).trim().toLowerCase() !== stu.branch.trim().toLowerCase()) {
-              return false;
+            } else if (a.branch) {
+              if (!a.academic_level || !stu.academic_level) return false;
+              if (String(a.branch).trim().toLowerCase() !== stu.branch.trim().toLowerCase()) return false;
             }
             if (a.year && !matchesYearFilter(a.year, stu.year)) return false;
             if (a.semester && !matchesSemesterFilter(a.semester, stu.semester)) return false;
@@ -207,6 +211,9 @@ const StudentDashboard: React.FC = () => {
       setLoading(false);
     };
     loadDashboard();
+    return () => {
+      cancelled = true;
+    };
   }, [role, user?.email, user?.id]);
 
   const weeklyScheduleBars = useMemo(() => {

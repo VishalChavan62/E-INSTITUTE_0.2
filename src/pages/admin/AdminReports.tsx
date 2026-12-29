@@ -272,6 +272,10 @@ const AdminReports: React.FC = () => {
         const selectedHod = hods.find((h) => h.id === hodFilter);
         if (selectedHod) {
           if (selectedHod.branch_id && matched) return matched.id === selectedHod.branch_id;
+          // Never map bare 'DESH' Group HOD to legacy DIP-DESH via text fallback
+          if (!selectedHod.branch_id && normKey(selectedHod.department) === 'desh' && !selectedHod.academic_level) {
+            return false;
+          }
           if (
             selectedHod.academic_level &&
             rec.academic_level &&
