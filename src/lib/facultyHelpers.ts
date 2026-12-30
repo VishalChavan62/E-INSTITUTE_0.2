@@ -4,6 +4,7 @@ import { createUserScopedResource } from './referenceCache';
 import {
   ALLOWED_IMAGE_EXTENSIONS,
   DEFAULT_ALLOWED_UPLOAD_EXTENSIONS,
+  escapeLikePattern,
   generateSecureToken,
   isSafeStorageOrHttpUrl,
   sanitizeErrorMessage,
@@ -37,6 +38,7 @@ const ALLOWED_STORAGE_FOLDERS = new Set([
   'course-files',
   'notes',
   'assignments',
+  'question-banks',
   'assignment-submissions',
   'practical-submissions',
   'activity-photos',
@@ -81,131 +83,131 @@ export const getCurrentFacultyContext = async (
     cacheKey,
     async () => {
 
-  const [{ data: facultyRow, error: facErr }, branchRes] = await Promise.all([
-    supabase
-      .from('faculty')
-      .select('id,name,email,department,branch_id,academic_level')
-      .ilike('email', email)
-      .maybeSingle(),
-    fetchBranchesSafe(),
-  ]);
+      const [{ data: facultyRow, error: facErr }, branchRes] = await Promise.all([
+        supabase
+          .from('faculty')
+          .select('id,name,email,department,branch_id,academic_level')
+          .ilike('email', escapeLikePattern(email.trim().toLowerCase()))
+          .maybeSingle(),
+        fetchBranchesSafe(),
+      ]);
 
-  if (facErr) {
-    return {
-      facultyId: null,
-      facultyName: null as string | null,
-      branchId: null as string | null,
-      academicLevel: null as AcademicLevel | null,
-      department: null as string | null,
-      assignedBranches: [] as BranchRow[],
-      allocations: [] as FacultyAllocation[],
-      error: sanitizeErrorMessage(facErr, 'Failed to verify faculty profile.'),
-    };
-  }
-  if (!facultyRow) {
-    return {
-      facultyId: null,
-      facultyName: null as string | null,
-      branchId: null as string | null,
-      academicLevel: null as AcademicLevel | null,
-      department: null as string | null,
-      assignedBranches: [] as BranchRow[],
-      allocations: [] as FacultyAllocation[],
-      error: 'No faculty record found matching your account email.',
-    };
-  }
+      if (facErr) {
+        return {
+          facultyId: null,
+          facultyName: null as string | null,
+          branchId: null as string | null,
+          academicLevel: null as AcademicLevel | null,
+          department: null as string | null,
+          assignedBranches: [] as BranchRow[],
+          allocations: [] as FacultyAllocation[],
+          error: sanitizeErrorMessage(facErr, 'Failed to verify faculty profile.'),
+        };
+      }
+      if (!facultyRow) {
+        return {
+          facultyId: null,
+          facultyName: null as string | null,
+          branchId: null as string | null,
+          academicLevel: null as AcademicLevel | null,
+          department: null as string | null,
+          assignedBranches: [] as BranchRow[],
+          allocations: [] as FacultyAllocation[],
+          error: 'No faculty record found matching your account email.',
+        };
+      }
 
-  const [{ data: allocs, error: allocErr }, facBranchesRes] = await Promise.all([
-    fetchActiveSubjectAllocationsSafe({
-      facultyId: facultyRow.id,
-      includeFaculty: false,
-    }),
-    fetchFacultyBranchesSafe({ facultyId: facultyRow.id }),
-  ]);
+      const [{ data: allocs, error: allocErr }, facBranchesRes] = await Promise.all([
+        fetchActiveSubjectAllocationsSafe({
+          facultyId: facultyRow.id,
+          includeFaculty: false,
+        }),
+        fetchFacultyBranchesSafe({ facultyId: facultyRow.id }),
+      ]);
 
-  const branchById = new Map<string, BranchRow>(branchRes.data.map((b) => [b.id, b]));
-  const assignedBranches: BranchRow[] = [];
-  const seenBranchIds = new Set<string>();
+      const branchById = new Map<string, BranchRow>(branchRes.data.map((b) => [b.id, b]));
+      const assignedBranches: BranchRow[] = [];
+      const seenBranchIds = new Set<string>();
 
-  const sortedFacBranches = [...facBranchesRes.data].sort((a, b) => {
-    const aPrim = a.is_primary ? 0 : a.branch_id === facultyRow.branch_id ? 1 : 2;
-    const bPrim = b.is_primary ? 0 : b.branch_id === facultyRow.branch_id ? 1 : 2;
-    return aPrim - bPrim;
-  });
+      const sortedFacBranches = [...facBranchesRes.data].sort((a, b) => {
+        const aPrim = a.is_primary ? 0 : a.branch_id === facultyRow.branch_id ? 1 : 2;
+        const bPrim = b.is_primary ? 0 : b.branch_id === facultyRow.branch_id ? 1 : 2;
+        return aPrim - bPrim;
+      });
 
-  for (const fb of sortedFacBranches) {
-    const resolved =
-      branchById.get(fb.branch_id) ??
-      ({
-        id: fb.branch_id,
-        academic_level: fb.academic_level,
-        branch_name: fb.department,
-        branch_code: '',
-        description: null,
-        status: 'ACTIVE',
-        created_at: fb.created_at ?? '',
-      } as BranchRow);
-    if (!seenBranchIds.has(resolved.id)) {
-      seenBranchIds.add(resolved.id);
-      assignedBranches.push(resolved);
-    }
-  }
+      for (const fb of sortedFacBranches) {
+        const resolved =
+          branchById.get(fb.branch_id) ??
+          ({
+            id: fb.branch_id,
+            academic_level: fb.academic_level,
+            branch_name: fb.department,
+            branch_code: '',
+            description: null,
+            status: 'ACTIVE',
+            created_at: fb.created_at ?? '',
+          } as BranchRow);
+        if (!seenBranchIds.has(resolved.id)) {
+          seenBranchIds.add(resolved.id);
+          assignedBranches.push(resolved);
+        }
+      }
 
-  const matchedBranch = resolveRecordBranch(
-    {
-      branch_id: facultyRow.branch_id ?? null,
-      academic_level: facultyRow.academic_level ?? null,
-      branchName: facultyRow.department ?? null,
-    },
-    branchRes.data
-  );
-  if (matchedBranch && !seenBranchIds.has(matchedBranch.id)) {
-    seenBranchIds.add(matchedBranch.id);
-    if (sortedFacBranches.some((fb) => fb.is_primary)) {
-      assignedBranches.push(matchedBranch);
-    } else {
-      assignedBranches.unshift(matchedBranch);
-    }
-  }
+      const matchedBranch = resolveRecordBranch(
+        {
+          branch_id: facultyRow.branch_id ?? null,
+          academic_level: facultyRow.academic_level ?? null,
+          branchName: facultyRow.department ?? null,
+        },
+        branchRes.data
+      );
+      if (matchedBranch && !seenBranchIds.has(matchedBranch.id)) {
+        seenBranchIds.add(matchedBranch.id);
+        if (sortedFacBranches.some((fb) => fb.is_primary)) {
+          assignedBranches.push(matchedBranch);
+        } else {
+          assignedBranches.unshift(matchedBranch);
+        }
+      }
 
-  const primaryAssigned = assignedBranches[0] ?? matchedBranch;
-  const facultyBranchId: string | null =
-    primaryAssigned?.id ??
-    (typeof facultyRow.branch_id === 'string' && facultyRow.branch_id ? facultyRow.branch_id : null);
-  const rawLevel =
-    typeof facultyRow.academic_level === 'string' ? facultyRow.academic_level.trim().toUpperCase() : '';
-  const facultyLevel: AcademicLevel | null =
-    primaryAssigned?.academic_level ??
-    (rawLevel === 'DIPLOMA' || rawLevel === 'DEGREE' ? rawLevel : null);
-  const facultyDepartment: string | null =
-    primaryAssigned?.branch_name ??
-    (typeof facultyRow.department === 'string' && facultyRow.department.trim()
-      ? facultyRow.department.trim()
-      : null);
+      const primaryAssigned = assignedBranches[0] ?? matchedBranch;
+      const facultyBranchId: string | null =
+        primaryAssigned?.id ??
+        (typeof facultyRow.branch_id === 'string' && facultyRow.branch_id ? facultyRow.branch_id : null);
+      const rawLevel =
+        typeof facultyRow.academic_level === 'string' ? facultyRow.academic_level.trim().toUpperCase() : '';
+      const facultyLevel: AcademicLevel | null =
+        primaryAssigned?.academic_level ??
+        (rawLevel === 'DIPLOMA' || rawLevel === 'DEGREE' ? rawLevel : null);
+      const facultyDepartment: string | null =
+        primaryAssigned?.branch_name ??
+        (typeof facultyRow.department === 'string' && facultyRow.department.trim()
+          ? facultyRow.department.trim()
+          : null);
 
-  if (allocErr) {
-    return {
-      facultyId: facultyRow.id as string,
-      facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
-      branchId: facultyBranchId,
-      academicLevel: facultyLevel,
-      department: facultyDepartment,
-      assignedBranches,
-      allocations: [] as FacultyAllocation[],
-      error: allocErr,
-    };
-  }
+      if (allocErr) {
+        return {
+          facultyId: facultyRow.id as string,
+          facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
+          branchId: facultyBranchId,
+          academicLevel: facultyLevel,
+          department: facultyDepartment,
+          assignedBranches,
+          allocations: [] as FacultyAllocation[],
+          error: allocErr,
+        };
+      }
 
-  return {
-    facultyId: facultyRow.id as string,
-    facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
-    branchId: facultyBranchId,
-    academicLevel: facultyLevel,
-    department: facultyDepartment,
-    assignedBranches,
-    allocations: (allocs as FacultyAllocation[]) ?? [],
-    error: null,
-  };
+      return {
+        facultyId: facultyRow.id as string,
+        facultyName: typeof facultyRow.name === 'string' ? facultyRow.name : null,
+        branchId: facultyBranchId,
+        academicLevel: facultyLevel,
+        department: facultyDepartment,
+        assignedBranches,
+        allocations: (allocs as FacultyAllocation[]) ?? [],
+        error: null,
+      };
     },
     {
       force: forceRefresh,

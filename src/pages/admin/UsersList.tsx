@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { Link, useNavigate } from 'react-router-dom';
 import { Edit2, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
-import { formatPostgrestFilterValue, sanitizeErrorMessage } from '../../lib/security';
+import { formatPostgrestFilterValue, isValidUuid, sanitizeErrorMessage } from '../../lib/security';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import { fetchAllPages, isMissingColumnError } from '../../lib/adminHelpers';
 import { invalidateCurrentHodScopeCache } from '../../lib/hodHelpers';
@@ -98,6 +98,10 @@ const UsersList: React.FC = () => {
   const handleToggleAccountStatus = async (target: UserProfile) => {
     setError(null);
     setSuccess(null);
+    if (!isValidUuid(target.id)) {
+      setError('Invalid user identifier.');
+      return;
+    }
     if (currentUser?.id === target.id) {
       setError('You cannot disable your own active administrator account.');
       return;

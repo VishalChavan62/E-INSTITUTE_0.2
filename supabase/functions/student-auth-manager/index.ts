@@ -158,11 +158,22 @@ function getClientIp(req: Request): string {
   return fwd.split(',')[0]?.trim().slice(0, 64) || 'unknown';
 }
 
-function isStrongPassword(password: string): string | null {
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password', 'password1', 'password123', 'password@123', 'admin123', 'admin@123',
+  'qwerty123', 'qwerty@123', 'welcome123', 'welcome@123', 'student123', 'student@123',
+  'pass@1234', 'test@1234', '12345678', '123456789', 'abc@12345',
+]);
+
+function isStrongPassword(password: string, studentCode?: string): string | null {
   if (password.length < 8) return 'Password must be at least 8 characters long.';
   if (password.length > 128) return 'Password must not exceed 128 characters.';
   if (password !== password.trim() || /[\x00-\x1F\x7F]/.test(password)) {
     return 'Password cannot begin/end with spaces or contain control characters.';
+  }
+  const lower = password.toLowerCase();
+  if (COMMON_WEAK_PASSWORDS.has(lower)) return 'Choose a less common, stronger password.';
+  if (studentCode && studentCode.trim().length >= 3 && lower.includes(studentCode.trim().toLowerCase())) {
+    return 'Password must not contain your Student ID.';
   }
   if (!/[A-Z]/.test(password)) return 'Password must include at least one uppercase letter.';
   if (!/[a-z]/.test(password)) return 'Password must include at least one lowercase letter.';
@@ -824,13 +835,14 @@ Deno.serve(async (req: Request) => {
       });
 
       if (authErr || !authData?.user) {
-        const reason = authErr?.message || 'Unable to provision auth login.';
+        const reason = sanitizeServerError(authErr, 'Unable to provision auth login.');
         slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
         return;
       }
 
       const uid = authData.user.id;
+      let createdStudentId: string | null = null;
       try {
         const { error: profErr } = await supabaseAdmin.from('profiles').upsert(
           {
@@ -869,6 +881,7 @@ Deno.serve(async (req: Request) => {
           .single();
 
         if (stuErr || !stuData?.id) throw stuErr || new Error('Student insert failed.');
+        createdStudentId = String(stuData.id);
 
         const { error: recErr } = await supabaseAdmin.from('student_auth_recovery').insert({
           student_id: stuData.id,
@@ -913,7 +926,12 @@ Deno.serve(async (req: Request) => {
           reason: null,
         };
       } catch (dbErr) {
-        await supabaseAdmin.auth.admin.deleteUser(uid).catch(() => { });
+        if (createdStudentId) {
+          try { await supabaseAdmin.from('student_auth_recovery').delete().eq('student_id', createdStudentId); } catch { /* best-effort rollback */ }
+          try { await supabaseAdmin.from('students').delete().eq('id', createdStudentId); } catch { /* best-effort rollback */ }
+        }
+        try { await supabaseAdmin.from('profiles').delete().eq('id', uid); } catch { /* best-effort rollback */ }
+        try { await supabaseAdmin.auth.admin.deleteUser(uid); } catch { /* best-effort rollback */ }
         const reason = sanitizeServerError(dbErr, 'Database save failed.');
         slotResults[idx] = { roll_no: rollNo, name, status: 'FAILED', reason };
         slotQueueRows[idx] = { index: idx, rollNo, name, studentId: null, studentCode: null, status: 'FAILED', reason };
@@ -1094,6 +1112,7 @@ Deno.serve(async (req: Request) => {
     const nextVersion = Number(stu.recovery_version ?? 0) + 1;
 
     let userId = stu.user_id as string | null;
+    let createdNewAuthUser = false;
     if (!userId) {
       const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
         email: authEmail,
@@ -1111,11 +1130,22 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: sanitizeServerError(createErr, 'Unable to create Student Auth account.') }, 500);
       }
       userId = created.user.id;
+      createdNewAuthUser = true;
     } else {
+      let existingReissueMeta: Record<string, unknown> = {};
+      try {
+        const { data: authLookup } = await supabaseAdmin.auth.admin.getUserById(userId);
+        if (authLookup?.user?.user_metadata && typeof authLookup.user.user_metadata === 'object') {
+          existingReissueMeta = authLookup.user.user_metadata as Record<string, unknown>;
+        }
+      } catch {
+        existingReissueMeta = {};
+      }
       const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {
         password: tempPassword,
         email_confirm: true,
         user_metadata: {
+          ...existingReissueMeta,
           role: 'STUDENT',
           name: stu.name,
           student_code: studentCode,
@@ -1126,6 +1156,12 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: sanitizeServerError(updErr, 'Unable to reset Student Auth password.') }, 500);
       }
     }
+
+    const rollbackCreatedStudentAuth = async () => {
+      if (!createdNewAuthUser || !userId) return;
+      try { await supabaseAdmin.from('profiles').delete().eq('id', userId); } catch { /* best-effort rollback */ }
+      try { await supabaseAdmin.auth.admin.deleteUser(userId); } catch { /* best-effort rollback */ }
+    };
 
     const { error: profErr } = await supabaseAdmin.from('profiles').upsert(
       {
@@ -1138,6 +1174,7 @@ Deno.serve(async (req: Request) => {
       { onConflict: 'id' }
     );
     if (profErr) {
+      await rollbackCreatedStudentAuth();
       return jsonResponse({ error: 'Unable to update student login profile.' }, 500);
     }
 
@@ -1154,6 +1191,7 @@ Deno.serve(async (req: Request) => {
       })
       .eq('id', stu.id);
     if (updStuErr) {
+      await rollbackCreatedStudentAuth();
       return jsonResponse({ error: 'Unable to save updated Student credential metadata.' }, 500);
     }
 
@@ -1410,7 +1448,7 @@ Deno.serve(async (req: Request) => {
     const recoveryToken = String(payload.recoveryToken ?? '');
     const newPassword = String(payload.newPassword ?? '');
 
-    if (!studentId || !STUDENT_CODE_RE.test(studentId) || !recoveryToken || recoveryToken.length > 128) {
+    if (!studentId || !STUDENT_CODE_RE.test(studentId) || !/^[0-9a-f]{48}$/i.test(recoveryToken)) {
       return jsonResponse({ error: 'Recovery verification expired or invalid.' }, 400);
     }
 
@@ -1424,7 +1462,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: `Too many recovery completion attempts. Try again in ${rlPre.waitSec} seconds.`, lockedSeconds: rlPre.waitSec }, 429);
     }
 
-    const pwIssue = isStrongPassword(newPassword);
+    const pwIssue = isStrongPassword(newPassword, studentId);
     if (pwIssue) {
       return jsonResponse({ error: pwIssue }, 400);
     }
@@ -1550,30 +1588,39 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: sanitizeServerError(updAuthErr, 'Unable to update authentication password.') }, 500);
     }
 
-    await supabaseAdmin
+    const { error: clearMcpErr } = await supabaseAdmin
       .from('profiles')
       .update({ must_change_password: false })
       .eq('id', stu.user_id);
+    if (clearMcpErr) {
+      return jsonResponse({ error: 'Password updated, but failed to clear first-login flag. Sign in and contact support if prompted again.' }, 500);
+    }
 
     await revokeUserSessions(supabaseAdmin, stu.user_id);
 
     const authClient = createClient(supabaseUrl, anonKey || serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    const { data: signInData } = await authClient.auth.signInWithPassword({
+    const { data: signInData, error: signInErr } = await authClient.auth.signInWithPassword({
       email: stu.auth_email,
       password: newPassword,
     });
 
     await supabaseAdmin.rpc('student_auth_rl_clear', { p_bucket: idBucket });
+    if (signInErr || !signInData?.session) {
+      return jsonResponse({
+        ok: true,
+        session: null,
+        requiresLogin: true,
+        message: 'Password updated successfully. Please sign in with your Student ID and new password.',
+      });
+    }
     return jsonResponse({
       ok: true,
-      session: signInData?.session
-        ? {
-          access_token: signInData.session.access_token,
-          refresh_token: signInData.session.refresh_token,
-        }
-        : null,
+      session: {
+        access_token: signInData.session.access_token,
+        refresh_token: signInData.session.refresh_token,
+      },
     });
   }
 

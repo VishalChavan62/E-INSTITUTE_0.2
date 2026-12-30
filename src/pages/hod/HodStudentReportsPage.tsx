@@ -148,7 +148,11 @@ const HodStudentReportsPage: React.FC = () => {
         if (branch && (hodScope?.isGroupHod ? s.branch_id !== branch : s.branch !== branch)) return false;
         if (semester && !matchesSemesterFilter(s.semester, semester)) return false;
         if (className && s.class_name !== className) return false;
-        if (defaultersOnly && !(s.is_defaulter || Number(s.attendance_percentage) < attendanceThreshold)) return false;
+        if (defaultersOnly) {
+          const pctVal = Number(s.attendance_percentage);
+          const isDef = Number.isFinite(pctVal) ? pctVal < attendanceThreshold : Boolean(s.is_defaulter);
+          if (!isDef) return false;
+        }
         return true;
       })
       .sort(
@@ -174,7 +178,7 @@ const HodStudentReportsPage: React.FC = () => {
       semester: s.semester,
       class_name: s.class_name,
       attendance_percentage: s.attendance_percentage,
-      is_defaulter: s.is_defaulter || Number(s.attendance_percentage) < attendanceThreshold ? 'Yes' : 'No',
+      is_defaulter: (Number.isFinite(Number(s.attendance_percentage)) ? Number(s.attendance_percentage) < attendanceThreshold : Boolean(s.is_defaulter)) ? 'Yes' : 'No',
       period,
     }));
     const activeBr = hodScope?.isGroupHod

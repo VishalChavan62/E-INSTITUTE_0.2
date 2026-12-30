@@ -336,11 +336,14 @@ Deno.serve(async (req: Request) => {
           .from('department_group_branches')
           .select('branch_id, branches:branch_id(id, branch_code, status)')
           .eq('group_id', gData.id);
+        if (grpBrErr) {
+          return jsonResponse({ error: `Unable to verify branch mappings for department group "${groupCode}".` }, 500);
+        }
         const activeMapped = (Array.isArray(grpBranches) ? grpBranches : []).filter((row: any) => {
           const br = Array.isArray(row?.branches) ? row.branches[0] : row?.branches;
-          return !br || String(br.status ?? 'ACTIVE').toUpperCase() === 'ACTIVE';
+          return Boolean(br && String(br.status ?? '').toUpperCase() === 'ACTIVE');
         });
-        if (grpBrErr || activeMapped.length === 0) {
+        if (activeMapped.length === 0) {
           return jsonResponse({ error: `Department group "${groupCode}" has no active branch mappings.` }, 400);
         }
         if (groupCode === 'DESH') {
@@ -350,6 +353,12 @@ Deno.serve(async (req: Request) => {
           });
           if (hasLegacyDipDesh) {
             return jsonResponse({ error: 'Security violation: DIP-DESH must not be mapped inside DESH Group.' }, 400);
+          }
+          if (activeMapped.length !== 11) {
+            return jsonResponse(
+              { error: `DESH Group must map exactly 11 active branches (5 Diploma + 6 Degree); found ${activeMapped.length}.` },
+              400
+            );
           }
         }
         groupRow = { id: String(gData.id), group_code: String(gData.group_code), status: String(gData.status) };
@@ -539,14 +548,14 @@ Deno.serve(async (req: Request) => {
         }
         return jsonResponse(successBody, 201);
       } catch (dbErr) {
-        // Rollback group/branch/hod/profile/auth records to avoid orphan rows on partial failure
+        // Rollback group/branch/hod/profile/auth records without calling .catch() on PostgREST PromiseLike builders
         if (createdHodId) {
-          await supabaseAdmin.from('hod_department_groups').delete().eq('hod_id', createdHodId).catch(() => { });
-          await supabaseAdmin.from('hod_branch_assignments').delete().eq('hod_id', createdHodId).catch(() => { });
-          await supabaseAdmin.from('hods').delete().eq('id', createdHodId).catch(() => { });
+          try { await supabaseAdmin.from('hod_department_groups').delete().eq('hod_id', createdHodId); } catch { /* best-effort rollback */ }
+          try { await supabaseAdmin.from('hod_branch_assignments').delete().eq('hod_id', createdHodId); } catch { /* best-effort rollback */ }
+          try { await supabaseAdmin.from('hods').delete().eq('id', createdHodId); } catch { /* best-effort rollback */ }
         }
-        await supabaseAdmin.from('profiles').delete().eq('id', newUserId).catch(() => { });
-        await supabaseAdmin.auth.admin.deleteUser(newUserId).catch(() => { });
+        try { await supabaseAdmin.from('profiles').delete().eq('id', newUserId); } catch { /* best-effort rollback */ }
+        try { await supabaseAdmin.auth.admin.deleteUser(newUserId); } catch { /* best-effort rollback */ }
         const classified = classifyServerError(dbErr, 'Database transaction failed during HOD creation.', 500);
         return jsonResponse({ error: classified.message }, classified.status);
       }
@@ -1314,6 +1323,10 @@ Deno.serve(async (req: Request) => {
     const emailChanged = String(targetProfile.email ?? '').trim().toLowerCase() !== newEmail;
     const roleChanged = String(targetProfile.role ?? '').trim().toUpperCase() !== newRole;
 
+    if (targetUserId === caller.id && newRole !== 'ADMIN') {
+      return jsonResponse({ error: 'You cannot remove your own Administrator role.' }, 400);
+    }
+
     if (emailChanged) {
       const escapedNewEmail = newEmail.replace(/[\\%_]/g, '\\$&');
       const { data: emailConflict } = await supabaseAdmin
@@ -1368,29 +1381,49 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: classified.message }, classified.status);
     }
 
-    // Close active HOD branch/group assignments if demoted away from HOD
+    // Close active HOD branch/group assignments if demoted away from HOD (match user_id OR legacy email)
     const oldRole = String(targetProfile.role ?? '').trim().toUpperCase();
     if (oldRole === 'HOD' && newRole !== 'HOD') {
-      const { data: demotedHods } = await supabaseAdmin
+      const oldEmailEsc = String(targetProfile.email ?? '').trim().toLowerCase().replace(/[\\%_]/g, '\\$&');
+      const { data: demotedByUid } = await supabaseAdmin
         .from('hods')
         .select('id')
         .eq('user_id', targetUserId);
+      const { data: demotedByEmail } = oldEmailEsc
+        ? await supabaseAdmin.from('hods').select('id').ilike('email', oldEmailEsc)
+        : { data: [] };
+      const demotedIds = Array.from(
+        new Set([...(demotedByUid ?? []), ...(demotedByEmail ?? [])].map((r: any) => String(r.id)).filter(Boolean))
+      );
       const nowIso = new Date().toISOString();
-      for (const h of demotedHods ?? []) {
-        await supabaseAdmin
+      for (const hid of demotedIds) {
+        const { error: hUpdErr } = await supabaseAdmin
           .from('hods')
           .update({ account_status: 'DISABLED', branch_id: null, department: null, academic_level: null, status_updated_at: nowIso, status_updated_by: caller.id })
-          .eq('id', h.id);
-        await supabaseAdmin
+          .eq('id', hid);
+        if (hUpdErr) return jsonResponse({ error: 'Role updated, but failed to deactivate HOD record.' }, 500);
+        const { error: bUpdErr } = await supabaseAdmin
           .from('hod_branch_assignments')
           .update({ is_current: false, unassigned_at: nowIso, unassigned_by: caller.id, notes: `Role changed to ${newRole}` })
-          .eq('hod_id', h.id)
+          .eq('hod_id', hid)
           .eq('is_current', true);
-        await supabaseAdmin
+        if (bUpdErr) return jsonResponse({ error: 'Role updated, but failed to close HOD branch assignment.' }, 500);
+        const { error: gUpdErr } = await supabaseAdmin
           .from('hod_department_groups')
           .update({ is_active: false, suspended_with_hod: false, unassigned_at: nowIso, unassigned_by: caller.id, notes: `Role changed to ${newRole}` })
-          .eq('hod_id', h.id)
+          .eq('hod_id', hid)
           .eq('is_active', true);
+        if (gUpdErr) return jsonResponse({ error: 'Role updated, but failed to close HOD department group assignment.' }, 500);
+        try {
+          await supabaseAdmin.from('hod_audit_logs').insert({
+            hod_id: hid,
+            action: 'DISABLED',
+            branch_id: null,
+            actor_id: caller.id,
+            actor_email: caller.email ?? callerProfile.email,
+            details: { reason: `Role changed to ${newRole}` },
+          });
+        } catch { /* non-fatal audit log */ }
       }
     }
 

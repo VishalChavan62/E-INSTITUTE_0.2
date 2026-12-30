@@ -267,19 +267,19 @@ const BranchesPage: React.FC = () => {
 
     setDepLoading(false);
     if (depErr) {
-      const facCount = faculty.filter((f) => resolveRecordBranch({ branch_id: f.branch_id, academic_level: f.academic_level, branchName: f.department }, branches)?.id === branch.id).length;
-      const stuCount = students.filter((s) => resolveRecordBranch({ branch_id: s.branch_id, academic_level: s.academic_level, branchName: s.branch }, branches)?.id === branch.id).length;
-      const hodCount = hods.filter((h) => h.branch_id === branch.id || (!h.branch_id && normKey(h.department) !== 'desh' && normKey(h.department) === normKey(branch.branch_name) && (!h.academic_level || h.academic_level === branch.academic_level))).length;
+      setDeleteModalError(
+        sanitizeErrorMessage(depErr, 'Unable to verify branch dependencies. Permanent deletion is blocked until dependency check succeeds.')
+      );
       setDependencies({
-        hods: hodCount,
-        faculty: facCount,
-        students: stuCount,
+        hods: 0,
+        faculty: 0,
+        students: 0,
         subjects: 0,
         timetables: 0,
         subject_allocations: 0,
         theory_sessions: 0,
         practicals: 0,
-        has_dependencies: hodCount + facCount + stuCount > 0,
+        has_dependencies: true,
       });
       return;
     }

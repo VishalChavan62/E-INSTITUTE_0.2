@@ -2,7 +2,7 @@
 import React, { createContext, useCallback, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { Session, User } from '@supabase/supabase-js';
-import { clearTransientAuthStorage, escapeLikePattern, formatPostgrestFilterValue, isSessionTokenValid } from '../lib/security';
+import { clearTransientAuthStorage, escapeLikePattern, isSessionTokenValid } from '../lib/security';
 import { invalidateAllReferenceCaches } from '../lib/referenceCache';
 
 export type Role =
@@ -122,62 +122,81 @@ const fetchUserAccessState = async (userId: string): Promise<UserAccessState> =>
     return { role: null, disabled: false, mustChangePassword: false, mfaRequired: false };
   }
 
-  let disabled = ['DISABLED', 'INACTIVE'].includes(
+  let disabled = ['DISABLED', 'INACTIVE', 'SUSPENDED'].includes(
     String(profile.account_status ?? 'ACTIVE').trim().toUpperCase()
   );
 
   if (!disabled && parsedRole === 'HOD') {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
-    const { data: hodRow, error: hodErr } = await supabase
+    const uidRes = await supabase
       .from('hods')
       .select('account_status,user_id')
-      .or(safeEmail ? `user_id.eq.${userId},email.ilike.${safeEmail}` : `user_id.eq.${userId}`)
-      .order('user_id', { ascending: true, nullsFirst: false })
+      .eq('user_id', userId)
       .limit(1)
       .maybeSingle();
+    let hodRow = !uidRes.error ? uidRes.data : null;
+    if (!hodRow && !uidRes.error && profile.email) {
+      const emailRes = await supabase
+        .from('hods')
+        .select('account_status,user_id')
+        .is('user_id', null)
+        .ilike('email', escapeLikePattern(profile.email.trim().toLowerCase()))
+        .limit(1)
+        .maybeSingle();
+      if (!emailRes.error) hodRow = emailRes.data;
+    }
 
     if (
-      !hodErr &&
       hodRow &&
-      ['DISABLED', 'INACTIVE'].includes(String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase())
+      ['DISABLED', 'INACTIVE', 'SUSPENDED'].includes(String(hodRow.account_status ?? 'ACTIVE').trim().toUpperCase())
     ) {
       disabled = true;
     }
   } else if (!disabled && (parsedRole === 'FACULTY' || parsedRole === 'LAB_ASSISTANT')) {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
-    const { data: facRow, error: facErr } = await supabase
+    const idRes = await supabase
       .from('faculty')
       .select('account_status,id')
-      .or(safeEmail ? `id.eq.${userId},email.ilike.${safeEmail}` : `id.eq.${userId}`)
-      .limit(2);
-
-    const matchedFac = Array.isArray(facRow)
-      ? facRow.find((r) => r.id === userId) ?? facRow[0] ?? null
-      : null;
+      .eq('id', userId)
+      .limit(1)
+      .maybeSingle();
+    let matchedFac = !idRes.error ? idRes.data : null;
+    if (!matchedFac && !idRes.error && profile.email) {
+      const emailRes = await supabase
+        .from('faculty')
+        .select('account_status,id')
+        .ilike('email', escapeLikePattern(profile.email.trim().toLowerCase()))
+        .limit(1)
+        .maybeSingle();
+      if (!emailRes.error) matchedFac = emailRes.data;
+    }
 
     if (
-      !facErr &&
       matchedFac &&
-      ['DISABLED', 'INACTIVE'].includes(String(matchedFac.account_status ?? 'ACTIVE').trim().toUpperCase())
+      ['DISABLED', 'INACTIVE', 'SUSPENDED'].includes(String(matchedFac.account_status ?? 'ACTIVE').trim().toUpperCase())
     ) {
       disabled = true;
     }
   } else if (!disabled && parsedRole === 'STUDENT') {
-    const safeEmail = profile.email ? formatPostgrestFilterValue(escapeLikePattern(profile.email)) : '';
-    const { data: stuRow, error: stuErr } = await supabase
+    const uidRes = await supabase
       .from('students')
       .select('status,user_id')
-      .or(safeEmail ? `user_id.eq.${userId},and(user_id.is.null,email.ilike.${safeEmail})` : `user_id.eq.${userId}`)
-      .limit(2);
-
-    const matchedStu = Array.isArray(stuRow)
-      ? stuRow.find((r) => r.user_id === userId) ?? stuRow[0] ?? null
-      : null;
+      .eq('user_id', userId)
+      .limit(1)
+      .maybeSingle();
+    let matchedStu = !uidRes.error ? uidRes.data : null;
+    if (!matchedStu && !uidRes.error && profile.email) {
+      const emailRes = await supabase
+        .from('students')
+        .select('status,user_id')
+        .is('user_id', null)
+        .ilike('email', escapeLikePattern(profile.email.trim().toLowerCase()))
+        .limit(1)
+        .maybeSingle();
+      if (!emailRes.error) matchedStu = emailRes.data;
+    }
 
     if (
-      !stuErr &&
       matchedStu &&
-      ['DISABLED', 'INACTIVE'].includes(String(matchedStu.status ?? 'ACTIVE').trim().toUpperCase())
+      ['DISABLED', 'INACTIVE', 'SUSPENDED'].includes(String(matchedStu.status ?? 'ACTIVE').trim().toUpperCase())
     ) {
       disabled = true;
     }

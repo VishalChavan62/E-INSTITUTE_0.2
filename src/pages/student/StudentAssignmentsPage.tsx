@@ -8,6 +8,29 @@ import { downloadStorageFile, openStorageFile, uploadToStorage } from '../../lib
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
+import ModalDialog from '../../components/ui/ModalDialog';
+
+const PREVIEWABLE_EXTENSIONS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'txt']);
+
+export const getAssignmentFileExtension = (pathOrUrl: string): string => {
+  const cleaned = String(pathOrUrl ?? '').trim().split('?')[0].split('#')[0];
+  let segment = cleaned.split('/').pop() ?? '';
+  try {
+    segment = decodeURIComponent(segment);
+  } catch {
+    // Keep raw segment if percent-encoding is malformed
+  }
+  const dotIndex = segment.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === segment.length - 1) return '';
+  return segment.slice(dotIndex + 1).toLowerCase();
+};
+
+export const getUnsupportedPreviewMessage = (pathOrUrl: string): string | null => {
+  const ext = getAssignmentFileExtension(pathOrUrl);
+  if (ext && PREVIEWABLE_EXTENSIONS.has(ext)) return null;
+  const label = ext ? `.${ext.toUpperCase()} files` : 'this file format';
+  return `Preview is not available for ${label} in the browser. Click "Download" to open the original file.`;
+};
 
 const StudentAssignmentsPage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
@@ -23,6 +46,7 @@ const StudentAssignmentsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [busyFileKey, setBusyFileKey] = useState<string | null>(null);
+  const [previewNotice, setPreviewNotice] = useState<{ title: string; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -98,6 +122,22 @@ const StudentAssignmentsPage: React.FC = () => {
     setNotesText('');
     setFile(null);
     setError(null);
+  };
+
+  const handleViewAssignment = (assignment: { id: string; title?: string; file_url: string }) => {
+    setError(null);
+    const unsupportedMessage = getUnsupportedPreviewMessage(assignment.file_url);
+    if (unsupportedMessage) {
+      setPreviewNotice({
+        title: assignment.title || 'Assignment File',
+        message: unsupportedMessage,
+      });
+      return;
+    }
+    setBusyFileKey(`asg-view:${assignment.id}`);
+    void openStorageFile(assignment.file_url, { mode: 'view' })
+      .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open assignment file.')))
+      .finally(() => setBusyFileKey(null));
   };
 
   const handleSubmitAssignment = async (e: React.FormEvent, assignmentId: string) => {
@@ -192,16 +232,10 @@ const StudentAssignmentsPage: React.FC = () => {
                             <button
                               type="button"
                               disabled={busyFileKey !== null}
-                              onClick={() => {
-                                setError(null);
-                                setBusyFileKey(`asg-view:${a.id}`);
-                                void openStorageFile(a.file_url)
-                                  .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open assignment brief.')))
-                                  .finally(() => setBusyFileKey(null));
-                              }}
+                              onClick={() => handleViewAssignment(a)}
                               className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                             >
-                              {busyFileKey === `asg-view:${a.id}` ? 'Opening...' : 'View Brief'}
+                              {busyFileKey === `asg-view:${a.id}` ? 'Opening...' : 'View'}
                             </button>
                             <button
                               type="button"
@@ -372,6 +406,27 @@ const StudentAssignmentsPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ModalDialog
+        open={Boolean(previewNotice)}
+        onClose={() => setPreviewNotice(null)}
+        title="Preview Unavailable"
+        subtitle={previewNotice?.title}
+        maxWidthClass="max-w-md"
+      >
+        <p className="text-sm text-[#475569] dark:text-[#B8C7E8]">
+          {previewNotice?.message}
+        </p>
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setPreviewNotice(null)}
+            className="btn-fintech-secondary text-xs sm:text-sm"
+          >
+            Close
+          </button>
+        </div>
+      </ModalDialog>
     </div>
   );
 };

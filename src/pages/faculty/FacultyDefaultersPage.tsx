@@ -7,6 +7,7 @@ import {
   AcademicLevel,
   fetchAllPages,
   fetchByIdsChunked,
+  fetchCampusSettingsSafe,
   isMissingRpcError,
 } from '../../lib/adminHelpers';
 import { getCurrentFacultyContext } from '../../lib/facultyHelpers';
@@ -76,7 +77,7 @@ const FacultyDefaultersPage: React.FC = () => {
       ].filter(Boolean))
     );
 
-    const [studRes, tallyRpcRes, actRes, semRes] = await Promise.all([
+    const [studRes, tallyRpcRes, actRes, semRes, settingsRes] = await Promise.all([
       fetchAllPages<any>((from, to) => {
         let q = supabase
           .from('students')
@@ -102,12 +103,17 @@ const FacultyDefaultersPage: React.FC = () => {
         .eq('faculty_id', ctx.facultyId)
         .order('created_at', { ascending: false }),
       fetchSemestersSafe(),
+      fetchCampusSettingsSafe(),
     ]);
 
     if (studRes.error || actRes.error || semRes.error) {
       setError(semRes.error || sanitizeErrorMessage(studRes.error || actRes.error, 'Failed to load defaulters.'));
     } else {
+      const thresh = settingsRes.attendanceThreshold;
       const tallyMap = new Map<string, { present: number; total: number }>();
+      if (tallyRpcRes.error && !isMissingRpcError(tallyRpcRes.error, 'get_faculty_defaulter_tally')) {
+        setError(sanitizeErrorMessage(tallyRpcRes.error, 'Unable to load attendance tally. Showing stored student percentages.'));
+      }
       if (!tallyRpcRes.error && Array.isArray(tallyRpcRes.data)) {
         tallyRpcRes.data.forEach((r: any) => {
           if (r?.student_id) {
@@ -148,11 +154,11 @@ const FacultyDefaultersPage: React.FC = () => {
           const stat = tallyMap.get(st.id);
           if (stat && stat.total > 0) {
             const pct = Number(((stat.present / stat.total) * 100).toFixed(1));
-            return { ...st, attendance_percentage: pct, is_defaulter: pct < 75 || Boolean(st.is_defaulter) };
+            return { ...st, attendance_percentage: pct, is_defaulter: pct < thresh || Boolean(st.is_defaulter) };
           }
           return st;
         })
-        .filter((st: any) => st.is_defaulter || Number(st.attendance_percentage ?? 100) < 75)
+        .filter((st: any) => st.is_defaulter || Number(st.attendance_percentage ?? 100) < thresh)
         .sort(
           (a: any, b: any) =>
             String(a.class_name ?? '').localeCompare(String(b.class_name ?? ''), undefined, { numeric: true, sensitivity: 'base' }) ||

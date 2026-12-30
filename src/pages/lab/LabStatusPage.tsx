@@ -57,7 +57,10 @@ const LabStatusPage: React.FC = () => {
   const [success, setSuccess] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    if (!user?.id) return;
+    if (!user?.id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
 

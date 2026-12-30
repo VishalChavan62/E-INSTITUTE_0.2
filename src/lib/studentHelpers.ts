@@ -2,7 +2,7 @@
 import { supabase } from './supabaseClient';
 import { createUserScopedResource } from './referenceCache';
 import { isMissingColumnError } from './adminHelpers';
-import { sanitizeErrorMessage } from './security';
+import { escapeLikePattern, sanitizeErrorMessage } from './security';
 
 export interface StudentProfile {
   id: string;
@@ -53,68 +53,68 @@ export const getCurrentStudentProfile = async (
     cacheKey,
     async () => {
 
-  let useLegacyCols = false;
+      let useLegacyCols = false;
 
-  // 1. Primary lookup via direct user_id link (handles Student ID login with synthetic auth_email)
-  if (cleanUid) {
-    const res = await supabase
-      .from('students')
-      .select(FULL_STUDENT_SELECT)
-      .eq('user_id', cleanUid)
-      .maybeSingle();
-
-    if (!res.error && res.data) {
-      return { student: res.data as StudentProfile, error: null };
-    }
-    if (res.error) {
-      if (isMissingColumnError(res.error)) {
-        useLegacyCols = true;
-      } else {
-        return {
-          student: null as StudentProfile | null,
-          error: sanitizeErrorMessage(res.error, 'Failed to verify student profile.'),
-        };
-      }
-    }
-  }
-
-  // 2. Fallback lookup via personal email (preserves existing pre-029 email-linked students)
-  if (cleanEmail) {
-    const res = await supabase
-      .from('students')
-      .select(useLegacyCols ? LEGACY_STUDENT_SELECT : FULL_STUDENT_SELECT)
-      .ilike('email', cleanEmail)
-      .maybeSingle();
-
-    if (res.error) {
-      if (!useLegacyCols && isMissingColumnError(res.error)) {
-        const fb = await supabase
+      // 1. Primary lookup via direct user_id link (handles Student ID login with synthetic auth_email)
+      if (cleanUid) {
+        const res = await supabase
           .from('students')
-          .select(LEGACY_STUDENT_SELECT)
-          .ilike('email', cleanEmail)
+          .select(FULL_STUDENT_SELECT)
+          .eq('user_id', cleanUid)
           .maybeSingle();
-        if (fb.error) {
-          return {
-            student: null as StudentProfile | null,
-            error: sanitizeErrorMessage(fb.error, 'Failed to verify student profile.'),
-          };
-        }
-        if (fb.data) return { student: fb.data as StudentProfile, error: null };
-      } else {
-        return {
-          student: null as StudentProfile | null,
-          error: sanitizeErrorMessage(res.error, 'Failed to verify student profile.'),
-        };
-      }
-    } else if (res.data) {
-      return { student: res.data as unknown as StudentProfile, error: null };
-    }
-  }
 
-  return {
-    student: null as StudentProfile | null,
-    error: 'No student record found matching your account.',
-  };
+        if (!res.error && res.data) {
+          return { student: res.data as StudentProfile, error: null };
+        }
+        if (res.error) {
+          if (isMissingColumnError(res.error)) {
+            useLegacyCols = true;
+          } else {
+            return {
+              student: null as StudentProfile | null,
+              error: sanitizeErrorMessage(res.error, 'Failed to verify student profile.'),
+            };
+          }
+        }
+      }
+
+      // 2. Fallback lookup via personal email (preserves existing pre-029 email-linked students)
+      if (cleanEmail) {
+        const res = await supabase
+          .from('students')
+          .select(useLegacyCols ? LEGACY_STUDENT_SELECT : FULL_STUDENT_SELECT)
+          .ilike('email', escapeLikePattern(cleanEmail))
+          .maybeSingle();
+
+        if (res.error) {
+          if (!useLegacyCols && isMissingColumnError(res.error)) {
+            const fb = await supabase
+              .from('students')
+              .select(LEGACY_STUDENT_SELECT)
+              .ilike('email', escapeLikePattern(cleanEmail))
+              .maybeSingle();
+            if (fb.error) {
+              return {
+                student: null as StudentProfile | null,
+                error: sanitizeErrorMessage(fb.error, 'Failed to verify student profile.'),
+              };
+            }
+            if (fb.data) return { student: fb.data as StudentProfile, error: null };
+          } else {
+            return {
+              student: null as StudentProfile | null,
+              error: sanitizeErrorMessage(res.error, 'Failed to verify student profile.'),
+            };
+          }
+        } else if (res.data) {
+          return { student: res.data as unknown as StudentProfile, error: null };
+        }
+      }
+
+      return {
+        student: null as StudentProfile | null,
+        error: 'No student record found matching your account.',
+      };
     },
     {
       force: forceRefresh,

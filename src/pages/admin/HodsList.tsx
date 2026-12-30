@@ -42,6 +42,7 @@ import {
   formatDateShort,
   formatDateTimeShort,
   isMissingRelationError,
+  isRpcMissingError,
   normKey,
   resolveRecordBranch,
 } from '../../lib/adminHelpers';
@@ -117,7 +118,9 @@ const HodsList: React.FC = () => {
         .select('id,group_code,first_year_only,max_semester,status')
         .eq('status', 'ACTIVE'),
     ]);
-    const firstErr = hRes.error || bRes.error || pRes.error;
+    const firstErr = hRes.error || bRes.error || pRes.error
+      || (grpLinkRes.error && !isMissingRelationError(grpLinkRes.error) ? sanitizeErrorMessage(grpLinkRes.error, 'Failed to load HOD group links.') : null)
+      || (grpMetaRes.error && !isMissingRelationError(grpMetaRes.error) ? sanitizeErrorMessage(grpMetaRes.error, 'Failed to load department groups.') : null);
     if (firstErr) setError(firstErr);
     setHods(hRes.data);
     setBranches(bRes.data);
@@ -348,6 +351,11 @@ const HodsList: React.FC = () => {
         setSuccess(`Assigned "${assignTarget.name}" as DESH Group HOD (11 branches · FY Sem 1–2).`);
         setAssignTarget(null);
         await loadData();
+        return;
+      }
+      if (!isRpcMissingError(swErr, 'admin_switch_hod_assignment')) {
+        setAssignBusy(false);
+        setAssignError(sanitizeErrorMessage(swErr, 'Failed to switch HOD assignment to DESH Group.'));
         return;
       }
       if (assignTarget.branch_id) {

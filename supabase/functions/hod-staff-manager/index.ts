@@ -490,22 +490,25 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // DESH Group HOD semester scope: deny reset if faculty holds ONLY Sem 3-8 active allocations inside group branches
+      // DESH Group HOD semester scope: fail closed on query error and deny reset if faculty holds ANY active Sem 3-8 allocation in group branches
       if (branchAuthorized && hodIsGroup) {
-        const { data: groupAllocs } = await supabaseAdmin
+        const { data: groupAllocs, error: groupAllocErr } = await supabaseAdmin
           .from('subject_allocations')
           .select('branch_id, semester, status')
           .eq('faculty_id', targetFac.id)
           .in('branch_id', Array.from(hodAllowedBranchIds));
+        if (groupAllocErr) {
+          return jsonResponse({ error: 'Unable to verify faculty semester scope. Please retry.' }, 500);
+        }
         const activeGroupAllocs = (groupAllocs ?? []).filter(
           (a: { status?: string | null }) => String(a.status ?? 'ACTIVE').trim().toUpperCase() === 'ACTIVE'
         );
         if (activeGroupAllocs.length > 0) {
-          const hasFyAlloc = activeGroupAllocs.some((a: { semester?: string | null }) => {
+          const hasNonFyAlloc = activeGroupAllocs.some((a: { semester?: string | null }) => {
             const m = /^(?:sem(?:ester)?[\s_-]*)?0*([1-8])$/i.exec(String(a.semester ?? '').trim());
-            return m ? Number(m[1]) <= 2 : false;
+            return !m || Number(m[1]) > 2;
           });
-          if (!hasFyAlloc) {
+          if (hasNonFyAlloc) {
             await recordAudit({
               targetUserId: targetFac.id,
               targetEmail: targetFac.email,

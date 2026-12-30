@@ -2,8 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
 import {
   classifyProvisioningError,
+  escapeLikePattern,
   isSessionTokenValid,
   ProvisioningErrorCategory,
+  sanitizeErrorMessage,
 } from './security';
 import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 
@@ -96,8 +98,8 @@ export async function provisionAdminHodAccount(
   inFlightAdminEmails.add(email);
   try {
     const [{ data: existingProf }, { data: existingHod }] = await Promise.all([
-      client.from('profiles').select('id').ilike('email', email).limit(1).maybeSingle(),
-      client.from('hods').select('id').ilike('email', email).limit(1).maybeSingle(),
+      client.from('profiles').select('id').ilike('email', escapeLikePattern(email)).limit(1).maybeSingle(),
+      client.from('hods').select('id').ilike('email', escapeLikePattern(email)).limit(1).maybeSingle(),
     ]);
 
     if (existingProf?.id || existingHod?.id) {
@@ -235,9 +237,9 @@ export async function provisionAdminUserAccount(
   inFlightAdminEmails.add(email);
   try {
     const [{ data: existingProfile }, { data: existingFaculty }] = await Promise.all([
-      client.from('profiles').select('id,role').ilike('email', email).limit(1).maybeSingle(),
+      client.from('profiles').select('id,role').ilike('email', escapeLikePattern(email)).limit(1).maybeSingle(),
       isStaffRole
-        ? client.from('faculty').select('id,branch_id').ilike('email', email).limit(1).maybeSingle()
+        ? client.from('faculty').select('id,branch_id').ilike('email', escapeLikePattern(email)).limit(1).maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
 
@@ -285,7 +287,7 @@ export async function provisionAdminUserAccount(
       return {
         ok: false,
         errorCategory: 'constraint',
-        error: mergeErr.message || 'Unable to assign existing Faculty to the selected branch(es).',
+        error: sanitizeErrorMessage(mergeErr, 'Unable to assign existing Faculty to the selected branch(es).'),
       };
     }
 

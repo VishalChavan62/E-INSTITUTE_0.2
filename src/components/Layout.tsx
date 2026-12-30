@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   FileCog,
+  FileQuestion,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -86,6 +87,7 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
     { label: 'Faculty Adjustments', path: '/hod/adjustments', icon: UserCog, section: 'Academic Setup' },
     { label: 'Correction Approvals', path: '/hod/attendance-corrections', icon: ClipboardCheck, section: 'Operations & People' },
     { label: 'Practical Attendance', path: '/hod/practicals', icon: CheckSquare, section: 'Operations & People' },
+    { label: 'Event Management', path: '/hod/events', icon: Activity, section: 'Operations & People' },
     { label: 'Student Directory', path: '/hod/students', icon: Users, section: 'Operations & People' },
     { label: 'Faculty & Staff', path: '/hod/faculty', matchPrefix: '/hod/faculty', icon: GraduationCap, section: 'Operations & People' },
     {
@@ -105,6 +107,7 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
     { label: 'Theory Attendance', path: '/faculty/attendance', icon: CheckSquare, section: 'Teaching' },
     { label: 'Practical Management', path: '/faculty/practicals', icon: FlaskConical, section: 'Teaching' },
     { label: 'Assignments', path: '/faculty/assignments', icon: FileText, section: 'Resources' },
+    { label: 'Question Bank', path: '/faculty/question-bank', icon: FileQuestion, section: 'Resources' },
     { label: 'Notes', path: '/faculty/notes', icon: BookOpen, section: 'Resources' },
     { label: 'Course Files', path: '/faculty/course-files', icon: FolderOpen, section: 'Resources' },
     { label: 'Announcements', path: '/faculty/announcements', icon: Megaphone, section: 'Mentoring' },
@@ -114,6 +117,7 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
     { label: 'Dashboard', path: '/student', icon: LayoutDashboard, section: 'Overview' },
     { label: 'Practicals', path: '/student/practicals', icon: FlaskConical, section: 'Academics' },
     { label: 'Assignments & Notes', path: '/student/assignments', icon: BookOpen, section: 'Academics' },
+    { label: 'Question Bank', path: '/student/question-bank', icon: FileQuestion, section: 'Academics' },
     { label: 'Events & Feedback', path: '/student/events', icon: Activity, section: 'Campus' },
   ],
   LAB_ASSISTANT: [

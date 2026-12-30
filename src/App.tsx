@@ -46,11 +46,13 @@ const HodClassroomsPage = lazy(() => import('./pages/hod/HodClassroomsPage'));
 const HodLabsPage = lazy(() => import('./pages/hod/HodLabsPage'));
 const HodSubjectsPage = lazy(() => import('./pages/hod/HodSubjectsPage'));
 const HodPracticalAttendancePage = lazy(() => import('./pages/hod/HodPracticalAttendancePage'));
+const HodEventsPage = lazy(() => import('./pages/hod/HodEventsPage'));
 
 const FacultyDashboard = lazy(() => import('./pages/faculty/FacultyDashboard'));
 const FacultyAttendancePage = lazy(() => import('./pages/faculty/FacultyAttendancePage'));
 const FacultyPracticalsPage = lazy(() => import('./pages/faculty/FacultyPracticalsPage'));
 const FacultyAssignmentsPage = lazy(() => import('./pages/faculty/FacultyAssignmentsPage'));
+const FacultyQuestionBankPage = lazy(() => import('./pages/faculty/FacultyQuestionBankPage'));
 const FacultyNotesPage = lazy(() => import('./pages/faculty/FacultyNotesPage'));
 const FacultyAnnouncementsPage = lazy(() => import('./pages/faculty/FacultyAnnouncementsPage'));
 const FacultyCourseFilesPage = lazy(() => import('./pages/faculty/FacultyCourseFilesPage'));
@@ -59,6 +61,7 @@ const FacultyDefaultersPage = lazy(() => import('./pages/faculty/FacultyDefaulte
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard'));
 const StudentPracticalsPage = lazy(() => import('./pages/student/StudentPracticalsPage'));
 const StudentAssignmentsPage = lazy(() => import('./pages/student/StudentAssignmentsPage'));
+const StudentQuestionBankPage = lazy(() => import('./pages/student/StudentQuestionBankPage'));
 const StudentEventsPage = lazy(() => import('./pages/student/StudentEventsPage'));
 
 const LabAssistantDashboard = lazy(() => import('./pages/lab/LabAssistantDashboard'));
@@ -438,6 +441,14 @@ const App: React.FC = () => {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/hod/events"
+          element={
+            <ProtectedRoute allowedRoles={['HOD']}>
+              <HodEventsPage />
+            </ProtectedRoute>
+          }
+        />
 
         {/* ── Faculty routes (High-Level Protected) ── */}
         <Route
@@ -469,6 +480,14 @@ const App: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['FACULTY']}>
               <FacultyAssignmentsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/faculty/question-bank"
+          element={
+            <ProtectedRoute allowedRoles={['FACULTY']}>
+              <FacultyQuestionBankPage />
             </ProtectedRoute>
           }
         />
@@ -527,6 +546,14 @@ const App: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['STUDENT']}>
               <StudentAssignmentsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/student/question-bank"
+          element={
+            <ProtectedRoute allowedRoles={['STUDENT']}>
+              <StudentQuestionBankPage />
             </ProtectedRoute>
           }
         />

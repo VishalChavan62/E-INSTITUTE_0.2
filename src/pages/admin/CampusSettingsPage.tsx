@@ -111,14 +111,14 @@ const CampusSettingsPage: React.FC = () => {
       updated_at: new Date().toISOString(),
     };
 
-    const { data, error: saveErr } = await mutateWithOptionalFields(
+    const { data, error: saveErr, droppedOptionalFields } = await mutateWithOptionalFields(
       basePayload,
       { attendance_threshold: Number(threshold.toFixed(2)) },
       async (finalPayload) =>
         settingId
           ? await supabase.from('campus_settings').update(finalPayload).eq('id', settingId).select('id').single()
           : await supabase.from('campus_settings').insert(finalPayload).select('id').single()
-    );
+    ) as { data: any; error: any; droppedOptionalFields?: string[] };
 
     setSaving(false);
     if (saveErr) {
@@ -128,7 +128,11 @@ const CampusSettingsPage: React.FC = () => {
     if (data?.id) setSettingId(data.id);
     invalidateInstituteNameCache();
     invalidateGeofenceCache();
-    setSuccess('Campus geofence settings saved.');
+    setSuccess(
+      droppedOptionalFields?.includes('attendance_threshold')
+        ? 'Campus geofence settings saved, but attendance threshold column is missing (apply Migration 014).'
+        : 'Campus geofence settings saved.'
+    );
   };
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;

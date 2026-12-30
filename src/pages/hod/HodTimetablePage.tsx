@@ -111,13 +111,19 @@ const HodTimetablePage: React.FC = () => {
         q = isGrp ? q.in('branch_id', allowedIds) : q.ilike('branch', dept);
         return q.order('day_of_week').order('start_time').order('id').range(from, to);
       }),
-      fetchAllPages<any>((from, to) =>
-        supabase
-          .from('timetables')
-          .select('id,day_of_week,start_time,end_time,branch,faculty_id,classroom_id,faculty:faculty_id(name),classroom:classroom_id(name)')
-          .order('id')
-          .range(from, to)
-      ),
+      (async () => {
+        const busyRpc = await supabase.rpc('get_timetable_busy_slots', { p_day_of_week: null, p_exclude_id: null });
+        if (!busyRpc.error && Array.isArray(busyRpc.data)) {
+          return { data: busyRpc.data as any[], error: null };
+        }
+        return fetchAllPages<any>((from, to) =>
+          supabase
+            .from('timetables')
+            .select('id,day_of_week,start_time,end_time,branch,branch_id,academic_level,faculty_id,classroom_id,faculty:faculty_id(name),classroom:classroom_id(name)')
+            .order('id')
+            .range(from, to)
+        );
+      })(),
       fetchActiveSubjectAllocationsSafe(isGrp ? undefined : { branchName: dept }),
       isGrp
         ? supabase.from('classrooms').select('id,name,department,branch_id').in('branch_id', allowedIds).order('name')

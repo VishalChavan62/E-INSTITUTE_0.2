@@ -160,7 +160,7 @@ const ActivityListPage: React.FC = () => {
           branches
         );
         const effLevel = a.academic_level ?? resolved?.academic_level ?? null;
-        if (courseFilter !== 'ALL' && effLevel && effLevel !== courseFilter) return false;
+        if (courseFilter !== 'ALL' && effLevel !== courseFilter) return false;
         if (branchFilterId) {
           const matchesId = (resolved?.id && resolved.id === branchFilterId) || a.branch_id === branchFilterId;
           const matchesLegacyName =
@@ -246,24 +246,24 @@ const ActivityListPage: React.FC = () => {
       const cardsHtml =
         filteredActivities.length > 0
           ? filteredActivities
-              .map(
-                (a) => `
+            .map(
+              (a) => `
     <div style="border:1pt solid #000000;padding:10pt;margin-bottom:12pt;page-break-inside:avoid;break-inside:avoid;">
       <div style="font-size:11.5pt;font-weight:bold;margin-bottom:4pt;">${escapeHtml(a.title ?? '')}</div>
       <p style="margin:2pt 0;font-size:10.5pt;text-align:justify;"><strong>Speaker:</strong> ${escapeHtml(a.speaker_name ?? '-')} &nbsp;|&nbsp; <strong>Date &amp; Time:</strong> ${escapeHtml(a.activity_date ?? '')} ${escapeHtml(String(a.event_time ?? '').slice(0, 5))}</p>
       <p style="margin:2pt 0 6pt 0;font-size:10.5pt;text-align:justify;"><strong>Guest Details:</strong> ${escapeHtml(a.guest_details ?? '-')}</p>
       <div>
         ${(a.photo_urls ?? [])
-          .map((p: string) => {
-            const rawSrc = photoSignedUrls[p] || p;
-            if (!isSafeMediaUrl(rawSrc)) return '';
-            return `<img src="${escapeHtml(rawSrc)}" alt="Event Photo" style="max-width: 190px; max-height: 140px; margin-right: 8px; border: 0.5pt solid #444;" />`;
-          })
-          .join('')}
+                  .map((p: string) => {
+                    const signed = photoSignedUrls[p];
+                    if (!signed || !/^https:\/\//i.test(signed) || !isSafeMediaUrl(signed)) return '';
+                    return `<img src="${escapeHtml(signed)}" alt="Event Photo" style="max-width: 190px; max-height: 140px; margin-right: 8px; border: 0.5pt solid #444;" />`;
+                  })
+                  .join('')}
       </div>
     </div>`
-              )
-              .join('')
+            )
+            .join('')
           : `<p style="text-align:center;font-size:10pt;">No activities available for the selected filters.</p>`;
 
       const html = buildCustomReportDocumentHtml(

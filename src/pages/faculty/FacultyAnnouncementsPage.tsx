@@ -98,23 +98,68 @@ const FacultyAnnouncementsPage: React.FC = () => {
       return;
     }
     setSaving(true);
-    const { error: insErr } = await mutateWithOptionalScope(
-      {
-        faculty_id: facultyId,
-        title: title.trim(),
-        content: content.trim(),
-        year: comboCheck.year,
-        branch: alloc?.branch ?? null,
-        semester: comboCheck.semester,
-        class_name: alloc?.class_name ?? null,
-        is_published: isPublished,
-      },
-      {
-        branchId: alloc?.branch_id ?? null,
-        academicLevel: alloc?.academic_level ?? (alloc ? facultyLevel : null),
-      },
-      async (finalPayload) => await supabase.from('announcements').insert(finalPayload)
-    );
+    let insErr: any = null;
+    if (alloc) {
+      const r = await mutateWithOptionalScope(
+        {
+          faculty_id: facultyId,
+          title: title.trim(),
+          content: content.trim(),
+          year: comboCheck.year,
+          branch: alloc.branch ?? null,
+          semester: comboCheck.semester,
+          class_name: alloc.class_name ?? null,
+          is_published: isPublished,
+        },
+        {
+          branchId: alloc.branch_id ?? null,
+          academicLevel: alloc.academic_level ?? facultyLevel ?? null,
+        },
+        async (finalPayload) => await supabase.from('announcements').insert(finalPayload)
+      );
+      insErr = r.error;
+    } else {
+      // Never write an all-null global wildcard; fan out one scoped row per unique assigned class
+      const seenTargets = new Set<string>();
+      const targets = allocations.filter((a) => {
+        const key = `${a.branch_id ?? ''}|${a.academic_level ?? ''}|${a.branch ?? ''}|${a.year ?? ''}|${a.semester ?? ''}|${a.class_name ?? ''}`;
+        if (seenTargets.has(key)) return false;
+        seenTargets.add(key);
+        return true;
+      });
+      if (targets.length === 0) {
+        setSaving(false);
+        setError('No active class allocations found. Select a specific target class before posting.');
+        return;
+      }
+      for (const t of targets) {
+        const tCombo = validateYearSemesterCombination(t.year, t.semester, semesters, {
+          allowEmptyPair: true,
+          academicLevel: t.academic_level ?? facultyLevel,
+        });
+        const r = await mutateWithOptionalScope(
+          {
+            faculty_id: facultyId,
+            title: title.trim(),
+            content: content.trim(),
+            year: tCombo.valid ? tCombo.year : t.year ?? null,
+            branch: t.branch ?? null,
+            semester: tCombo.valid ? tCombo.semester : t.semester ?? null,
+            class_name: t.class_name ?? null,
+            is_published: isPublished,
+          },
+          {
+            branchId: t.branch_id ?? null,
+            academicLevel: t.academic_level ?? facultyLevel ?? null,
+          },
+          async (finalPayload) => await supabase.from('announcements').insert(finalPayload)
+        );
+        if (r.error) {
+          insErr = r.error;
+          break;
+        }
+      }
+    }
     setSaving(false);
 
     if (insErr) {

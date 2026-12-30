@@ -1,11 +1,11 @@
 // src/pages/student/StudentDashboard.tsx
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, BookOpen, Calendar, FlaskConical, Megaphone } from 'lucide-react';
+import { Activity, BookOpen, Calendar, FileQuestion, FlaskConical, Megaphone } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { getCurrentStudentProfile, StudentProfile } from '../../lib/studentHelpers';
 import { sanitizeErrorMessage } from '../../lib/security';
-import { isMissingRpcError } from '../../lib/adminHelpers';
+import { fetchCampusSettingsSafe, isMissingColumnError, isMissingRpcError } from '../../lib/adminHelpers';
 import {
   fetchSemestersSafe,
   formatAcademicYearLabel,
@@ -14,7 +14,6 @@ import {
   matchesYearFilter,
   SemesterRow,
 } from '../../lib/semesterHelpers';
-import { isMissingColumnError } from '../../lib/adminHelpers';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import PageHeader from '../../components/ui/PageHeader';
 import { ActionTile, StatCard } from '../../components/ui/DashboardCard';
@@ -39,6 +38,7 @@ const StudentDashboard: React.FC = () => {
   const [timetable, setTimetable] = useState<any[]>([]);
   const [liveAttendanceLabel, setLiveAttendanceLabel] = useState<string>('—');
   const [liveAttendancePct, setLiveAttendancePct] = useState<number | null>(null);
+  const [attendanceThreshold, setAttendanceThreshold] = useState<number>(75);
   const [attendanceCounts, setAttendanceCounts] = useState<{ present: number; absent: number; total: number }>({
     present: 0,
     absent: 0,
@@ -87,7 +87,7 @@ const StudentDashboard: React.FC = () => {
         return q;
       };
 
-      const [annRes, defRes, ttRes, summaryRpcRes] = await Promise.all([
+      const [annRes, defRes, ttRes, summaryRpcRes, settingsRes] = await Promise.all([
         runAnnQuery(),
         supabase
           .from('defaulter_activities')
@@ -112,7 +112,10 @@ const StudentDashboard: React.FC = () => {
           return q;
         })(),
         supabase.rpc('get_student_attendance_summary'),
+        fetchCampusSettingsSafe(),
       ]);
+      const thresh = settingsRes.attendanceThreshold;
+      setAttendanceThreshold(thresh);
 
       let fallbackPresent: number | null = null;
       let fallbackAbsent: number | null = null;
@@ -162,8 +165,8 @@ const StudentDashboard: React.FC = () => {
         const scopedAnns = (annRes.data ?? [])
           .filter((a: any) => {
             if (a.academic_level && stu.academic_level && String(a.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
-            if (a.branch_id && stu.branch_id) {
-              if (a.branch_id !== stu.branch_id) return false;
+            if (a.branch_id) {
+              if (!stu.branch_id || a.branch_id !== stu.branch_id) return false;
             } else if (a.branch) {
               if (!a.academic_level || !stu.academic_level) return false;
               if (String(a.branch).trim().toLowerCase() !== stu.branch.trim().toLowerCase()) return false;
@@ -185,13 +188,13 @@ const StudentDashboard: React.FC = () => {
             absent: fallbackAbsent ?? 0,
             total: fallbackTotal ?? 0,
           });
-          setLiveAttendanceLow(fallbackPct < 75);
-        } else if (stu.attendance_percentage != null && Number(stu.attendance_percentage) < 100) {
+          setLiveAttendanceLow(fallbackPct < thresh);
+        } else if (stu.attendance_percentage != null) {
           const pct = Number(stu.attendance_percentage);
           setLiveAttendancePct(Number(pct.toFixed(1)));
           setLiveAttendanceLabel(`${pct.toFixed(1)}%`);
           setAttendanceCounts({ present: 0, absent: 0, total: 0 });
-          setLiveAttendanceLow(pct < 75);
+          setLiveAttendanceLow(pct < thresh);
         } else {
           setLiveAttendancePct(null);
           setLiveAttendanceLabel('—');
@@ -238,6 +241,7 @@ const StudentDashboard: React.FC = () => {
   const quickLinks = [
     { name: 'Practical Management', desc: 'Perform practicals and view attendance', path: '/student/practicals', icon: FlaskConical, accent: 'blue' as const },
     { name: 'Assignment Management & Notes', desc: 'Submit assignments and download notes', path: '/student/assignments', icon: BookOpen, accent: 'cyan' as const },
+    { name: 'Question Bank', desc: 'View and download class question banks', path: '/student/question-bank', icon: FileQuestion, accent: 'blue' as const },
     { name: 'Events & Feedback', desc: 'Mark event attendance and submit feedback', path: '/student/events', icon: Activity, accent: 'purple' as const },
   ];
 
@@ -300,7 +304,7 @@ const StudentDashboard: React.FC = () => {
                     attendanceCounts.total > 0
                       ? `${attendanceCounts.present} present · ${attendanceCounts.absent} absent`
                       : liveAttendanceLow
-                        ? 'Action required (<75%)'
+                        ? `Action required (<${attendanceThreshold}%)`
                         : 'Awaiting marked theory lectures'
                   }
                   accent={liveAttendanceLow ? 'magenta' : 'cyan'}
@@ -313,7 +317,7 @@ const StudentDashboard: React.FC = () => {
                     title="Theory Lecture Split"
                     centerValue={attendanceCounts.total}
                     centerCaption="Marked"
-                    badgeText={liveAttendanceLow ? 'Below 75%' : 'On Track'}
+                    badgeText={liveAttendanceLow ? `Below ${attendanceThreshold}%` : 'On Track'}
                     badgeAccent={liveAttendanceLow ? 'magenta' : 'cyan'}
                     segments={[
                       { label: 'Present', value: attendanceCounts.present, accent: 'cyan' },

@@ -159,7 +159,7 @@ const LabReportsPage: React.FC = () => {
           return false;
         }
       }
-      if (selectedYear && !isSemesterCompatibleWithYear(l.semester, selectedYear, semesters)) return false;
+      if (selectedYear && !isSemesterCompatibleWithYear(l.semester, selectedYear, semesters, selectedLabLevel)) return false;
       if (selectedSemester && !matchesSemesterFilter(l.semester, selectedSemester)) return false;
       return true;
     });

@@ -1,0 +1,495 @@
+// src/pages/hod/HodEventsPage.tsx
+import React, { useCallback, useEffect, useState } from 'react';
+import { CalendarDays, Plus } from 'lucide-react';
+import { supabase } from '../../lib/supabaseClient';
+import { AuthContext } from '../../context/AuthContext';
+import { BranchRow, fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
+import {
+  formatHodScopeLabel,
+  getCurrentHodScope,
+  HodBranchScope,
+  matchesHodRecordScope,
+  resolveHodTargetBranch,
+} from '../../lib/hodHelpers';
+import {
+  AttendanceVerificationMode,
+  EVENT_CATEGORIES,
+  EVENT_MODES,
+  EventCategory,
+  EventMode,
+  EventRecord,
+  EventStatus,
+  setEventStatusRpc,
+} from '../../lib/eventManagementHelpers';
+import { uploadToStorage } from '../../lib/facultyHelpers';
+import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
+import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
+import { fetchSemestersSafe, formatSemesterLabel, SemesterRow } from '../../lib/semesterHelpers';
+import FeedbackFormBuilder from '../../components/hod/FeedbackFormBuilder';
+import EventReportPanel from '../../components/hod/EventReportPanel';
+import PageHeader from '../../components/ui/PageHeader';
+import ModalDialog from '../../components/ui/ModalDialog';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
+
+const emptyForm = {
+  title: '',
+  description: '',
+  event_category: 'Expert Lecture' as EventCategory,
+  speaker_name: '',
+  speaker_designation: '',
+  speaker_organization: '',
+  activity_date: '',
+  event_time: '',
+  end_time: '',
+  venue: '',
+  event_mode: 'Offline' as EventMode,
+  academic_year: '',
+  target_year: '',
+  target_semester: '',
+  target_class: '',
+  attendance_verification_mode: 'FEEDBACK_ONLY' as AttendanceVerificationMode,
+};
+
+const HodEventsPage: React.FC = () => {
+  const { role, user } = React.useContext(AuthContext);
+  const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
+  const [branches, setBranches] = useState<BranchRow[]>([]);
+  const [semesters, setSemesters] = useState<SemesterRow[]>([]);
+  const [events, setEvents] = useState<EventRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState('');
+  const [form, setForm] = useState(emptyForm);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+
+  const [previewEvent, setPreviewEvent] = useState<EventRecord | null>(null);
+  const [builderEvent, setBuilderEvent] = useState<EventRecord | null>(null);
+  const [reportEvent, setReportEvent] = useState<EventRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<EventRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const [scope, brRes, semRes] = await Promise.all([
+      getCurrentHodScope(),
+      fetchBranchesSafe(),
+      fetchSemestersSafe(),
+    ]);
+    setHodScope(scope);
+    setBranches(brRes.data);
+    setSemesters(semRes.data);
+
+    if (scope.invalid) {
+      setError(scope.error || 'HOD branch scope is invalid.');
+      setEvents([]);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const allEventsRes = await fetchAllPages<EventRecord>((from, to) =>
+        supabase
+          .from('activities')
+          .select(
+            'id,title,description,activity_date,event_time,end_time,venue,event_mode,event_category,event_status,academic_year,speaker_name,speaker_designation,speaker_organization,guest_details,target_branch,branch_id,academic_level,target_year,target_semester,target_class,photo_urls,attendance_verification_mode,created_by,created_at'
+          )
+          .order('activity_date', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      );
+      if (allEventsRes.error) {
+        setError(sanitizeErrorMessage(allEventsRes.error, 'Failed to load events.'));
+        setEvents([]);
+      } else {
+        setEvents(allEventsRes.data.filter((ev) => matchesHodRecordScope(ev as any, scope, brRes.data)));
+      }
+    } catch (err) {
+      setError(sanitizeErrorMessage(err, 'Failed to load events.'));
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (role === 'HOD') loadData();
+  }, [role, loadData]);
+
+  const openCreate = () => {
+    setEditingId(null);
+    setForm(emptyForm);
+    setImageFile(null);
+    setSelectedBranchId(hodScope?.isGroupHod ? '' : hodScope?.branchId ?? '');
+    setBuilderEvent(null);
+    setReportEvent(null);
+    setShowForm(true);
+  };
+
+  const openEdit = (ev: EventRecord) => {
+    setEditingId(ev.id);
+    setSelectedBranchId(ev.branch_id ?? '');
+    setImageFile(null);
+    setForm({
+      title: ev.title ?? '',
+      description: ev.description ?? '',
+      event_category: (ev.event_category as EventCategory) || 'Other',
+      speaker_name: ev.speaker_name ?? '',
+      speaker_designation: ev.speaker_designation ?? '',
+      speaker_organization: ev.speaker_organization ?? '',
+      activity_date: ev.activity_date ?? '',
+      event_time: ev.event_time ? String(ev.event_time).slice(0, 5) : '',
+      end_time: ev.end_time ? String(ev.end_time).slice(0, 5) : '',
+      venue: ev.venue ?? '',
+      event_mode: (ev.event_mode as EventMode) || 'Offline',
+      academic_year: ev.academic_year ?? '',
+      target_year: ev.target_year ?? '',
+      target_semester: ev.target_semester ?? '',
+      target_class: ev.target_class ?? '',
+      attendance_verification_mode: (ev.attendance_verification_mode as AttendanceVerificationMode) || 'FEEDBACK_ONLY',
+    });
+    setBuilderEvent(null);
+    setReportEvent(null);
+    setShowForm(true);
+  };
+
+  const handleSave = async (e: React.FormEvent, initialStatus?: EventStatus) => {
+    e.preventDefault();
+    if (!hodScope || saving) return;
+    setError(null);
+    setSuccess(null);
+
+    const targetBranch = resolveHodTargetBranch(hodScope, selectedBranchId);
+    if (!targetBranch) {
+      setError('Select a valid branch within your authorized HOD scope.');
+      return;
+    }
+    if (!form.title.trim() || !form.activity_date) {
+      setError('Event title and event date are required.');
+      return;
+    }
+    if (hodScope.isGroupHod && !form.target_semester.trim()) {
+      setError('DESH Group HOD must select Semester 1 or Semester 2.');
+      return;
+    }
+
+    setSaving(true);
+    let uploadedPhoto: string | null = null;
+    try {
+      if (imageFile) {
+        uploadedPhoto = await uploadToStorage('activity-photos', imageFile);
+      }
+
+      const payload: Record<string, any> = {
+        title: sanitizeText(form.title, 150),
+        description: sanitizeText(form.description, 2000) || null,
+        event_category: form.event_category,
+        speaker_name: sanitizeText(form.speaker_name, 120) || null,
+        speaker_designation: sanitizeText(form.speaker_designation, 120) || null,
+        speaker_organization: sanitizeText(form.speaker_organization, 160) || null,
+        activity_date: form.activity_date,
+        event_time: form.event_time || null,
+        end_time: form.end_time || null,
+        venue: sanitizeText(form.venue, 200) || null,
+        event_mode: form.event_mode,
+        academic_year: sanitizeText(form.academic_year, 30) || null,
+        target_branch: targetBranch.branch_name,
+        branch_id: targetBranch.id,
+        academic_level: targetBranch.academic_level,
+        target_year: sanitizeText(form.target_year, 40) || null,
+        target_semester: sanitizeText(form.target_semester, 40) || null,
+        target_class: sanitizeText(form.target_class, 40) || null,
+        attendance_verification_mode: form.attendance_verification_mode,
+        updated_at: new Date().toISOString(),
+      };
+      if (uploadedPhoto) {
+        payload.photo_urls = [uploadedPhoto];
+      }
+
+      if (editingId) {
+        const { error: updErr } = await supabase.from('activities').update(payload).eq('id', editingId);
+        if (updErr) throw updErr;
+        setSuccess('Event updated.');
+      } else {
+        payload.event_status = initialStatus ?? 'Draft';
+        payload.created_by = user?.id ?? null;
+        const { error: insErr } = await supabase.from('activities').insert(payload);
+        if (insErr) throw insErr;
+        setSuccess(`Event created as ${payload.event_status}.`);
+      }
+
+      uploadedPhoto = null;
+      setShowForm(false);
+      setEditingId(null);
+      setImageFile(null);
+      await loadData();
+    } catch (err: any) {
+      if (uploadedPhoto) {
+        await supabase.storage.from('e-institute-files').remove([uploadedPhoto]).catch(() => {});
+      }
+      setError(sanitizeErrorMessage(err, 'Failed to save event. If uploading an event image, confirm HOD Storage policy is enabled.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStatusChange = async (ev: EventRecord, status: EventStatus) => {
+    setError(null);
+    setSuccess(null);
+    const { error: stErr } = await setEventStatusRpc(ev.id, status);
+    if (stErr) {
+      setError(sanitizeErrorMessage(stErr, 'Failed to update event status.'));
+      return;
+    }
+    setSuccess(`Event marked as ${status}.`);
+    await loadData();
+  };
+
+  const confirmDeleteDraft = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    const { error: delErr } = await supabase.from('activities').delete().eq('id', deleteTarget.id);
+    setDeleting(false);
+    if (delErr) {
+      setError(sanitizeErrorMessage(delErr, 'Cannot delete event (it may already have forms, responses, or attendance). Archive or cancel it instead.'));
+      setDeleteTarget(null);
+      return;
+    }
+    setDeleteTarget(null);
+    setSuccess('Draft event deleted.');
+    await loadData();
+  };
+
+  if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
+
+  const allowedSemesters = semesters.filter((s) => {
+    if (hodScope?.isGroupHod) {
+      return s.semester_number >= 1 && s.semester_number <= 2;
+    }
+    return true;
+  });
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Event Management"
+        subtitle={hodScope ? formatHodScopeLabel(hodScope) : 'Create events, dynamic feedback forms, and NAAC-oriented reports.'}
+        badge={<span className="badge-amethyst tabular-nums">{events.length} events</span>}
+        backTo="/hod"
+        backLabel="Back to Dashboard"
+        actions={
+          <button type="button" onClick={openCreate} className="btn-fintech text-xs sm:text-sm">
+            <Plus className="h-4 w-4" aria-hidden="true" /> Create Event
+          </button>
+        }
+      />
+
+      {error && <p role="alert" className="alert-error">{error}</p>}
+      {success && <p role="status" className="alert-success">{success}</p>}
+
+      {builderEvent && (
+        <div className="card-fintech">
+          <FeedbackFormBuilder event={builderEvent} onClose={() => setBuilderEvent(null)} onChanged={() => void loadData()} />
+        </div>
+      )}
+
+      {reportEvent && (
+        <div className="card-fintech">
+          <EventReportPanel event={reportEvent} branches={branches} onClose={() => setReportEvent(null)} onEventUpdated={() => void loadData()} />
+        </div>
+      )}
+
+      {showForm && (
+        <form onSubmit={(e) => handleSave(e, 'Draft')} className="card-fintech space-y-4">
+          <h2 className="section-title">{editingId ? 'Edit Event' : 'Create Event'}</h2>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label htmlFor="hod-ev-title" className="form-label">Event Title *</label>
+              <input id="hod-ev-title" required maxLength={150} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-cat" className="form-label">Event Category *</label>
+              <select id="hod-ev-cat" value={form.event_category} onChange={(e) => setForm({ ...form, event_category: e.target.value as EventCategory })} className="w-full">
+                {EVENT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="hod-ev-spk" className="form-label">Resource Person / Speaker</label>
+              <input id="hod-ev-spk" maxLength={120} value={form.speaker_name} onChange={(e) => setForm({ ...form, speaker_name: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-spk-des" className="form-label">Speaker Designation</label>
+              <input id="hod-ev-spk-des" maxLength={120} value={form.speaker_designation} onChange={(e) => setForm({ ...form, speaker_designation: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-spk-org" className="form-label">Speaker Organization</label>
+              <input id="hod-ev-spk-org" maxLength={160} value={form.speaker_organization} onChange={(e) => setForm({ ...form, speaker_organization: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-date" className="form-label">Event Date *</label>
+              <input id="hod-ev-date" type="date" required value={form.activity_date} onChange={(e) => setForm({ ...form, activity_date: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-start" className="form-label">Start Time</label>
+              <input id="hod-ev-start" type="time" value={form.event_time} onChange={(e) => setForm({ ...form, event_time: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-end" className="form-label">End Time</label>
+              <input id="hod-ev-end" type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-venue" className="form-label">Venue / Platform</label>
+              <input id="hod-ev-venue" maxLength={200} value={form.venue} onChange={(e) => setForm({ ...form, venue: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-mode" className="form-label">Event Mode</label>
+              <select id="hod-ev-mode" value={form.event_mode} onChange={(e) => setForm({ ...form, event_mode: e.target.value as EventMode })} className="w-full">
+                {EVENT_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="hod-ev-ay" className="form-label">Academic Year</label>
+              <input id="hod-ev-ay" placeholder="e.g. 2026-27" value={form.academic_year} onChange={(e) => setForm({ ...form, academic_year: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              {hodScope && (
+                <LockedHodBranchField
+                  id="hod-ev-branch"
+                  scope={hodScope}
+                  label="Target Branch *"
+                  required
+                  selectedBranchId={selectedBranchId}
+                  onBranchChange={setSelectedBranchId}
+                />
+              )}
+            </div>
+            <div>
+              <label htmlFor="hod-ev-year" className="form-label">Target Year</label>
+              <input id="hod-ev-year" placeholder="e.g. FY, SY, TY" value={form.target_year} onChange={(e) => setForm({ ...form, target_year: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-sem" className="form-label">Target Semester{hodScope?.isGroupHod ? ' *' : ''}</label>
+              <select id="hod-ev-sem" required={Boolean(hodScope?.isGroupHod)} value={form.target_semester} onChange={(e) => setForm({ ...form, target_semester: e.target.value })} className="w-full">
+                <option value="">{hodScope?.isGroupHod ? 'Select Semester 1 or 2' : 'All Semesters (Optional)'}</option>
+                {allowedSemesters.map((s) => (
+                  <option key={s.id} value={s.display_name}>
+                    {formatSemesterLabel(s.display_name, semesters, 'short')}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="hod-ev-class" className="form-label">Target Division / Class</label>
+              <input id="hod-ev-class" placeholder="e.g. A (blank = all)" value={form.target_class} onChange={(e) => setForm({ ...form, target_class: e.target.value })} className="w-full" />
+            </div>
+            <div>
+              <label htmlFor="hod-ev-attmode" className="form-label">Attendance Verification Mode</label>
+              <select id="hod-ev-attmode" value={form.attendance_verification_mode} onChange={(e) => setForm({ ...form, attendance_verification_mode: e.target.value as AttendanceVerificationMode })} className="w-full">
+                <option value="FEEDBACK_ONLY">Feedback Recorded (Unverified)</option>
+                <option value="HOD_MANUAL">HOD Manual Verification</option>
+                <option value="OTP">Event OTP Verification</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="hod-ev-img" className="form-label">Event Image (Optional)</label>
+              <input id="hod-ev-img" type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setImageFile(e.target.files?.[0] ?? null)} className="w-full" />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label htmlFor="hod-ev-desc" className="form-label">Description</label>
+              <textarea id="hod-ev-desc" rows={3} maxLength={2000} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full" />
+            </div>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" onClick={() => setShowForm(false)} className="btn-fintech-secondary text-xs sm:text-sm">Cancel</button>
+            <button type="submit" disabled={saving} className="btn-fintech-secondary text-xs sm:text-sm disabled:opacity-50">
+              {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Save Draft'}
+            </button>
+            {!editingId && (
+              <button type="button" disabled={saving} onClick={(e) => void handleSave(e, 'Published')} className="btn-fintech text-xs sm:text-sm disabled:opacity-50">
+                Save &amp; Publish
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+
+      {loading ? <LoadingSkeleton rows={5} /> : events.length === 0 ? (
+        <EmptyState icon={CalendarDays} title="No events created yet" message="Create a department event to add feedback forms and track attendance." compact />
+      ) : (
+        <div className="space-y-3">
+          {events.map((ev) => (
+            <div key={ev.id} className="card-fintech space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-bold text-[#0B122C] dark:text-[#F4F7FF]">{ev.title}</h3>
+                    <span className={ev.event_status === 'Published' ? 'badge-green' : ev.event_status === 'Draft' ? 'badge-amber' : 'badge-amethyst'}>
+                      {ev.event_status || 'Published'}
+                    </span>
+                    <span className="text-xs text-[#64748B] dark:text-[#8294BC]">{ev.event_category || 'Other'} · {ev.event_mode || 'Offline'}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-[#475569] dark:text-[#B8C7E8]">
+                    {`${ev.activity_date}${ev.event_time ? ` · ${String(ev.event_time).slice(0, 5)}${ev.end_time ? `–${String(ev.end_time).slice(0, 5)}` : ''}` : ''}${ev.venue ? ` · ${ev.venue}` : ''}${ev.speaker_name ? ` · Speaker: ${ev.speaker_name}` : ''}`}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#8294BC]">
+                    {`Target: ${ev.academic_level ? `${ev.academic_level} · ` : ''}${ev.target_branch || 'Campus-wide'}${ev.target_year ? ` · ${ev.target_year}` : ''}${ev.target_semester ? ` · ${ev.target_semester}` : ''}${ev.target_class ? ` · Div ${ev.target_class}` : ''}`}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" onClick={() => setPreviewEvent(ev)} className="btn-inline-action text-xs">Preview</button>
+                  <button type="button" onClick={() => openEdit(ev)} className="btn-inline-action text-xs">Edit</button>
+                  <button type="button" onClick={() => { setReportEvent(null); setBuilderEvent(ev); }} className="btn-inline-action text-xs text-[#2563EB] dark:text-[#00E5FF]">Create / Edit Feedback Form</button>
+                  <button type="button" onClick={() => { setBuilderEvent(null); setReportEvent(ev); }} className="btn-inline-action text-xs text-emerald-600 dark:text-emerald-400">Reports &amp; Attendance</button>
+                  {ev.event_status === 'Draft' && (
+                    <>
+                      <button type="button" onClick={() => void handleStatusChange(ev, 'Published')} className="btn-inline-action text-xs text-emerald-600">Publish</button>
+                      <button type="button" onClick={() => setDeleteTarget(ev)} className="btn-inline-action text-xs text-rose-600">Delete</button>
+                    </>
+                  )}
+                  {ev.event_status === 'Published' && (
+                    <>
+                      <button type="button" onClick={() => void handleStatusChange(ev, 'Completed')} className="btn-inline-action text-xs">Complete</button>
+                      <button type="button" onClick={() => void handleStatusChange(ev, 'Cancelled')} className="btn-inline-action text-xs text-amber-600">Cancel</button>
+                    </>
+                  )}
+                  {(ev.event_status === 'Completed' || ev.event_status === 'Cancelled') && (
+                    <button type="button" onClick={() => void handleStatusChange(ev, 'Archived')} className="btn-inline-action text-xs">Archive</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <ModalDialog open={Boolean(previewEvent)} onClose={() => setPreviewEvent(null)} title={previewEvent?.title ?? ''} subtitle={previewEvent ? `${previewEvent.event_category || 'Other'} · ${previewEvent.event_mode || 'Offline'}` : ''} maxWidthClass="max-w-xl">
+        {previewEvent && (
+          <div className="space-y-2 text-sm text-[#475569] dark:text-[#B8C7E8]">
+            <p><strong>Date:</strong> {previewEvent.activity_date} {previewEvent.event_time ? String(previewEvent.event_time).slice(0, 5) : ''}{previewEvent.end_time ? `–${String(previewEvent.end_time).slice(0, 5)}` : ''}</p>
+            <p><strong>Venue:</strong> {previewEvent.venue || '-'}</p>
+            <p><strong>Resource Person:</strong> {[previewEvent.speaker_name, previewEvent.speaker_designation, previewEvent.speaker_organization].filter(Boolean).join(', ') || '-'}</p>
+            <p><strong>Target:</strong> {[previewEvent.academic_level, previewEvent.target_branch, previewEvent.target_year, previewEvent.target_semester, previewEvent.target_class ? `Div ${previewEvent.target_class}` : null].filter(Boolean).join(' · ') || 'Campus-wide'}</p>
+            {previewEvent.description && <p className="pt-2">{previewEvent.description}</p>}
+          </div>
+        )}
+      </ModalDialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmDeleteDraft}
+        title="Delete Draft Event"
+        message={`Delete draft event "${deleteTarget?.title ?? ''}"? Published/answered events are preserved and must be archived instead.`}
+        confirmLabel="Delete Draft"
+        variant="danger"
+        loading={deleting}
+      />
+    </div>
+  );
+};
+
+export default HodEventsPage;

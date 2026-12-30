@@ -159,7 +159,7 @@ const FacultyAssignmentsPage: React.FC = () => {
       await loadData();
     } catch (err: any) {
       if (uploadedFileUrl) {
-        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => {});
+        await supabase.storage.from('e-institute-files').remove([uploadedFileUrl]).catch(() => { });
       }
       setError(sanitizeErrorMessage(err, 'Failed to create assignment.'));
     } finally {
@@ -168,21 +168,27 @@ const FacultyAssignmentsPage: React.FC = () => {
   };
 
   const confirmDelete = async () => {
-    if (deleting || !deleteTarget) return;
+    if (deleting || !deleteTarget || !facultyId) return;
     setDeleting(true);
     setDeleteError(null);
     const fileToRemove = deleteTarget.file_url;
-    const { error: delErr } = await supabase.from('assignments').delete().eq('id', deleteTarget.id);
+    const { error: delErr } = await supabase
+      .from('assignments')
+      .delete()
+      .eq('id', deleteTarget.id)
+      .eq('faculty_id', facultyId);
     setDeleting(false);
     if (delErr) {
       setDeleteError(sanitizeErrorMessage(delErr, 'Failed to delete assignment.'));
       return;
     }
+    let storageWarn: string | null = null;
     if (fileToRemove && !String(fileToRemove).startsWith('http')) {
-      await supabase.storage.from('e-institute-files').remove([fileToRemove]).catch(() => {});
+      const { error: rmErr } = await supabase.storage.from('e-institute-files').remove([fileToRemove]);
+      if (rmErr) storageWarn = 'Assignment deleted, but storage file cleanup reported an error.';
     }
     setDeleteTarget(null);
-    setSuccess('Assignment deleted.');
+    setSuccess(storageWarn || 'Assignment deleted.');
     loadData();
   };
 
