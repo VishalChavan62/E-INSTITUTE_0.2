@@ -230,6 +230,7 @@ const StudentPracticalsPage: React.FC = () => {
               ];
             })}
             filename="student_practicals"
+            showPrintButton={false}
           />
         }
       />

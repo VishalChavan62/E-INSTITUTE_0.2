@@ -317,6 +317,7 @@ const StudentEventsPage: React.FC = () => {
               return [ev.title, ev.activity_date, ev.speaker_name ?? '-', attText, fbText];
             })}
             filename="student_events"
+            showPrintButton={false}
           />
         }
       />

@@ -409,6 +409,7 @@ const StudentDashboard: React.FC = () => {
                     t.classroom?.name ?? '-',
                   ])}
                   filename="student_timetable"
+                  showPrintButton={false}
                 />
               )}
             </div>

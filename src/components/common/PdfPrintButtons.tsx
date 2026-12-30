@@ -26,6 +26,7 @@ interface PdfPrintButtonsProps {
   orientation?: 'portrait' | 'landscape' | 'auto';
   className?: string;
   showDocButton?: boolean;
+  showPrintButton?: boolean;
   disabled?: boolean;
 }
 
@@ -50,6 +51,7 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
   orientation = 'auto',
   className = '',
   showDocButton = true,
+  showPrintButton = true,
   disabled = false,
 }) => {
   const [busyAction, setBusyAction] = useState<'pdf' | 'doc' | 'print' | null>(null);
@@ -113,22 +115,24 @@ const PdfPrintButtons: React.FC<PdfPrintButtonsProps> = ({
             {busyAction === 'doc' ? 'Generating DOC...' : 'Download DOC'}
           </button>
         )}
-        <button
-          type="button"
-          disabled={disabled || busyAction !== null}
-          onClick={() => {
-            setActionError(null);
-            setBusyAction('print');
-            void import('../../lib/docPrintExport')
-              .then(({ printReport }) => printReport(reportOptions))
-              .catch((err) => setActionError(sanitizeErrorMessage(err, 'Failed to open print preview.')))
-              .finally(() => setBusyAction(null));
-          }}
-          className="btn-outline-fintech px-3 py-1.5 text-xs"
-        >
-          <Printer className="h-3.5 w-3.5 text-emerald-500" />
-          {busyAction === 'print' ? 'Preparing...' : 'Print'}
-        </button>
+        {showPrintButton && (
+          <button
+            type="button"
+            disabled={disabled || busyAction !== null}
+            onClick={() => {
+              setActionError(null);
+              setBusyAction('print');
+              void import('../../lib/docPrintExport')
+                .then(({ printReport }) => printReport(reportOptions))
+                .catch((err) => setActionError(sanitizeErrorMessage(err, 'Failed to open print preview.')))
+                .finally(() => setBusyAction(null));
+            }}
+            className="btn-outline-fintech px-3 py-1.5 text-xs"
+          >
+            <Printer className="h-3.5 w-3.5 text-emerald-500" />
+            {busyAction === 'print' ? 'Preparing...' : 'Print'}
+          </button>
+        )}
       </div>
       {actionError && (
         <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-400">
