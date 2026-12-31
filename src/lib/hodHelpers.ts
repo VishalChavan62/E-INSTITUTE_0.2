@@ -75,25 +75,33 @@ export const resolveHodTargetBranch = (
 export const isRecordWithinHodYearSemScope = (
   record: {
     year?: string | null;
+    target_year?: string | null;
     academic_year?: string | null;
     semester?: string | null;
+    target_semester?: string | null;
   },
   scope: HodBranchScope
 ): boolean => {
   if (!scope.firstYearOnly) return true;
   const maxSem = scope.maxSemester ?? 2;
-  const rawSem = record.semester;
-  const rawYear = record.year ?? record.academic_year;
+  const rawSem = record.target_semester ?? record.semester;
+  const rawYear = record.target_year ?? record.year ?? record.academic_year;
 
   if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== '') {
-    const rawYrLower = String(rawYear).trim().toLowerCase().replace(/\s+/g, ' ');
-    const compactYr = rawYrLower.replace(/[.\s-]+/g, '');
     const firstYearAliases = new Set([
       'fy', '1', '1st', '1styear', '1styr', 'first', 'firstyear',
       'year1', 'fe', 'fydiploma', 'fydegree',
     ]);
-    const normYr = normalizeAcademicYear(String(rawYear));
-    if (normYr !== 'FY' && !firstYearAliases.has(compactYr)) return false;
+    const parts = String(rawYear)
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return false;
+    for (const part of parts) {
+      const compactYr = part.toLowerCase().replace(/[.\s-]+/g, '');
+      const normYr = normalizeAcademicYear(part);
+      if (normYr !== 'FY' && !firstYearAliases.has(compactYr)) return false;
+    }
   }
   if (rawSem !== undefined && rawSem !== null && String(rawSem).trim() !== '') {
     const normSem = normalizeSemesterValue(String(rawSem));
@@ -420,8 +428,10 @@ export const matchesHodRecordScope = (
     branch_id?: string | null;
     academic_level?: string | null;
     year?: string | null;
+    target_year?: string | null;
     academic_year?: string | null;
     semester?: string | null;
+    target_semester?: string | null;
   },
   scope: HodBranchScope,
   branches: BranchRow[] = []

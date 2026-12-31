@@ -25,6 +25,81 @@ export type EventCategory = (typeof EVENT_CATEGORIES)[number];
 export const EVENT_MODES = ['Offline', 'Online', 'Hybrid'] as const;
 export type EventMode = (typeof EVENT_MODES)[number];
 
+export const CANONICAL_EVENT_YEARS = ['FY', 'SY', 'TY', 'Final Year'] as const;
+
+export function normalizeEventYearToken(raw?: string | null): string | null {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) return null;
+  const compact = cleaned.toLowerCase().replace(/[.\s-]+/g, '');
+  if (
+    ['fy', '1', '1st', '1styr', '1styear', 'first', 'firstyear', 'year1', 'fe', 'fydiploma', 'fydegree'].includes(compact)
+  ) {
+    return 'FY';
+  }
+  if (
+    ['sy', '2', '2nd', '2ndyr', '2ndyear', 'second', 'secondyear', 'year2', 'se', 'sydiploma', 'sydegree'].includes(compact)
+  ) {
+    return 'SY';
+  }
+  if (
+    ['ty', '3', '3rd', '3rdyr', '3rdyear', 'third', 'thirdyear', 'year3', 'te', 'tydiploma', 'tydegree'].includes(compact)
+  ) {
+    return 'TY';
+  }
+  if (
+    ['finalyear', 'final', 'finalyr', 'be', '4', '4th', '4thyr', '4thyear', 'fourth', 'fourthyear', 'year4', 'by'].includes(compact)
+  ) {
+    return 'Final Year';
+  }
+  return cleaned.toLowerCase();
+}
+
+export function parseTargetYears(raw?: string | null): string[] {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of cleaned.split(',')) {
+    const norm = normalizeEventYearToken(part);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+export function formatTargetYears(years: readonly string[]): string {
+  const canonicalOrder: string[] = [...CANONICAL_EVENT_YEARS];
+  const parsed = parseTargetYears(years.join(','));
+  parsed.sort((a, b) => {
+    const ia = canonicalOrder.indexOf(a);
+    const ib = canonicalOrder.indexOf(b);
+    if (ia === -1 && ib === -1) return a.localeCompare(b);
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+  return parsed.join(',');
+}
+
+export function matchesTargetYear(targetYear?: string | null, studentYear?: string | null): boolean {
+  const cleanedTarget = String(targetYear ?? '').trim();
+  if (!cleanedTarget) return true;
+  const studentNorm = normalizeEventYearToken(studentYear);
+  if (!studentNorm) return false;
+  const tokens = parseTargetYears(cleanedTarget);
+  if (tokens.length === 0) return false;
+  return tokens.includes(studentNorm);
+}
+
+export function isTargetYearAllFirstYear(targetYear?: string | null): boolean {
+  const cleanedTarget = String(targetYear ?? '').trim();
+  if (!cleanedTarget) return true;
+  const tokens = parseTargetYears(cleanedTarget);
+  if (tokens.length === 0) return false;
+  return tokens.every((t) => t === 'FY');
+}
+
 export const EVENT_STATUSES = [
   'Draft',
   'Published',

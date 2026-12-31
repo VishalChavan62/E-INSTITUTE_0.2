@@ -13,12 +13,16 @@ import {
 } from '../../lib/hodHelpers';
 import {
   AttendanceVerificationMode,
+  CANONICAL_EVENT_YEARS,
   EVENT_CATEGORIES,
   EVENT_MODES,
   EventCategory,
   EventMode,
   EventRecord,
   EventStatus,
+  formatTargetYears,
+  isTargetYearAllFirstYear,
+  parseTargetYears,
   setEventStatusRpc,
 } from '../../lib/eventManagementHelpers';
 import { uploadToStorage } from '../../lib/facultyHelpers';
@@ -147,7 +151,7 @@ const HodEventsPage: React.FC = () => {
       venue: ev.venue ?? '',
       event_mode: (ev.event_mode as EventMode) || 'Offline',
       academic_year: ev.academic_year ?? '',
-      target_year: ev.target_year ?? '',
+      target_year: formatTargetYears(parseTargetYears(ev.target_year)),
       target_semester: ev.target_semester ?? '',
       target_class: ev.target_class ?? '',
       attendance_verification_mode: (ev.attendance_verification_mode as AttendanceVerificationMode) || 'FEEDBACK_ONLY',
@@ -176,6 +180,11 @@ const HodEventsPage: React.FC = () => {
       setError('DESH Group HOD must select Semester 1 or Semester 2.');
       return;
     }
+    const normalizedTargetYear = formatTargetYears(parseTargetYears(form.target_year)) || null;
+    if (hodScope.isGroupHod && normalizedTargetYear && !isTargetYearAllFirstYear(normalizedTargetYear)) {
+      setError('DESH Group HOD events are restricted to First Year (FY) only.');
+      return;
+    }
 
     setSaving(true);
     let uploadedPhoto: string | null = null;
@@ -200,7 +209,7 @@ const HodEventsPage: React.FC = () => {
         target_branch: targetBranch.branch_name,
         branch_id: targetBranch.id,
         academic_level: targetBranch.academic_level,
-        target_year: sanitizeText(form.target_year, 40) || null,
+        target_year: normalizedTargetYear,
         target_semester: sanitizeText(form.target_semester, 40) || null,
         target_class: sanitizeText(form.target_class, 40) || null,
         attendance_verification_mode: form.attendance_verification_mode,
@@ -368,8 +377,35 @@ const HodEventsPage: React.FC = () => {
               )}
             </div>
             <div>
-              <label htmlFor="hod-ev-year" className="form-label">Target Year</label>
-              <input id="hod-ev-year" placeholder="e.g. FY, SY, TY" value={form.target_year} onChange={(e) => setForm({ ...form, target_year: e.target.value })} className="w-full" />
+              <span className="form-label">Target Year (Blank = All Years)</span>
+              <div className="flex flex-wrap gap-2 pt-1" role="group" aria-label="Target academic years">
+                {(hodScope?.isGroupHod ? (['FY'] as const) : CANONICAL_EVENT_YEARS).map((yr) => {
+                  const selected = parseTargetYears(form.target_year);
+                  const checked = selected.includes(yr);
+                  return (
+                    <label
+                      key={yr}
+                      className={`inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                        checked
+                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#00E5FF] dark:bg-[#172554] dark:text-[#00E5FF]'
+                          : 'border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC] dark:border-[#3B82F6]/25 dark:bg-[#111B40] dark:text-[#B8C7E8]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...selected, yr]
+                            : selected.filter((item) => item !== yr);
+                          setForm({ ...form, target_year: formatTargetYears(next) });
+                        }}
+                      />
+                      <span>{yr}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
             <div>
               <label htmlFor="hod-ev-sem" className="form-label">Target Semester{hodScope?.isGroupHod ? ' *' : ''}</label>

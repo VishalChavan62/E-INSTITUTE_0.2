@@ -9,6 +9,7 @@ import {
   EventRecord,
   FeedbackFormRow,
   getEventFeedbackDisplayState,
+  matchesTargetYear,
   retryEventAttendanceSyncRpc,
   verifyEventAttendanceOtpRpc,
 } from '../../lib/eventManagementHelpers';
@@ -111,15 +112,17 @@ const StudentEventsPage: React.FC = () => {
     const stu = res.student;
     const scopedEvents = (evtRes.data ?? []).filter((ev: any) => {
       if (ev.event_status && ev.event_status !== 'Published' && ev.event_status !== 'Completed') return false;
-      if (ev.academic_level && stu.academic_level && String(ev.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
       if (ev.branch_id) {
         if (!stu.branch_id || ev.branch_id !== stu.branch_id) return false;
+        if (ev.academic_level && stu.academic_level && String(ev.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
       } else if (ev.target_branch) {
         if (!ev.academic_level || !stu.academic_level) return false;
         if (String(ev.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
         if (String(ev.target_branch).trim().toLowerCase() !== stu.branch.trim().toLowerCase()) return false;
+      } else if (ev.academic_level) {
+        if (!stu.academic_level || String(ev.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
       }
-      if (ev.target_year && String(ev.target_year).trim().toLowerCase() !== stu.year.trim().toLowerCase()) return false;
+      if (!matchesTargetYear(ev.target_year, stu.year)) return false;
       if (ev.target_semester) {
         const m1 = String(ev.target_semester).match(/(\d+)/);
         const m2 = String(stu.semester).match(/(\d+)/);
