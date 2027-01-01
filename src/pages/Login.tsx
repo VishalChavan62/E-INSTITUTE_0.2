@@ -229,19 +229,29 @@ const Login: React.FC = () => {
       return;
     }
 
-    // 3. Input & Password Validation
+    // 3. Input & Password Validation (auto-route Student ID codes seamlessly to Student ID login)
     const cleanedEmail = email
       .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
       .replace(/\u00A0/g, ' ')
       .trim();
-    if (!cleanedEmail.includes('@') && /^(DIP|DEG)[A-Z0-9-]{3,}$/i.test(cleanedEmail)) {
-      setError('This looks like a Student ID. Switch to the "Student ID" tab to sign in.');
+    if (
+      !cleanedEmail.includes('@') &&
+      /^(?:DIP|DEG)[A-Z0-9-]{3,}$|^[A-Z]{2,6}-?\d{4,}$/i.test(cleanedEmail)
+    ) {
+      const normalizedId = cleanedEmail.toUpperCase();
+      setStudentIdInput(normalizedId);
+      setAuthMode('STUDENT_ID');
+      await performStudentIdSignIn(normalizedId);
       return;
     }
 
     const emailCheck = validateEmail(email);
     if (!emailCheck.valid) {
-      setError(emailCheck.error || 'Please enter a valid email address (e.g., name@domain.com).');
+      setError(
+        !cleanedEmail.includes('@')
+          ? 'Please enter a valid email address (e.g., name@domain.com) or your Student ID (e.g., DIP2610001).'
+          : emailCheck.error || 'Please enter a valid email address (e.g., name@domain.com).'
+      );
       return;
     }
 
@@ -503,8 +513,7 @@ const Login: React.FC = () => {
     setError(errorMsg);
   };
 
-  const handleStudentIdSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performStudentIdSignIn = async (rawStudentId: string) => {
     setError(null);
     setRecoveryNotice(null);
 
@@ -513,7 +522,7 @@ const Login: React.FC = () => {
       return;
     }
 
-    const cleanStudentId = studentIdInput.trim().toUpperCase();
+    const cleanStudentId = rawStudentId.trim().toUpperCase();
     const currentLock = getLockoutStatus(cleanStudentId);
     if (currentLock.remainingSeconds > 0) {
       setLockoutState({ remainingSeconds: currentLock.remainingSeconds, scope: currentLock.scope });
@@ -564,7 +573,7 @@ const Login: React.FC = () => {
           .maybeSingle();
 
         const profRow = prof as { role?: string; account_status?: string; must_change_password?: boolean } | null;
-        if (profRow?.account_status && profRow.account_status !== 'ACTIVE') {
+        if (profRow?.account_status && String(profRow.account_status).trim().toUpperCase() !== 'ACTIVE') {
           await supabase.auth.signOut();
           setError('This student account is currently suspended. Please contact your HOD or Administration.');
           return;
@@ -597,6 +606,11 @@ const Login: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleStudentIdSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performStudentIdSignIn(studentIdInput);
   };
 
   const handleStudentRecoveryVerify = async (e: React.FormEvent) => {
@@ -886,7 +900,7 @@ const Login: React.FC = () => {
 
                 <div>
                   <label htmlFor="email" className="form-label">
-                    Email Address <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                    Email Address or Student ID <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
                   </label>
                   <div className="relative">
                     <Mail
@@ -897,15 +911,16 @@ const Login: React.FC = () => {
                     <input
                       id="email"
                       name="email"
-                      type="email"
+                      type="text"
+                      inputMode="email"
                       required
                       maxLength={254}
-                      autoComplete="email"
+                      autoComplete="username"
                       autoCorrect="off"
                       autoCapitalize="none"
                       spellCheck={false}
                       enterKeyHint="next"
-                      placeholder="name@domain.com"
+                      placeholder="name@domain.com or DIP2610001"
                       className="w-full !pl-10"
                       value={email}
                       onFocus={markHumanInteraction}

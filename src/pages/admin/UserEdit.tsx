@@ -175,7 +175,7 @@ const UserEdit: React.FC = () => {
               type="email"
               required
               maxLength={254}
-              placeholder="user@institute.edu"
+              placeholder="name@domain.com"
               className="w-full"
               value={email}
               onChange={(e) => setEmail(e.target.value)}

@@ -485,7 +485,7 @@ const UserCreate: React.FC = () => {
             required
             maxLength={254}
             autoComplete="off"
-            placeholder="user@institute.edu"
+            placeholder="name@domain.com"
             className="w-full"
             value={email}
             onChange={(e) => {
