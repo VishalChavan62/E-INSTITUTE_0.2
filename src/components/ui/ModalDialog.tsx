@@ -95,9 +95,9 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
       <div className="flex max-h-[88dvh] flex-col">
         <div className="flex items-start justify-between gap-4 border-b border-[#D4E0F4] px-5 py-4 sm:px-6 dark:border-[#3B82F6]/20">
           <div className="min-w-0">
-            <h1 id={titleId} className="text-base sm:text-lg font-bold tracking-tight text-[#0B132B] dark:text-[#F4F7FF]">
+            <h2 id={titleId} className="text-base sm:text-lg font-bold tracking-tight text-[#0B132B] dark:text-[#F4F7FF]">
               {title}
-            </h1>
+            </h2>
             {subtitle && (
               <p className="mt-0.5 text-xs text-[#3E4C6E] dark:text-[#B8C7E8]">
                 {subtitle}

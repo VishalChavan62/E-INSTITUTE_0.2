@@ -334,7 +334,7 @@ const DynamicFeedbackFormModal: React.FC<DynamicFeedbackFormModalProps> = ({
                 <KeyRound className="h-4 w-4" aria-hidden="true" /> Event Attendance OTP (Optional)
               </div>
               <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">
-                Enter the code shared by the event coordinator to verify physical attendance. Leaving this blank submits feedback without marking physical verification.
+                Enter the code shared by the HOD to verify physical attendance. Leaving this blank submits feedback without marking physical verification.
               </p>
               <input
                 type="text"

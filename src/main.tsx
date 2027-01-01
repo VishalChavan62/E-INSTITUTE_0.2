@@ -5,6 +5,7 @@ import App from './App';
 import './index.css';
 import { ThemeProvider } from './components/ThemeProvider';
 import { AuthProvider } from './context/AuthContext';
+import { FeedbackProvider } from './context/FeedbackContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import { initMobileHardwareBackBridge } from './lib/mobileBridge';
 
@@ -14,11 +15,13 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
       <ThemeProvider>
-        <AuthProvider>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
-        </AuthProvider>
+        <FeedbackProvider>
+          <AuthProvider>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+          </AuthProvider>
+        </FeedbackProvider>
       </ThemeProvider>
     </ErrorBoundary>
   </React.StrictMode>

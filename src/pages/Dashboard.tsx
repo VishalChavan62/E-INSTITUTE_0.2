@@ -1,11 +1,13 @@
 import React from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import BrandLogo from '../components/common/BrandLogo';
 
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const { role, loading, signOutSecurely } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
 
   if (loading) {
     return (
@@ -26,6 +28,14 @@ const Dashboard: React.FC = () => {
   if (role === 'TIME_TABLE_COORDINATOR') return <Navigate replace to="/timetable-coordinator" />;
 
   const handleLogout = async () => {
+    const ok = await confirm({
+      title: 'Confirm Logout',
+      message: 'Are you sure you want to logout?',
+      confirmLabel: 'Yes, Logout',
+      cancelLabel: 'Cancel',
+      variant: 'danger',
+    });
+    if (!ok) return;
     await signOutSecurely();
     navigate('/login');
   };

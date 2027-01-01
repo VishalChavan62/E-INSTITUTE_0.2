@@ -31,7 +31,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  PlusCircle,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -43,6 +42,7 @@ import {
 } from 'lucide-react';
 import { ThemeContext } from '../components/ThemeProvider';
 import { AuthContext, Role } from '../context/AuthContext';
+import { useFeedback } from '../context/FeedbackContext';
 import BrandLogo from './common/BrandLogo';
 import NotificationBell from './common/NotificationBell';
 
@@ -128,8 +128,6 @@ const ROLE_NAV: Record<Role, NavItem[]> = {
   ],
   ACTIVITY_COORDINATOR: [
     { label: 'Dashboard', path: '/activity-coordinator', icon: LayoutDashboard, section: 'Overview' },
-    { label: 'Add Activity / Event', path: '/activity-coordinator/add', icon: PlusCircle, section: 'Events' },
-    { label: 'Activity List & Reports', path: '/activity-coordinator/activities', icon: Activity, section: 'Events' },
   ],
   TIME_TABLE_COORDINATOR: [
     { label: 'Dashboard', path: '/timetable-coordinator', icon: LayoutDashboard, section: 'Overview' },
@@ -199,8 +197,6 @@ const MOBILE_TABS: Partial<Record<Role, MobileTabItem[]>> = {
   ],
   ACTIVITY_COORDINATOR: [
     { label: 'Home', path: '/activity-coordinator', icon: LayoutDashboard },
-    { label: 'Add Event', path: '/activity-coordinator/add', icon: PlusCircle },
-    { label: 'Events', path: '/activity-coordinator/activities', icon: Activity },
   ],
   TIME_TABLE_COORDINATOR: [
     { label: 'Home', path: '/timetable-coordinator', icon: LayoutDashboard },
@@ -213,6 +209,7 @@ const MOBILE_TABS: Partial<Record<Role, MobileTabItem[]>> = {
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { theme, toggleTheme } = React.useContext(ThemeContext);
   const { session, role, user, signOutSecurely } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -334,6 +331,14 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   }, [sidebarOpen]);
 
   const handleLogout = async () => {
+    const ok = await confirm({
+      title: 'Confirm Logout',
+      message: 'Are you sure you want to logout?',
+      confirmLabel: 'Yes, Logout',
+      cancelLabel: 'Cancel',
+      variant: 'danger',
+    });
+    if (!ok) return;
     await signOutSecurely();
     setSidebarOpen(false);
     navigate('/login');

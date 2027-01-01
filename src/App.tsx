@@ -70,8 +70,6 @@ const LabStatusPage = lazy(() => import('./pages/lab/LabStatusPage'));
 const LabReportsPage = lazy(() => import('./pages/lab/LabReportsPage'));
 
 const ActivityCoordinatorDashboard = lazy(() => import('./pages/activity/ActivityCoordinatorDashboard'));
-const AddActivityPage = lazy(() => import('./pages/activity/AddActivityPage'));
-const ActivityListPage = lazy(() => import('./pages/activity/ActivityListPage'));
 
 const TimetableCoordinatorDashboard = lazy(() => import('./pages/timetable/TimetableCoordinatorDashboard'));
 const TimetableManagePage = lazy(() => import('./pages/timetable/TimetableManagePage'));
@@ -600,28 +598,12 @@ const App: React.FC = () => {
           }
         />
 
-        {/* ── Activity Coordinator routes (High-Level Protected) ── */}
+        {/* ── Activity Coordinator routes (Role retained; Event Management moved to HOD) ── */}
         <Route
           path="/activity-coordinator"
           element={
             <ProtectedRoute allowedRoles={['ACTIVITY_COORDINATOR']}>
               <ActivityCoordinatorDashboard />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/activity-coordinator/add"
-          element={
-            <ProtectedRoute allowedRoles={['ACTIVITY_COORDINATOR']}>
-              <AddActivityPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/activity-coordinator/activities"
-          element={
-            <ProtectedRoute allowedRoles={['ACTIVITY_COORDINATOR']}>
-              <ActivityListPage />
             </ProtectedRoute>
           }
         />
