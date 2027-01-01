@@ -20,10 +20,11 @@ export interface StudentProfile {
   student_code?: string | null;
   user_id?: string | null;
   credential_issued_at?: string | null;
+  status?: string | null;
 }
 
 const FULL_STUDENT_SELECT =
-  'id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter,student_code,user_id,credential_issued_at';
+  'id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter,student_code,user_id,credential_issued_at,status';
 const LEGACY_STUDENT_SELECT =
   'id,roll_no,name,email,year,branch,branch_id,academic_level,semester,class_name,attendance_percentage,is_defaulter';
 

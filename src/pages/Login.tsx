@@ -230,9 +230,18 @@ const Login: React.FC = () => {
     }
 
     // 3. Input & Password Validation
+    const cleanedEmail = email
+      .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .trim();
+    if (!cleanedEmail.includes('@') && /^(DIP|DEG)[A-Z0-9-]{3,}$/i.test(cleanedEmail)) {
+      setError('This looks like a Student ID. Switch to the "Student ID" tab to sign in.');
+      return;
+    }
+
     const emailCheck = validateEmail(email);
     if (!emailCheck.valid) {
-      setError(emailCheck.error || 'Invalid email address.');
+      setError(emailCheck.error || 'Please enter a valid email address (e.g., name@domain.com).');
       return;
     }
 
@@ -329,9 +338,8 @@ const Login: React.FC = () => {
         return;
       }
 
-      let isDisabled = ['DISABLED', 'INACTIVE'].includes(
-        String(profile.account_status ?? 'ACTIVE').trim().toUpperCase()
-      );
+      let isDisabled =
+        String(profile.account_status ?? 'ACTIVE').trim().toUpperCase() !== 'ACTIVE';
 
       if (!isDisabled && verifiedRole === 'HOD') {
         const { data: hodRow, error: hodErr } = await supabase
@@ -342,7 +350,7 @@ const Login: React.FC = () => {
           .maybeSingle();
         if (
           !hodErr &&
-          ['DISABLED', 'INACTIVE'].includes(String(hodRow?.account_status ?? 'ACTIVE').trim().toUpperCase())
+          String(hodRow?.account_status ?? 'ACTIVE').trim().toUpperCase() !== 'ACTIVE'
         ) {
           isDisabled = true;
         }
@@ -826,7 +834,7 @@ const Login: React.FC = () => {
                       }}
                       className="inline-flex min-h-[44px] items-center text-left font-semibold text-rose-900 underline hover:text-rose-700 dark:text-rose-100 dark:hover:text-white"
                     >
-                      {authMode === 'EMAIL' ? 'Use a different institutional email' : 'Use a different Student ID'}
+                      {authMode === 'EMAIL' ? 'Use a different email address' : 'Use a different Student ID'}
                     </button>
                   )}
                 </div>
@@ -878,7 +886,7 @@ const Login: React.FC = () => {
 
                 <div>
                   <label htmlFor="email" className="form-label">
-                    Institutional Email <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                    Email Address <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
                   </label>
                   <div className="relative">
                     <Mail
@@ -897,7 +905,7 @@ const Login: React.FC = () => {
                       autoCapitalize="none"
                       spellCheck={false}
                       enterKeyHint="next"
-                      placeholder="name@institute.edu"
+                      placeholder="name@domain.com"
                       className="w-full !pl-10"
                       value={email}
                       onFocus={markHumanInteraction}

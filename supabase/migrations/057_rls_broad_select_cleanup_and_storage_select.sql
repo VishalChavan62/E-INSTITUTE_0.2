@@ -26,16 +26,27 @@
 --        * report-formats/% (admin, HOD, faculty)
 --        * activity-photos/% (admin oversight, scoped HOD, eligible student)
 --      Note: `question-banks/%` remains governed by 053 `storage_question_banks_select`.
---   3. P1-05: Tightens student eligibility status check from `<> 'INACTIVE'`
---      to `= 'ACTIVE'` allowlist (rejects DISABLED / SUSPENDED / ARCHIVED while
---      preserving legacy NULL status as 'ACTIVE').
+--   3. P0/P1 (full RLS rule audit):
+--        * Drops surviving `storage_admin_all` (016:875) right as scoped
+--          `storage_role_select` is created (zero Admin read gap; enforces 056
+--          Admin activity-photos/% block + active/traversal/extension guards).
+--        * Drops 3 surviving legacy text-only `hod_matches_branch()` policies
+--          from 016 (`hod_branch_students`, `hod_branch_theory_records`,
+--          `hod_branch_theory_sessions`), already superseded by 047/048 strict
+--          policies (`students_hod_branch`, `theory_records_hod_branch`,
+--          `theory_sessions_hod_branch`).
+--   4. P1-05 / P2: Tightens student eligibility status check from `<> 'INACTIVE'`
+--      to `= 'ACTIVE'` allowlist across Event functions AND `053` Question Bank
+--      policies (`student_select_assigned_question_banks`,
+--      `storage_question_banks_select`).
 -- ============================================================================
 
 BEGIN;
 
 DO $$
 BEGIN
-  IF to_regprocedure('public.is_account_active()') IS NULL
+  IF to_regclass('public.question_banks') IS NULL
+     OR to_regprocedure('public.is_account_active()') IS NULL
      OR to_regprocedure('public.is_admin()') IS NULL
      OR to_regprocedure('public.is_hod()') IS NULL
      OR to_regprocedure('public.is_faculty()') IS NULL
@@ -67,6 +78,12 @@ DROP POLICY IF EXISTS "authenticated_select_assignments" ON public.assignments;
 DROP POLICY IF EXISTS "authenticated_select_notes" ON public.notes;
 DROP POLICY IF EXISTS "authenticated_select_announcements" ON public.announcements;
 
+-- Drop 3 surviving legacy text-only 016 hod_matches_branch() policies
+-- (superseded by 047:439 students_hod_branch & 048:1571/1686 theory_*_hod_branch)
+DROP POLICY IF EXISTS "hod_branch_students" ON public.students;
+DROP POLICY IF EXISTS "hod_branch_theory_records" ON public.theory_attendance_records;
+DROP POLICY IF EXISTS "hod_branch_theory_sessions" ON public.theory_attendance_sessions;
+
 -- campus_settings is read by Login/Dashboards/Geofence across all active roles
 DROP POLICY IF EXISTS "campus_settings_select_active_users" ON public.campus_settings;
 CREATE POLICY "campus_settings_select_active_users" ON public.campus_settings
@@ -77,6 +94,9 @@ CREATE POLICY "campus_settings_select_active_users" ON public.campus_settings
 -- 2. Restore Complete Path-Scoped storage.objects SELECT Policy
 --    (bucket: e-institute-files; question-banks/% covered by 053)
 -- ----------------------------------------------------------------------------
+-- Drop surviving 016:875 storage_admin_all right before creating storage_role_select
+-- (closes Admin activity-photos/% bypass + active/traversal/extension bypass with zero read gap)
+DROP POLICY IF EXISTS "storage_admin_all" ON storage.objects;
 DROP POLICY IF EXISTS "storage_role_select" ON storage.objects;
 CREATE POLICY "storage_role_select" ON storage.objects
   FOR SELECT TO authenticated
@@ -229,9 +249,53 @@ CREATE POLICY "storage_role_select" ON storage.objects
   );
 
 -- ----------------------------------------------------------------------------
--- 3. Tighten Event Student Status Check to Explicit 'ACTIVE' Allowlist (P1-05)
+-- 3. Multi-Semester Helper & Explicit 'ACTIVE' Student Allowlist (P1-05)
 --    Rejects INACTIVE / DISABLED / SUSPENDED / ARCHIVED; NULL treated as ACTIVE.
+--    Also aligns DB multi-semester CSV matching ('1,2') with StudentEventsPage.
 -- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.event_target_semester_matches(
+  p_target_semester text,
+  p_student_semester text
+)
+RETURNS boolean
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = public
+AS $$
+DECLARE
+  v_clean_target text := NULLIF(trim(coalesce(p_target_semester, '')), '');
+  v_student_sem integer := public.parse_semester_number(p_student_semester);
+  v_has_token boolean := false;
+  v_tok text;
+  v_tok_sem integer;
+BEGIN
+  IF v_clean_target IS NULL THEN
+    RETURN true;
+  END IF;
+  IF v_student_sem IS NULL THEN
+    RETURN false;
+  END IF;
+
+  FOR v_tok IN SELECT trim(t) FROM regexp_split_to_table(v_clean_target, ',') AS t LOOP
+    IF v_tok <> '' THEN
+      v_has_token := true;
+      v_tok_sem := public.parse_semester_number(v_tok);
+      IF v_tok_sem IS NOT NULL AND v_tok_sem = v_student_sem THEN
+        RETURN true;
+      END IF;
+    END IF;
+  END LOOP;
+
+  IF NOT v_has_token THEN
+    RETURN false;
+  END IF;
+  RETURN false;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.event_target_semester_matches(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.event_target_semester_matches(text, text) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.student_eligible_for_event(p_activity_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -275,13 +339,7 @@ AS $$
         )
       )
       AND public.event_target_year_matches(a.target_year, st.year)
-      AND (
-        NULLIF(trim(coalesce(a.target_semester, '')), '') IS NULL
-        OR (
-          public.parse_semester_number(a.target_semester) IS NOT NULL
-          AND public.parse_semester_number(a.target_semester) = public.parse_semester_number(st.semester)
-        )
-      )
+      AND public.event_target_semester_matches(a.target_semester, st.semester)
       AND (
         NULLIF(trim(coalesce(a.target_class, '')), '') IS NULL
         OR lower(trim(a.target_class)) = lower(trim(st.class_name))
@@ -329,13 +387,7 @@ AS $$
       )
     )
     AND public.event_target_year_matches(a.target_year, st.year)
-    AND (
-      NULLIF(trim(coalesce(a.target_semester, '')), '') IS NULL
-      OR (
-        public.parse_semester_number(a.target_semester) IS NOT NULL
-        AND public.parse_semester_number(a.target_semester) = public.parse_semester_number(st.semester)
-      )
-    )
+    AND public.event_target_semester_matches(a.target_semester, st.semester)
     AND (
       NULLIF(trim(coalesce(a.target_class, '')), '') IS NULL
       OR lower(trim(a.target_class)) = lower(trim(st.class_name))
@@ -395,7 +447,7 @@ BEGIN
         )
       )
       AND public.event_target_year_matches(a.target_year, st.year)
-      AND (NULLIF(trim(coalesce(a.target_semester, '')), '') IS NULL OR (public.parse_semester_number(a.target_semester) IS NOT NULL AND public.parse_semester_number(a.target_semester) = public.parse_semester_number(st.semester)))
+      AND public.event_target_semester_matches(a.target_semester, st.semester)
       AND (NULLIF(trim(coalesce(a.target_class, '')), '') IS NULL OR lower(trim(a.target_class)) = lower(trim(st.class_name)))
       AND (
         (SELECT public.is_admin())
@@ -475,7 +527,7 @@ BEGIN
         )
       )
       AND public.event_target_year_matches(a.target_year, st.year)
-      AND (NULLIF(trim(coalesce(a.target_semester, '')), '') IS NULL OR (public.parse_semester_number(a.target_semester) IS NOT NULL AND public.parse_semester_number(a.target_semester) = public.parse_semester_number(st.semester)))
+      AND public.event_target_semester_matches(a.target_semester, st.semester)
       AND (NULLIF(trim(coalesce(a.target_class, '')), '') IS NULL OR lower(trim(a.target_class)) = lower(trim(st.class_name)))
       AND (
         (SELECT public.is_admin())
@@ -593,9 +645,7 @@ BEGIN
           AND lower(trim(v_ev.target_branch)) = lower(trim(v_st.branch)))
       )
       AND public.event_target_year_matches(v_ev.target_year, v_st.year)
-      AND (NULLIF(trim(coalesce(v_ev.target_semester, '')), '') IS NULL
-        OR (public.parse_semester_number(v_ev.target_semester) IS NOT NULL
-          AND public.parse_semester_number(v_ev.target_semester) = public.parse_semester_number(v_st.semester)))
+      AND public.event_target_semester_matches(v_ev.target_semester, v_st.semester)
       AND (NULLIF(trim(coalesce(v_ev.target_class, '')), '') IS NULL
         OR lower(trim(v_ev.target_class)) = lower(trim(v_st.class_name)))
     ) THEN
@@ -625,6 +675,96 @@ BEGIN
 END;
 $$;
 
+-- ----------------------------------------------------------------------------
+-- 4. Tighten Question Bank Student Policies to Explicit 'ACTIVE' Allowlist
+-- ----------------------------------------------------------------------------
+DROP POLICY IF EXISTS "student_select_assigned_question_banks" ON public.question_banks;
+CREATE POLICY "student_select_assigned_question_banks" ON public.question_banks
+  FOR SELECT TO authenticated
+  USING (
+    (SELECT public.is_student())
+    AND question_banks.is_published = true
+    AND EXISTS (
+      SELECT 1
+      FROM public.students st
+      WHERE st.id = (SELECT public.current_student_id())
+        AND COALESCE(upper(trim(st.status)), 'ACTIVE') = 'ACTIVE'
+        AND st.branch_id IS NOT NULL
+        AND st.academic_level IS NOT NULL
+        AND question_banks.branch_id = st.branch_id
+        AND upper(trim(question_banks.academic_level)) = upper(trim(st.academic_level))
+        AND lower(trim(question_banks.branch)) = lower(trim(st.branch))
+        AND lower(trim(question_banks.year)) = lower(trim(st.year))
+        AND public.parse_semester_number(question_banks.semester) IS NOT NULL
+        AND public.parse_semester_number(question_banks.semester) = public.parse_semester_number(st.semester)
+        AND lower(trim(question_banks.class_name)) = lower(trim(st.class_name))
+    )
+  );
+
+DROP POLICY IF EXISTS "storage_question_banks_select" ON storage.objects;
+CREATE POLICY "storage_question_banks_select" ON storage.objects
+  FOR SELECT TO authenticated
+  USING (
+    bucket_id = 'e-institute-files'
+    AND name LIKE 'question-banks/%'
+    AND position('..' IN name) = 0
+    AND position('\' IN name) = 0
+    AND (SELECT public.is_account_active())
+    AND (
+      (SELECT public.is_admin())
+      OR (
+        owner = (SELECT auth.uid())
+        AND ((SELECT public.is_faculty()) OR (SELECT public.is_hod()))
+      )
+      OR (
+        (SELECT public.is_faculty())
+        AND EXISTS (
+          SELECT 1
+          FROM public.question_banks qb
+          WHERE qb.file_url = storage.objects.name
+            AND qb.faculty_id = (SELECT public.current_faculty_id())
+        )
+      )
+      OR (
+        (SELECT public.is_hod())
+        AND EXISTS (
+          SELECT 1
+          FROM public.question_banks qb
+          WHERE qb.file_url = storage.objects.name
+            AND public.hod_matches_branch_year_semester_scope(
+              qb.branch,
+              qb.branch_id,
+              qb.academic_level,
+              qb.year,
+              qb.semester,
+              false,
+              false
+            )
+        )
+      )
+      OR (
+        (SELECT public.is_student())
+        AND EXISTS (
+          SELECT 1
+          FROM public.question_banks qb
+          JOIN public.students st ON st.id = (SELECT public.current_student_id())
+          WHERE qb.is_published = true
+            AND qb.file_url = storage.objects.name
+            AND COALESCE(upper(trim(st.status)), 'ACTIVE') = 'ACTIVE'
+            AND st.branch_id IS NOT NULL
+            AND st.academic_level IS NOT NULL
+            AND qb.branch_id = st.branch_id
+            AND upper(trim(qb.academic_level)) = upper(trim(st.academic_level))
+            AND lower(trim(qb.branch)) = lower(trim(st.branch))
+            AND lower(trim(qb.year)) = lower(trim(st.year))
+            AND public.parse_semester_number(qb.semester) IS NOT NULL
+            AND public.parse_semester_number(qb.semester) = public.parse_semester_number(st.semester)
+            AND lower(trim(qb.class_name)) = lower(trim(st.class_name))
+        )
+      )
+    )
+  );
+
 NOTIFY pgrst, 'reload schema';
 
 COMMIT;
@@ -635,7 +775,10 @@ COMMIT;
 -- 2. Restore 055/056 definitions of student_eligible_for_event,
 --    count_eligible_students_for_event, get_event_student_report, and
 --    hod_verify_event_attendance (`<> 'INACTIVE'`).
--- 3. Drop campus_settings_select_active_users.
--- 4. Recreate prior 016 policies ONLY if required from live snapshot.
+-- 3. Drop campus_settings_select_active_users and event_target_semester_matches
+--    (AFTER restoring the 4 functions above).
+-- 4. Restore 053 student_select_assigned_question_banks & storage_question_banks_select
+--    and prior 016 policies (storage_admin_all, hod_branch_students/theory_*)
+--    ONLY if required from live snapshot.
 -- 5. NOTIFY pgrst, 'reload schema';
 -- ============================================================================

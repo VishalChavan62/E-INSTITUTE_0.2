@@ -9,10 +9,12 @@ import {
   EventRecord,
   FeedbackFormRow,
   getEventFeedbackDisplayState,
+  matchesTargetSemester,
   matchesTargetYear,
   retryEventAttendanceSyncRpc,
   verifyEventAttendanceOtpRpc,
 } from '../../lib/eventManagementHelpers';
+import { openStorageFile } from '../../lib/facultyHelpers';
 import DynamicFeedbackFormModal from '../../components/student/DynamicFeedbackFormModal';
 import PdfPrintButtons from '../../components/common/PdfPrintButtons';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
@@ -63,7 +65,7 @@ const StudentEventsPage: React.FC = () => {
     const runEventsQuery = async () => {
       let q = await supabase
         .from('activities')
-        .select('id,title,description,activity_date,event_time,end_time,venue,event_mode,event_category,event_status,academic_year,speaker_name,speaker_designation,speaker_organization,guest_details,target_branch,target_year,target_semester,target_class,branch_id,academic_level,attendance_verification_mode')
+        .select('id,title,description,activity_date,event_time,end_time,venue,event_mode,event_category,event_status,academic_year,speaker_name,speaker_designation,speaker_organization,guest_details,target_branch,target_year,target_semester,target_class,branch_id,academic_level,photo_urls,attendance_verification_mode')
         .order('activity_date', { ascending: false });
       if (q.error && isMissingColumnError(q.error)) {
         q = await supabase
@@ -110,7 +112,8 @@ const StudentEventsPage: React.FC = () => {
     }
 
     const stu = res.student;
-    const scopedEvents = (evtRes.data ?? []).filter((ev: any) => {
+    const isStudentActive = String(stu.status ?? 'ACTIVE').trim().toUpperCase() === 'ACTIVE';
+    const scopedEvents = !isStudentActive ? [] : (evtRes.data ?? []).filter((ev: any) => {
       if (ev.event_status && ev.event_status !== 'Published' && ev.event_status !== 'Completed') return false;
       if (ev.branch_id) {
         if (!stu.branch_id || ev.branch_id !== stu.branch_id) return false;
@@ -123,11 +126,7 @@ const StudentEventsPage: React.FC = () => {
         if (!stu.academic_level || String(ev.academic_level).toUpperCase() !== String(stu.academic_level).toUpperCase()) return false;
       }
       if (!matchesTargetYear(ev.target_year, stu.year)) return false;
-      if (ev.target_semester) {
-        const m1 = String(ev.target_semester).match(/(\d+)/);
-        const m2 = String(stu.semester).match(/(\d+)/);
-        if (!m1 || !m2 || m1[1] !== m2[1]) return false;
-      }
+      if (!matchesTargetSemester(ev.target_semester, stu.semester)) return false;
       if (ev.target_class && String(ev.target_class).trim().toLowerCase() !== stu.class_name.trim().toLowerCase()) return false;
       return true;
     }) as EventRecord[];
@@ -157,13 +156,21 @@ const StudentEventsPage: React.FC = () => {
       ]);
 
       const fm: Record<string, FeedbackFormRow> = {};
-      if (!dynFormsRes.error || !isMissingRelationError(dynFormsRes.error)) {
+      if (dynFormsRes.error) {
+        if (!isMissingRelationError(dynFormsRes.error)) {
+          setError(sanitizeErrorMessage(dynFormsRes.error, 'Failed to load dynamic feedback forms.'));
+        }
+      } else {
         (dynFormsRes.data ?? []).forEach((row: any) => { fm[row.activity_id] = row; });
       }
       setFormsMap(fm);
 
       const rm: Record<string, { id: string; attendance_sync_status: string; submitted_at: string }> = {};
-      if (!dynRespRes.error || !isMissingRelationError(dynRespRes.error)) {
+      if (dynRespRes.error) {
+        if (!isMissingRelationError(dynRespRes.error)) {
+          setError(sanitizeErrorMessage(dynRespRes.error, 'Failed to load feedback submission status.'));
+        }
+      } else {
         (dynRespRes.data ?? []).forEach((row: any) => {
           if (!rm[row.activity_id]) rm[row.activity_id] = row;
         });
@@ -490,6 +497,27 @@ const StudentEventsPage: React.FC = () => {
             <p><strong>Resource Person:</strong> {[detailEvent.speaker_name, detailEvent.speaker_designation, detailEvent.speaker_organization].filter(Boolean).join(', ') || '-'}</p>
             {detailEvent.guest_details && <p><strong>Guest Details:</strong> {detailEvent.guest_details}</p>}
             {detailEvent.description && <p className="pt-2">{detailEvent.description}</p>}
+            {Array.isArray(detailEvent.photo_urls) && detailEvent.photo_urls.length > 0 && (
+              <div className="pt-2 space-y-2">
+                <strong>Event Photos:</strong>
+                <div className="flex flex-wrap gap-2">
+                  {detailEvent.photo_urls.map((photoPath, idx) => (
+                    <button
+                      key={`${photoPath}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        void openStorageFile(photoPath).catch((err) =>
+                          setError(sanitizeErrorMessage(err, 'Unable to open event photo.'))
+                        );
+                      }}
+                      className="btn-inline-action text-xs"
+                    >
+                      View Photo {idx + 1}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </ModalDialog>
@@ -505,7 +533,7 @@ const StudentEventsPage: React.FC = () => {
 
       <ModalDialog open={Boolean(otpModalEvent)} onClose={() => setOtpModalEvent(null)} title="Verify Physical Event Attendance" subtitle={otpModalEvent?.title} maxWidthClass="max-w-sm">
         <form onSubmit={handleVerifyOtp} className="space-y-3">
-          <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Enter the event OTP shared by your HOD or coordinator.</p>
+          <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Enter the event OTP shared by your HOD.</p>
           <input required maxLength={12} placeholder="Event OTP" value={otpCode} onChange={(e) => setOtpCode(e.target.value)} className="w-full" />
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setOtpModalEvent(null)} className="btn-fintech-secondary text-xs">Cancel</button>

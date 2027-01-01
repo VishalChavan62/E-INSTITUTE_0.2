@@ -176,6 +176,21 @@ async function resolveHodScopeForStaff(
   };
 }
 
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+function normalizeAndValidateEmail(raw: unknown): string | null {
+  const email = String(raw ?? '')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!email || email.length > 254 || email.includes('..') || !STRICT_EMAIL_REGEX.test(email)) {
+    return null;
+  }
+  return email;
+}
+
 function classifyServerError(err: unknown, fallback: string, defaultStatus = 500): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : String((err as { message?: unknown })?.message ?? '');
   const code = String((err as { code?: unknown })?.code ?? '').toUpperCase();
@@ -774,7 +789,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const name = String(payload.name ?? '').trim();
-  const email = String(payload.email ?? '').trim().toLowerCase();
+  const email = normalizeAndValidateEmail(payload.email) ?? '';
   const password = String(payload.password ?? '');
   const staffRole = String(payload.staffRole ?? 'FACULTY').trim().toUpperCase();
   const requestedDept = String(payload.department ?? '').trim();
@@ -802,8 +817,8 @@ Deno.serve(async (req: Request) => {
   if (!['FACULTY', 'LAB_ASSISTANT'].includes(staffRole)) {
     return jsonResponse({ error: 'Invalid staff role. Allowed: FACULTY or LAB_ASSISTANT.' }, 400);
   }
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
+  if (!email) {
+    return jsonResponse({ error: 'Please enter a valid email address (e.g., name@domain.com).' }, 400);
   }
   if (requestedDept && (requestedDept.length > 100 || !SAFE_TEXT_RE.test(requestedDept))) {
     return jsonResponse({ error: 'Department name contains invalid characters or exceeds 100 characters.' }, 400);

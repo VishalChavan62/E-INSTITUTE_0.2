@@ -165,6 +165,21 @@ function isStrongPassword(password: string, contextEmail?: string | null): strin
   return null;
 }
 
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+
+function normalizeAndValidateEmail(raw: unknown): string | null {
+  const email = String(raw ?? '')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!email || email.length > 254 || email.includes('..') || !STRICT_EMAIL_REGEX.test(email)) {
+    return null;
+  }
+  return email;
+}
+
 function formatPostgrestValue(raw: string): string {
   const cleaned = raw.replace(/[\x00-\x1F\x7F]/g, '').trim();
   if (/^[A-Za-z0-9@._+-]+$/.test(cleaned)) return cleaned;
@@ -242,7 +257,7 @@ Deno.serve(async (req: Request) => {
   // --------------------------------------------------------------------------
   if (action === 'create_hod') {
     const name = String(payload.name ?? '').trim();
-    const email = String(payload.email ?? '').trim().toLowerCase();
+    const email = normalizeAndValidateEmail(payload.email) ?? '';
     const password = String(payload.password ?? '');
     const employeeId = payload.employeeId ? String(payload.employeeId).trim() : null;
     const branchId = payload.branchId ? String(payload.branchId).trim() : null;
@@ -255,8 +270,8 @@ Deno.serve(async (req: Request) => {
     if (name.length < 2 || name.length > 100 || !SAFE_TEXT_RE.test(name)) {
       return jsonResponse({ error: 'HOD full name must be 2–100 valid characters without HTML brackets.' }, 400);
     }
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
+    if (!email) {
+      return jsonResponse({ error: 'Please enter a valid email address (e.g., name@domain.com).' }, 400);
     }
     if (employeeId && (employeeId.length > 50 || !SAFE_TEXT_RE.test(employeeId))) {
       return jsonResponse({ error: 'Employee ID contains invalid characters or exceeds 50 characters.' }, 400);
@@ -734,7 +749,7 @@ Deno.serve(async (req: Request) => {
   // ACTION 3: CREATE GENERAL INSTITUTIONAL USER (ADMIN / USER CREATE)
   // --------------------------------------------------------------------------
   if (action === 'create_user') {
-    const email = String(payload.email ?? '').trim().toLowerCase();
+    const email = normalizeAndValidateEmail(payload.email) ?? '';
     const password = String(payload.password ?? '');
     const userRole = String(payload.role ?? '').trim().toUpperCase();
     const mustChangePassword = Boolean(payload.mustChangePassword);
@@ -770,8 +785,8 @@ Deno.serve(async (req: Request) => {
       'PARENT',
     ];
 
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
+    if (!email) {
+      return jsonResponse({ error: 'Please enter a valid email address (e.g., name@domain.com).' }, 400);
     }
     if (!ALLOWED_ROLES.includes(userRole)) {
       return jsonResponse({ error: `Invalid institutional role "${userRole}".` }, 400);
@@ -1286,7 +1301,7 @@ Deno.serve(async (req: Request) => {
   // --------------------------------------------------------------------------
   if (action === 'update_user_account') {
     const targetUserId = String(payload.targetUserId ?? '').trim();
-    const newEmail = String(payload.email ?? '').trim().toLowerCase();
+    const newEmail = normalizeAndValidateEmail(payload.email) ?? '';
     const newRole = String(payload.role ?? '').trim().toUpperCase();
 
     const ALLOWED_EDIT_ROLES = [
@@ -1303,8 +1318,8 @@ Deno.serve(async (req: Request) => {
     if (!targetUserId || !UUID_RE.test(targetUserId)) {
       return jsonResponse({ error: 'Valid user identifier is required.' }, 400);
     }
-    if (newEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-      return jsonResponse({ error: 'A valid institutional email address is required.' }, 400);
+    if (!newEmail) {
+      return jsonResponse({ error: 'Please enter a valid email address (e.g., name@domain.com).' }, 400);
     }
     if (!ALLOWED_EDIT_ROLES.includes(newRole)) {
       return jsonResponse({ error: `Invalid institutional role "${newRole}".` }, 400);

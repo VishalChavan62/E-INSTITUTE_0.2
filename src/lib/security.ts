@@ -180,18 +180,25 @@ export const generateSecureTemporaryPassword = (
 const STRICT_EMAIL_REGEX =
   /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
+export const normalizeEmailInput = (raw: string): string =>
+  String(raw ?? '')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toLowerCase();
+
 export const validateEmail = (
   raw: string
 ): { valid: boolean; value: string; error?: string } => {
-  const value = raw.trim().toLowerCase();
+  const value = normalizeEmailInput(raw);
   if (!value) {
-    return { valid: false, value, error: 'Institutional email address is required.' };
+    return { valid: false, value, error: 'Email address is required.' };
   }
   if (value.length > 254 || value.includes('..') || !STRICT_EMAIL_REGEX.test(value)) {
     return {
       valid: false,
       value,
-      error: 'Please enter a valid email address (e.g., user@institute.edu).',
+      error: 'Please enter a valid email address (e.g., name@domain.com).',
     };
   }
   return { valid: true, value };

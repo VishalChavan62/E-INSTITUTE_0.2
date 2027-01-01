@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Plus } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { BranchRow, fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
@@ -57,6 +58,7 @@ const emptyForm = {
 
 const HodEventsPage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [semesters, setSemesters] = useState<SemesterRow[]>([]);
@@ -176,6 +178,10 @@ const HodEventsPage: React.FC = () => {
       setError('Event title and event date are required.');
       return;
     }
+    if (form.event_time && form.end_time && form.end_time <= form.event_time) {
+      setError('End time must be later than start time.');
+      return;
+    }
     if (hodScope.isGroupHod && !form.target_semester.trim()) {
       setError('DESH Group HOD must select Semester 1 or Semester 2.');
       return;
@@ -247,6 +253,14 @@ const HodEventsPage: React.FC = () => {
   };
 
   const handleStatusChange = async (ev: EventRecord, status: EventStatus) => {
+    const ok = await confirm({
+      title: `${status} Event`,
+      message: `Are you sure you want to mark "${ev.title}" as ${status}?`,
+      confirmLabel: `Yes, ${status}`,
+      cancelLabel: 'Cancel',
+      variant: status === 'Cancelled' ? 'warning' : 'primary',
+    });
+    if (!ok) return;
     setError(null);
     setSuccess(null);
     const { error: stErr } = await setEventStatusRpc(ev.id, status);

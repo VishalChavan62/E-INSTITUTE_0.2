@@ -100,6 +100,50 @@ export function isTargetYearAllFirstYear(targetYear?: string | null): boolean {
   return tokens.every((t) => t === 'FY');
 }
 
+export function parseSemesterNumbers(raw?: string | null): number[] {
+  const cleaned = String(raw ?? '').trim();
+  if (!cleaned) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const part of cleaned.split(',')) {
+    const m = part.match(/(\d+)/);
+    if (!m) continue;
+    const n = Number.parseInt(m[1], 10);
+    if (!Number.isFinite(n) || n < 1 || n > 12 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+
+export function matchesTargetSemester(targetSemester?: string | null, studentSemester?: string | null): boolean {
+  const cleanedTarget = String(targetSemester ?? '').trim();
+  if (!cleanedTarget) return true;
+  const stuNums = parseSemesterNumbers(studentSemester);
+  if (stuNums.length === 0) return false;
+  const targetNums = parseSemesterNumbers(cleanedTarget);
+  if (targetNums.length === 0) return false;
+  return targetNums.includes(stuNums[0]);
+}
+
+/** Converts UTC ISO timestamp into local YYYY-MM-DDTHH:mm for <input type="datetime-local">. */
+export function toLocalDateTimeInputValue(iso?: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+/** Safely converts local <input type="datetime-local"> string to UTC ISO string. */
+export function fromLocalDateTimeInputValue(localStr?: string | null): string | null {
+  const trimmed = String(localStr ?? '').trim();
+  if (!trimmed) return null;
+  const dt = new Date(trimmed);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
+}
+
 export const EVENT_STATUSES = [
   'Draft',
   'Published',

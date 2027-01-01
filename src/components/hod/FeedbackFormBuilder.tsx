@@ -11,12 +11,15 @@ import {
   FeedbackQuestionType,
   FeedbackSectionInput,
   fetchEventFormSchema,
+  fromLocalDateTimeInputValue,
   NAAC_TEMPLATE_DISCLAIMER,
   NaacDimension,
   publishEventFeedbackFormRpc,
   QUESTION_TYPE_OPTIONS,
   saveEventFeedbackFormDraftRpc,
+  toLocalDateTimeInputValue,
 } from '../../lib/eventManagementHelpers';
+import { useFeedback } from '../../context/FeedbackContext';
 import { sanitizeErrorMessage } from '../../lib/security';
 import ModalDialog from '../ui/ModalDialog';
 import { LoadingSkeleton } from '../ui/FeedbackStates';
@@ -42,6 +45,7 @@ const makeEmptyQuestion = (): FeedbackQuestionInput => ({
 });
 
 const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClose, onChanged }) => {
+  const { confirm } = useFeedback();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formMeta, setFormMeta] = useState<FeedbackFormRow | null>(null);
@@ -77,7 +81,7 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
     if (data.form) {
       setTitle(data.form.title);
       setDescription(data.form.description ?? '');
-      setDeadline(data.form.submission_deadline ? data.form.submission_deadline.slice(0, 16) : '');
+      setDeadline(toLocalDateTimeInputValue(data.form.submission_deadline));
       setAllowResubmission(Boolean(data.form.allow_resubmission));
       setAutoRecordAttendance(Boolean(data.form.auto_record_attendance));
       if (data.sections.length > 0) {
@@ -234,7 +238,7 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
     return null;
   };
 
-  const handleSaveDraft = async (): Promise<string | null> => {
+  const handleSaveDraft = async (silentSuccess = false): Promise<string | null> => {
     setError(null);
     setSuccess(null);
     const errMsg = validateSections();
@@ -272,7 +276,7 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
       activityId: event.id,
       title: title.trim(),
       description: description.trim() || null,
-      deadline: deadline ? new Date(deadline).toISOString() : null,
+      deadline: fromLocalDateTimeInputValue(deadline),
       allowResubmission,
       autoRecordAttendance,
       sections: normalizedSections,
@@ -283,14 +287,29 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
       setError(sanitizeErrorMessage(saveErr, 'Failed to save feedback form draft.'));
       return null;
     }
-    setSuccess('Feedback form draft saved.');
-    await loadForm();
-    onChanged();
+    if (!silentSuccess) {
+      setSuccess('Feedback form draft saved.');
+      await loadForm();
+      onChanged();
+    }
     return (data as any)?.form_id ?? null;
   };
 
   const handlePublish = async () => {
-    const savedFormId = await handleSaveDraft();
+    const errMsg = validateSections();
+    if (errMsg) {
+      setError(errMsg);
+      return;
+    }
+    const ok = await confirm({
+      title: 'Publish Feedback Form',
+      message: `Are you sure you want to publish the feedback form for "${event.title}"?`,
+      confirmLabel: 'Yes, Publish',
+      cancelLabel: 'Cancel',
+      variant: 'primary',
+    });
+    if (!ok) return;
+    const savedFormId = await handleSaveDraft(true);
     const targetFormId = savedFormId || formMeta?.id;
     if (!targetFormId) return;
     setSaving(true);
@@ -308,6 +327,14 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
 
   const handleCloseForm = async () => {
     if (!formMeta?.id) return;
+    const ok = await confirm({
+      title: 'Close Feedback Form',
+      message: `Are you sure you want to close feedback submissions for "${event.title}"?`,
+      confirmLabel: 'Yes, Close',
+      cancelLabel: 'Cancel',
+      variant: 'warning',
+    });
+    if (!ok) return;
     setSaving(true);
     setError(null);
     const { error: clErr } = await closeEventFeedbackFormRpc(formMeta.id);
