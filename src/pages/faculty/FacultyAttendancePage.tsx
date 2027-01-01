@@ -6,7 +6,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { FacultyAllocation, getCurrentFacultyContext } from '../../lib/facultyHelpers';
 import { GeofenceResult, verifyCampusLocation } from '../../lib/geofence';
-import { sanitizeErrorMessage } from '../../lib/security';
+import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { downloadTableExcel } from '../../lib/exportUtils';
 import { AcademicLevel, fetchAllPages, fetchByIdsChunked, isRpcMissingError } from '../../lib/adminHelpers';
 import { mutateWithOptionalScope } from '../../lib/hodHelpers';
@@ -48,7 +48,12 @@ const currentLocalTime = () => {
 };
 
 const getWeekBounds = (dateStr: string) => {
-  const d = new Date(`${dateStr}T00:00:00`);
+  const safe = dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : toLocalIsoDate();
+  const d = new Date(`${safe}T00:00:00`);
+  if (Number.isNaN(d.getTime())) {
+    const today = toLocalIsoDate();
+    return { start: today, end: today };
+  }
   const day = d.getDay(); // 0 = Sun, 1 = Mon...
   const diffToMon = day === 0 ? -6 : 1 - day;
   const start = new Date(d);
@@ -355,6 +360,9 @@ const FacultyAttendancePage: React.FC = () => {
     const loadSubstitute = async () => {
       setSubstituteError(null);
       setSubstituteAdj(null);
+      setStudents([]);
+      setPresentIds(new Set());
+      setActiveStudentId(null);
       const adjRes = await fetchFacultyAdjustmentsSafe({
         adjustmentId: adjustmentIdParam,
         facultyId,
@@ -420,7 +428,9 @@ const FacultyAttendancePage: React.FC = () => {
       setActiveStudentId(null);
       return;
     }
+    let cancelled = false;
     const fetchClassStudents = async () => {
+      setError(null);
       const { data, error: studErr } = await fetchAllPages<{
         id: string;
         roll_no: string;
@@ -441,6 +451,7 @@ const FacultyAttendancePage: React.FC = () => {
         }
         return q.order('roll_no').order('id').range(from, to);
       });
+      if (cancelled) return;
 
       if (studErr) {
         setError(sanitizeErrorMessage(studErr, 'Failed to load student roll numbers.'));
@@ -460,6 +471,9 @@ const FacultyAttendancePage: React.FC = () => {
       }
     };
     fetchClassStudents();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAlloc, adjustmentIdParam]);
 
   const toggleRollNumber = useCallback((studentId: string) => {
@@ -556,6 +570,10 @@ const FacultyAttendancePage: React.FC = () => {
       setError(comboCheck.error || 'Selected allocation does not have a valid Academic Year and Semester.');
       return;
     }
+    if (!lectureDate || !/^\d{4}-\d{2}-\d{2}$/.test(lectureDate)) {
+      setError('Please select a valid Lecture Date.');
+      return;
+    }
     if (!startTime || !endTime || endTime <= startTime) {
       setError('Please select a valid Lecture Start Time and End Time (End Time must be after Start Time).');
       return;
@@ -592,7 +610,13 @@ const FacultyAttendancePage: React.FC = () => {
       if (selectedAlloc.branch_id) {
         dupQuery = dupQuery.eq('branch_id', selectedAlloc.branch_id);
       }
-      const { data: existingSess } = await dupQuery.maybeSingle();
+      const { data: existingSess, error: dupErr } = await dupQuery.maybeSingle();
+
+      if (dupErr) {
+        setError(sanitizeErrorMessage(dupErr, 'Unable to verify existing lecture session.'));
+        setSaving(false);
+        return;
+      }
 
       if (existingSess) {
         setError('Attendance for this exact lecture (Branch, Class, Subject, Date, Time) has already been recorded.');
@@ -686,9 +710,13 @@ const FacultyAttendancePage: React.FC = () => {
 
       const { error: recErr } = await supabase.from('theory_attendance_records').insert(payload);
       if (recErr) {
-        await supabase.from('theory_attendance_sessions').delete().eq('id', sessionRow.id);
+        const { error: rbErr } = await supabase.from('theory_attendance_sessions').delete().eq('id', sessionRow.id);
         setSaving(false);
-        setError(sanitizeErrorMessage(recErr, 'Failed to save attendance records. Session was rolled back.'));
+        setError(
+          rbErr
+            ? `${sanitizeErrorMessage(recErr, 'Failed to save attendance records.')} Rollback also failed; please notify HOD/Admin.`
+            : sanitizeErrorMessage(recErr, 'Failed to save attendance records. Session was rolled back.')
+        );
         return;
       }
       setSaving(false);
@@ -926,7 +954,8 @@ const FacultyAttendancePage: React.FC = () => {
       setError('Corrected status must differ from the existing attendance status.');
       return;
     }
-    if (!corrReason.trim()) {
+    const cleanCorrReason = sanitizeText(corrReason, 500);
+    if (!cleanCorrReason) {
       setError('Please enter a correction reason.');
       return;
     }
@@ -949,7 +978,7 @@ const FacultyAttendancePage: React.FC = () => {
         student_id: selectedCorrRecord.student_id,
         original_status: selectedCorrRecord.status,
         requested_status: corrRequestedStatus,
-        reason: corrReason.trim(),
+        reason: cleanCorrReason,
         status: 'PENDING',
       });
 
@@ -1639,6 +1668,7 @@ const FacultyAttendancePage: React.FC = () => {
                 <input
                   id="corr-reason"
                   required
+                  maxLength={500}
                   placeholder="Reason for attendance change"
                   value={corrReason}
                   onChange={(e) => setCorrReason(e.target.value)}

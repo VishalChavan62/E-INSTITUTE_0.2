@@ -1,5 +1,5 @@
 // src/pages/admin/BranchesPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { supabase } from '../../lib/supabaseClient';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
@@ -55,6 +56,10 @@ interface DependencySummary {
 
 const BranchesPage: React.FC = () => {
   const { role } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
+  const saveLockRef = useRef(false);
+  const deleteLockRef = useRef(false);
+  const seedLockRef = useRef(false);
 
   const [branches, setBranches] = useState<BranchRow[]>([]);
   const [faculty, setFaculty] = useState<AdminFacultyRow[]>([]);
@@ -188,6 +193,7 @@ const BranchesPage: React.FC = () => {
 
   const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveLockRef.current || saving) return;
     setFormError(null);
     setSuccess(null);
 
@@ -199,8 +205,8 @@ const BranchesPage: React.FC = () => {
       setFormError('Branch name must be at least 2 characters.');
       return;
     }
-    if (cleanCode.length < 2) {
-      setFormError('Branch code must be at least 2 characters.');
+    if (!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(cleanCode)) {
+      setFormError('Branch code must be 2–30 characters (letters, numbers, hyphen, or underscore).');
       return;
     }
 
@@ -226,32 +232,47 @@ const BranchesPage: React.FC = () => {
       return;
     }
 
-    setSaving(true);
-    const payload = {
-      academic_level: formLevel,
-      branch_name: cleanName,
-      branch_code: cleanCode,
-      description: cleanDesc || null,
-      status: formStatus,
-    };
-
-    const { error: saveErr } = editingBranch
-      ? await supabase.from('branches').update(payload).eq('id', editingBranch.id)
-      : await supabase.from('branches').insert(payload);
-
-    setSaving(false);
-    if (saveErr) {
-      setFormError(sanitizeErrorMessage(saveErr, 'Unable to save branch record.'));
-      return;
+    if (editingBranch && editingBranch.status === 'ACTIVE' && formStatus === 'INACTIVE') {
+      const ok = await confirm({
+        title: 'Deactivate Branch',
+        message: `Mark "${cleanName}" (${formLevel}) as Inactive? Active assignments will be preserved as historical records.`,
+        confirmLabel: 'Deactivate',
+        variant: 'warning',
+      });
+      if (!ok) return;
     }
 
-    invalidateBranchesCache();
-    invalidateCurrentHodScopeCache();
-    invalidateCurrentFacultyContextCache();
-    invalidateCurrentStudentProfileCache();
-    setFormOpen(false);
-    setSuccess(editingBranch ? `Updated branch "${cleanName}" (${formLevel}).` : `Created branch "${cleanName}" (${formLevel}).`);
-    await loadData();
+    saveLockRef.current = true;
+    setSaving(true);
+    try {
+      const payload = {
+        academic_level: formLevel,
+        branch_name: cleanName,
+        branch_code: cleanCode,
+        description: cleanDesc || null,
+        status: formStatus,
+      };
+
+      const { error: saveErr } = editingBranch
+        ? await supabase.from('branches').update(payload).eq('id', editingBranch.id)
+        : await supabase.from('branches').insert(payload);
+
+      if (saveErr) {
+        setFormError(sanitizeErrorMessage(saveErr, 'Unable to save branch record.'));
+        return;
+      }
+
+      invalidateBranchesCache();
+      invalidateCurrentHodScopeCache();
+      invalidateCurrentFacultyContextCache();
+      invalidateCurrentStudentProfileCache();
+      setFormOpen(false);
+      setSuccess(editingBranch ? `Updated branch "${cleanName}" (${formLevel}).` : `Created branch "${cleanName}" (${formLevel}).`);
+      await loadData();
+    } finally {
+      saveLockRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleOpenDeleteCheck = async (branch: BranchRow) => {
@@ -310,26 +331,38 @@ const BranchesPage: React.FC = () => {
   };
 
   const handlePermanentDelete = async () => {
-    if (!deleteTarget || dependencies?.has_dependencies) return;
+    if (!deleteTarget || dependencies?.has_dependencies || deleteLockRef.current || deleteProcessing) return;
+    const ok = await confirm({
+      title: 'Permanently Delete Branch',
+      message: `Permanently delete "${deleteTarget.branch_name}" (${deleteTarget.academic_level})? This action cannot be undone.`,
+      confirmLabel: 'Permanently Delete',
+      variant: 'danger',
+    });
+    if (!ok) return;
+    deleteLockRef.current = true;
     setDeleteProcessing(true);
     setDeleteModalError(null);
-    const { error: delErr } = await supabase.from('branches').delete().eq('id', deleteTarget.id);
-    setDeleteProcessing(false);
-    if (delErr) {
-      setDeleteModalError(sanitizeErrorMessage(delErr, 'Unable to delete branch because dependencies exist.'));
-      return;
+    try {
+      const { error: delErr } = await supabase.from('branches').delete().eq('id', deleteTarget.id);
+      if (delErr) {
+        setDeleteModalError(sanitizeErrorMessage(delErr, 'Unable to delete branch because dependencies exist.'));
+        return;
+      }
+      invalidateBranchesCache();
+      invalidateCurrentHodScopeCache();
+      invalidateCurrentFacultyContextCache();
+      invalidateCurrentStudentProfileCache();
+      setSuccess(`Deleted branch "${deleteTarget.branch_name}" (${deleteTarget.academic_level}).`);
+      setDeleteTarget(null);
+      await loadData();
+    } finally {
+      deleteLockRef.current = false;
+      setDeleteProcessing(false);
     }
-    invalidateBranchesCache();
-    invalidateCurrentHodScopeCache();
-    invalidateCurrentFacultyContextCache();
-    invalidateCurrentStudentProfileCache();
-    setSuccess(`Deleted branch "${deleteTarget.branch_name}" (${deleteTarget.academic_level}).`);
-    setDeleteTarget(null);
-    await loadData();
   };
 
   const handleSeedStandardCatalog = async () => {
-    if (seeding) return;
+    if (seedLockRef.current || seeding) return;
     setError(null);
     setSuccess(null);
     const missing = STANDARD_BRANCH_CATALOG.filter(
@@ -345,26 +378,38 @@ const BranchesPage: React.FC = () => {
       setSuccess('All 12 standard Diploma & Degree branches are already configured.');
       return;
     }
+    const ok = await confirm({
+      title: 'Sync Standard Branch Catalog',
+      message: `Add ${missing.length} missing standard Diploma & Degree branch record(s)?`,
+      confirmLabel: `Add ${missing.length} Branch(es)`,
+      variant: 'primary',
+    });
+    if (!ok) return;
+    seedLockRef.current = true;
     setSeeding(true);
-    const { error: seedErr } = await supabase.from('branches').insert(
-      missing.map((m) => ({
-        academic_level: m.academic_level,
-        branch_name: m.branch_name,
-        branch_code: m.branch_code,
-        status: 'ACTIVE',
-      }))
-    );
-    setSeeding(false);
-    if (seedErr) {
-      setError(sanitizeErrorMessage(seedErr, 'Unable to synchronize branch catalog.'));
-      return;
+    try {
+      const { error: seedErr } = await supabase.from('branches').insert(
+        missing.map((m) => ({
+          academic_level: m.academic_level,
+          branch_name: m.branch_name,
+          branch_code: m.branch_code,
+          status: 'ACTIVE',
+        }))
+      );
+      if (seedErr) {
+        setError(sanitizeErrorMessage(seedErr, 'Unable to synchronize branch catalog.'));
+        return;
+      }
+      invalidateBranchesCache();
+      invalidateCurrentHodScopeCache();
+      invalidateCurrentFacultyContextCache();
+      invalidateCurrentStudentProfileCache();
+      setSuccess(`Added ${missing.length} standard branch record(s) cleanly.`);
+      await loadData();
+    } finally {
+      seedLockRef.current = false;
+      setSeeding(false);
     }
-    invalidateBranchesCache();
-    invalidateCurrentHodScopeCache();
-    invalidateCurrentFacultyContextCache();
-    invalidateCurrentStudentProfileCache();
-    setSuccess(`Added ${missing.length} standard branch record(s) cleanly.`);
-    await loadData();
   };
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
@@ -628,6 +673,7 @@ const BranchesPage: React.FC = () => {
                 id="branch-form-name"
                 type="text"
                 required
+                maxLength={80}
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
                 placeholder="e.g. Computer, IF, CS-IOT"
@@ -643,6 +689,7 @@ const BranchesPage: React.FC = () => {
                 id="branch-form-code"
                 type="text"
                 required
+                maxLength={30}
                 value={formCode}
                 onChange={(e) => setFormCode(e.target.value.toUpperCase())}
                 placeholder={formLevel === 'DIPLOMA' ? 'e.g. DIP-COMP' : 'e.g. DEG-COMP'}
@@ -656,6 +703,7 @@ const BranchesPage: React.FC = () => {
             <textarea
               id="branch-form-desc"
               rows={3}
+              maxLength={400}
               value={formDescription}
               onChange={(e) => setFormDescription(e.target.value)}
               placeholder="Brief academic program details..."

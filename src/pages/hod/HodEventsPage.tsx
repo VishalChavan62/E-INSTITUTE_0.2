@@ -1,10 +1,10 @@
 // src/pages/hod/HodEventsPage.tsx
-import React, { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, Plus } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, Plus, Search, Trash2 } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { useFeedback } from '../../context/FeedbackContext';
-import { BranchRow, fetchAllPages, fetchBranchesSafe } from '../../lib/adminHelpers';
+import { BranchRow, fetchAllPages, fetchBranchesSafe, isRpcMissingError } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
   getCurrentHodScope,
@@ -17,16 +17,18 @@ import {
   CANONICAL_EVENT_YEARS,
   EVENT_CATEGORIES,
   EVENT_MODES,
+  EVENT_STATUSES,
   EventCategory,
   EventMode,
   EventRecord,
   EventStatus,
   formatTargetYears,
+  hodDeleteEventRpc,
   isTargetYearAllFirstYear,
   parseTargetYears,
   setEventStatusRpc,
 } from '../../lib/eventManagementHelpers';
-import { uploadToStorage } from '../../lib/facultyHelpers';
+import { openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { LockedHodBranchField } from '../../components/common/BranchSubjectSelect';
 import { fetchSemestersSafe, formatSemesterLabel, SemesterRow } from '../../lib/semesterHelpers';
@@ -73,6 +75,12 @@ const HodEventsPage: React.FC = () => {
   const [selectedBranchId, setSelectedBranchId] = useState('');
   const [form, setForm] = useState(emptyForm);
   const [imageFile, setImageFile] = useState<File | null>(null);
+  const [keptPhotos, setKeptPhotos] = useState<string[]>([]);
+  const [removedPhotos, setRemovedPhotos] = useState<string[]>([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | EventStatus>('ALL');
+  const saveLockRef = useRef(false);
+  const deleteLockRef = useRef(false);
 
   const [previewEvent, setPreviewEvent] = useState<EventRecord | null>(null);
   const [builderEvent, setBuilderEvent] = useState<EventRecord | null>(null);
@@ -114,7 +122,10 @@ const HodEventsPage: React.FC = () => {
         setError(sanitizeErrorMessage(allEventsRes.error, 'Failed to load events.'));
         setEvents([]);
       } else {
-        setEvents(allEventsRes.data.filter((ev) => matchesHodRecordScope(ev as any, scope, brRes.data)));
+        const scoped = allEventsRes.data.filter((ev) => matchesHodRecordScope(ev as any, scope, brRes.data));
+        setEvents(scoped);
+        setBuilderEvent((prev) => (prev ? scoped.find((e) => e.id === prev.id) ?? prev : null));
+        setReportEvent((prev) => (prev ? scoped.find((e) => e.id === prev.id) ?? prev : null));
       }
     } catch (err) {
       setError(sanitizeErrorMessage(err, 'Failed to load events.'));
@@ -130,6 +141,8 @@ const HodEventsPage: React.FC = () => {
     setEditingId(null);
     setForm(emptyForm);
     setImageFile(null);
+    setKeptPhotos([]);
+    setRemovedPhotos([]);
     setSelectedBranchId(hodScope?.isGroupHod ? '' : hodScope?.branchId ?? '');
     setBuilderEvent(null);
     setReportEvent(null);
@@ -140,6 +153,8 @@ const HodEventsPage: React.FC = () => {
     setEditingId(ev.id);
     setSelectedBranchId(ev.branch_id ?? '');
     setImageFile(null);
+    setKeptPhotos(Array.isArray(ev.photo_urls) ? [...ev.photo_urls] : []);
+    setRemovedPhotos([]);
     setForm({
       title: ev.title ?? '',
       description: ev.description ?? '',
@@ -165,7 +180,7 @@ const HodEventsPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent, initialStatus?: EventStatus) => {
     e.preventDefault();
-    if (!hodScope || saving) return;
+    if (!hodScope || saveLockRef.current || saving) return;
     setError(null);
     setSuccess(null);
 
@@ -176,6 +191,10 @@ const HodEventsPage: React.FC = () => {
     }
     if (!form.title.trim() || !form.activity_date) {
       setError('Event title and event date are required.');
+      return;
+    }
+    if (form.end_time && !form.event_time) {
+      setError('Start time is required when an end time is provided.');
       return;
     }
     if (form.event_time && form.end_time && form.end_time <= form.event_time) {
@@ -192,6 +211,17 @@ const HodEventsPage: React.FC = () => {
       return;
     }
 
+    if (!editingId && initialStatus === 'Published') {
+      const ok = await confirm({
+        title: 'Save & Publish Event',
+        message: `Publish "${form.title.trim()}" immediately so eligible students can view it?`,
+        confirmLabel: 'Publish Now',
+        variant: 'primary',
+      });
+      if (!ok) return;
+    }
+
+    saveLockRef.current = true;
     setSaving(true);
     let uploadedPhoto: string | null = null;
     try {
@@ -199,6 +229,7 @@ const HodEventsPage: React.FC = () => {
         uploadedPhoto = await uploadToStorage('activity-photos', imageFile);
       }
 
+      const nextPhotos = [...keptPhotos, ...(uploadedPhoto ? [uploadedPhoto] : [])];
       const payload: Record<string, any> = {
         title: sanitizeText(form.title, 150),
         description: sanitizeText(form.description, 2000) || null,
@@ -221,13 +252,16 @@ const HodEventsPage: React.FC = () => {
         attendance_verification_mode: form.attendance_verification_mode,
         updated_at: new Date().toISOString(),
       };
-      if (uploadedPhoto) {
-        payload.photo_urls = [uploadedPhoto];
+      if (editingId || nextPhotos.length > 0) {
+        payload.photo_urls = nextPhotos;
       }
 
       if (editingId) {
         const { error: updErr } = await supabase.from('activities').update(payload).eq('id', editingId);
         if (updErr) throw updErr;
+        if (removedPhotos.length > 0) {
+          await supabase.storage.from('e-institute-files').remove(removedPhotos).catch(() => {});
+        }
         setSuccess('Event updated.');
       } else {
         payload.event_status = initialStatus ?? 'Draft';
@@ -241,6 +275,8 @@ const HodEventsPage: React.FC = () => {
       setShowForm(false);
       setEditingId(null);
       setImageFile(null);
+      setKeptPhotos([]);
+      setRemovedPhotos([]);
       await loadData();
     } catch (err: any) {
       if (uploadedPhoto) {
@@ -248,6 +284,7 @@ const HodEventsPage: React.FC = () => {
       }
       setError(sanitizeErrorMessage(err, 'Failed to save event. If uploading an event image, confirm HOD Storage policy is enabled.'));
     } finally {
+      saveLockRef.current = false;
       setSaving(false);
     }
   };
@@ -272,20 +309,57 @@ const HodEventsPage: React.FC = () => {
     await loadData();
   };
 
-  const confirmDeleteDraft = async () => {
-    if (!deleteTarget || deleting) return;
+  const confirmDeleteEvent = async () => {
+    if (!deleteTarget || deleteLockRef.current || deleting) return;
+    deleteLockRef.current = true;
     setDeleting(true);
-    const { error: delErr } = await supabase.from('activities').delete().eq('id', deleteTarget.id);
-    setDeleting(false);
-    if (delErr) {
-      setError(sanitizeErrorMessage(delErr, 'Cannot delete event (it may already have forms, responses, or attendance). Archive or cancel it instead.'));
+    setError(null);
+    setSuccess(null);
+    const target = deleteTarget;
+    try {
+      const { error: rpcErr } = await hodDeleteEventRpc(target.id);
+      if (rpcErr) {
+        if (!isRpcMissingError(rpcErr, 'hod_delete_event')) {
+          setError(sanitizeErrorMessage(rpcErr, 'Cannot delete event (it may already have student feedback or attendance). Archive or cancel it instead.'));
+          setDeleteTarget(null);
+          return;
+        }
+        const { error: delErr } = await supabase.from('activities').delete().eq('id', target.id);
+        if (delErr) {
+          setError(sanitizeErrorMessage(delErr, 'Cannot delete event (apply Migration 060 for safe deletion of events with empty forms/logs, or Archive it instead).'));
+          setDeleteTarget(null);
+          return;
+        }
+      }
+      if (Array.isArray(target.photo_urls) && target.photo_urls.length > 0) {
+        await supabase.storage.from('e-institute-files').remove(target.photo_urls).catch(() => {});
+      }
+      if (editingId === target.id) {
+        setShowForm(false);
+        setEditingId(null);
+      }
+      if (builderEvent?.id === target.id) setBuilderEvent(null);
+      if (reportEvent?.id === target.id) setReportEvent(null);
       setDeleteTarget(null);
-      return;
+      setSuccess(`Deleted event "${target.title}".`);
+      await loadData();
+    } finally {
+      deleteLockRef.current = false;
+      setDeleting(false);
     }
-    setDeleteTarget(null);
-    setSuccess('Draft event deleted.');
-    await loadData();
   };
+
+  const filteredEvents = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return events.filter((ev) => {
+      if (statusFilter !== 'ALL' && (ev.event_status || 'Published') !== statusFilter) return false;
+      if (q) {
+        const hay = `${ev.title} ${ev.event_category ?? ''} ${ev.speaker_name ?? ''} ${ev.target_branch ?? ''} ${ev.venue ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [events, searchTerm, statusFilter]);
 
   if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
 
@@ -434,7 +508,7 @@ const HodEventsPage: React.FC = () => {
             </div>
             <div>
               <label htmlFor="hod-ev-class" className="form-label">Target Division / Class</label>
-              <input id="hod-ev-class" placeholder="e.g. A (blank = all)" value={form.target_class} onChange={(e) => setForm({ ...form, target_class: e.target.value })} className="w-full" />
+              <input id="hod-ev-class" placeholder="e.g. A or A,B (blank = all)" value={form.target_class} onChange={(e) => setForm({ ...form, target_class: e.target.value })} className="w-full" />
             </div>
             <div>
               <label htmlFor="hod-ev-attmode" className="form-label">Attendance Verification Mode</label>
@@ -447,6 +521,36 @@ const HodEventsPage: React.FC = () => {
             <div>
               <label htmlFor="hod-ev-img" className="form-label">Event Image (Optional)</label>
               <input id="hod-ev-img" type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => setImageFile(e.target.files?.[0] ?? null)} className="w-full" />
+              {editingId && keptPhotos.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {keptPhotos.map((photoPath, idx) => (
+                    <div key={`${photoPath}-${idx}`} className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] px-2 py-1 text-xs dark:border-[#3B82F6]/30">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void openStorageFile(photoPath).catch((err) =>
+                            setError(sanitizeErrorMessage(err, 'Unable to open event photo.'))
+                          );
+                        }}
+                        className="text-[#2563EB] hover:underline dark:text-[#00E5FF]"
+                      >
+                        Photo {idx + 1}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove photo ${idx + 1}`}
+                        onClick={() => {
+                          setKeptPhotos((prev) => prev.filter((_, i) => i !== idx));
+                          setRemovedPhotos((prev) => [...prev, photoPath]);
+                        }}
+                        className="text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="sm:col-span-2 lg:col-span-3">
               <label htmlFor="hod-ev-desc" className="form-label">Description</label>
@@ -467,11 +571,51 @@ const HodEventsPage: React.FC = () => {
         </form>
       )}
 
-      {loading ? <LoadingSkeleton rows={5} /> : events.length === 0 ? (
-        <EmptyState icon={CalendarDays} title="No events created yet" message="Create a department event to add feedback forms and track attendance." compact />
+      {!loading && events.length > 0 && (
+        <div className="no-print card-fintech !p-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <label htmlFor="hod-ev-search" className="form-label">Search Events</label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#8294BC]" aria-hidden="true" />
+                <input
+                  id="hod-ev-search"
+                  type="search"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Title, speaker, venue, branch..."
+                  className="w-full !pl-9"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="hod-ev-status-filter" className="form-label">Status Filter</label>
+              <select
+                id="hod-ev-status-filter"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | EventStatus)}
+                className="w-full"
+              >
+                <option value="ALL">All Statuses</option>
+                {EVENT_STATUSES.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loading ? <LoadingSkeleton rows={5} /> : filteredEvents.length === 0 ? (
+        <EmptyState
+          icon={CalendarDays}
+          title={events.length === 0 ? 'No events created yet' : 'No matching events'}
+          message={events.length === 0 ? 'Create a department event to add feedback forms and track attendance.' : 'Try clearing your search or status filter.'}
+          compact
+        />
       ) : (
         <div className="space-y-3">
-          {events.map((ev) => (
+          {filteredEvents.map((ev) => (
             <div key={ev.id} className="card-fintech space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -488,6 +632,11 @@ const HodEventsPage: React.FC = () => {
                   <p className="mt-0.5 text-xs text-[#64748B] dark:text-[#8294BC]">
                     {`Target: ${ev.academic_level ? `${ev.academic_level} · ` : ''}${ev.target_branch || 'Campus-wide'}${ev.target_year ? ` · ${ev.target_year}` : ''}${ev.target_semester ? ` · ${ev.target_semester}` : ''}${ev.target_class ? ` · Div ${ev.target_class}` : ''}`}
                   </p>
+                  {ev.event_status === 'Draft' && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      Hidden from students until Published.
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button type="button" onClick={() => setPreviewEvent(ev)} className="btn-inline-action text-xs">Preview</button>
@@ -495,10 +644,7 @@ const HodEventsPage: React.FC = () => {
                   <button type="button" onClick={() => { setReportEvent(null); setBuilderEvent(ev); }} className="btn-inline-action text-xs text-[#2563EB] dark:text-[#00E5FF]">Create / Edit Feedback Form</button>
                   <button type="button" onClick={() => { setBuilderEvent(null); setReportEvent(ev); }} className="btn-inline-action text-xs text-emerald-600 dark:text-emerald-400">Reports &amp; Attendance</button>
                   {ev.event_status === 'Draft' && (
-                    <>
-                      <button type="button" onClick={() => void handleStatusChange(ev, 'Published')} className="btn-inline-action text-xs text-emerald-600">Publish</button>
-                      <button type="button" onClick={() => setDeleteTarget(ev)} className="btn-inline-action text-xs text-rose-600">Delete</button>
-                    </>
+                    <button type="button" onClick={() => void handleStatusChange(ev, 'Published')} className="btn-inline-action text-xs text-emerald-600">Publish</button>
                   )}
                   {ev.event_status === 'Published' && (
                     <>
@@ -506,9 +652,17 @@ const HodEventsPage: React.FC = () => {
                       <button type="button" onClick={() => void handleStatusChange(ev, 'Cancelled')} className="btn-inline-action text-xs text-amber-600">Cancel</button>
                     </>
                   )}
-                  {(ev.event_status === 'Completed' || ev.event_status === 'Cancelled') && (
-                    <button type="button" onClick={() => void handleStatusChange(ev, 'Archived')} className="btn-inline-action text-xs">Archive</button>
+                  {(ev.event_status === 'Completed' || ev.event_status === 'Cancelled' || ev.event_status === 'Archived') && (
+                    <>
+                      {(ev.event_status === 'Cancelled' || ev.event_status === 'Archived') && (
+                        <button type="button" onClick={() => void handleStatusChange(ev, 'Published')} className="btn-inline-action text-xs text-emerald-600">Re-publish</button>
+                      )}
+                      {ev.event_status !== 'Archived' && (
+                        <button type="button" onClick={() => void handleStatusChange(ev, 'Archived')} className="btn-inline-action text-xs">Archive</button>
+                      )}
+                    </>
                   )}
+                  <button type="button" onClick={() => setDeleteTarget(ev)} className="btn-inline-action text-xs text-rose-600">Delete</button>
                 </div>
               </div>
             </div>
@@ -524,6 +678,27 @@ const HodEventsPage: React.FC = () => {
             <p><strong>Resource Person:</strong> {[previewEvent.speaker_name, previewEvent.speaker_designation, previewEvent.speaker_organization].filter(Boolean).join(', ') || '-'}</p>
             <p><strong>Target:</strong> {[previewEvent.academic_level, previewEvent.target_branch, previewEvent.target_year, previewEvent.target_semester, previewEvent.target_class ? `Div ${previewEvent.target_class}` : null].filter(Boolean).join(' · ') || 'Campus-wide'}</p>
             {previewEvent.description && <p className="pt-2">{previewEvent.description}</p>}
+            {Array.isArray(previewEvent.photo_urls) && previewEvent.photo_urls.length > 0 && (
+              <div className="pt-2 space-y-2">
+                <strong>Event Photos:</strong>
+                <div className="flex flex-wrap gap-2">
+                  {previewEvent.photo_urls.map((photoPath, idx) => (
+                    <button
+                      key={`${photoPath}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        void openStorageFile(photoPath).catch((err) =>
+                          setError(sanitizeErrorMessage(err, 'Unable to open event photo.'))
+                        );
+                      }}
+                      className="btn-inline-action text-xs"
+                    >
+                      View Photo {idx + 1}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </ModalDialog>
@@ -531,10 +706,10 @@ const HodEventsPage: React.FC = () => {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        onConfirm={confirmDeleteDraft}
-        title="Delete Draft Event"
-        message={`Delete draft event "${deleteTarget?.title ?? ''}"? Published/answered events are preserved and must be archived instead.`}
-        confirmLabel="Delete Draft"
+        onConfirm={confirmDeleteEvent}
+        title="Delete Event"
+        message={`Delete "${deleteTarget?.title ?? ''}" (${deleteTarget?.event_status || 'Published'})? Events with student feedback or attendance are protected and must be Archived instead.`}
+        confirmLabel="Delete Event"
         variant="danger"
         loading={deleting}
       />

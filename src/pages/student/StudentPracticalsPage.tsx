@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { getCurrentStudentProfile, StudentProfile, verifyLabSession } from '../../lib/studentHelpers';
 import { verifyCampusLocation } from '../../lib/geofence';
 import { openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
@@ -14,6 +15,7 @@ import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates'
 
 const StudentPracticalsPage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [practicals, setPracticals] = useState<any[]>([]);
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, any>>({});
@@ -114,12 +116,26 @@ const StudentPracticalsPage: React.FC = () => {
       return;
     }
 
+    const cleanSubmissionText = sanitizeText(submissionText, 4000);
+    if (!cleanSubmissionText) {
+      setError('Please enter your practical work or output summary.');
+      return;
+    }
+
     // 1. Lab Session verification
     const sessionCheck = verifyLabSession(practical.practical_date, practical.practical_time);
     if (!sessionCheck.active) {
       setError(sessionCheck.reason ?? 'Lab session is not active.');
       return;
     }
+
+    const ok = await confirm({
+      title: 'Submit Practical',
+      message: `Submit "${practical.title}" and record practical attendance?`,
+      confirmLabel: 'Submit',
+      variant: 'primary',
+    });
+    if (!ok) return;
 
     // 2. Geofencing verification
     submitLockRef.current = true;
@@ -136,7 +152,6 @@ const StudentPracticalsPage: React.FC = () => {
     let uploadedFilePath: string | null = null;
     try {
       uploadedFilePath = file ? await uploadToStorage('practical-submissions', file) : null;
-      const cleanSubmissionText = sanitizeText(submissionText, 4000) || null;
 
       const { error: atomicErr } = await supabase.rpc('submit_practical_with_attendance', {
         p_practical_id: practical.id,
@@ -308,6 +323,7 @@ const StudentPracticalsPage: React.FC = () => {
                           <textarea
                             id={`stu-prac-work-${p.id}`}
                             required
+                            maxLength={4000}
                             placeholder="Summarize program steps, observations, or output..."
                             value={submissionText}
                             onChange={(e) => setSubmissionText(e.target.value)}
@@ -334,8 +350,9 @@ const StudentPracticalsPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            disabled={submitting}
                             onClick={() => openPracticalForm(null)}
-                            className="btn-fintech-secondary text-xs sm:text-sm"
+                            className="btn-fintech-secondary text-xs sm:text-sm disabled:opacity-50"
                           >
                             Cancel
                           </button>

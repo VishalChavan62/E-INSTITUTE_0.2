@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabaseClient';
 import { Link, useNavigate } from 'react-router-dom';
 import { Edit2, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { formatPostgrestFilterValue, isValidUuid, sanitizeErrorMessage } from '../../lib/security';
 import { useDebouncedValue } from '../../lib/useDebouncedValue';
 import { fetchAllPages, isMissingColumnError } from '../../lib/adminHelpers';
@@ -43,8 +44,10 @@ const UsersList: React.FC = () => {
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [deleteTarget, setDeleteTarget] = useState<UserProfile | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const { role, user: currentUser } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
   const navigate = useNavigate();
 
   const fetchUsers = useCallback(async () => {
@@ -80,7 +83,10 @@ const UsersList: React.FC = () => {
     const q = debouncedSearchTerm.trim().toLowerCase();
     return users.filter((u) => {
       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
-      if (q && !u.email.toLowerCase().includes(q) && !u.role.toLowerCase().includes(q)) return false;
+      if (q) {
+        const label = (ROLE_LABELS[u.role] || '').toLowerCase();
+        if (!u.email.toLowerCase().includes(q) && !u.role.toLowerCase().includes(q) && !label.includes(q)) return false;
+      }
       return true;
     });
   }, [users, debouncedSearchTerm, roleFilter]);
@@ -96,6 +102,7 @@ const UsersList: React.FC = () => {
   };
 
   const handleToggleAccountStatus = async (target: UserProfile) => {
+    if (togglingId) return;
     setError(null);
     setSuccess(null);
     if (!isValidUuid(target.id)) {
@@ -108,33 +115,54 @@ const UsersList: React.FC = () => {
     }
     const cur = String(target.account_status ?? 'ACTIVE').trim().toUpperCase();
     const nextStatus = cur === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
-    const { error: updErr } = await supabase
-      .from('profiles')
-      .update({ account_status: nextStatus })
-      .eq('id', target.id);
-    if (updErr) {
-      setError(sanitizeErrorMessage(updErr, 'Failed to update account status.'));
-      return;
-    }
-    const safeTargetEmail = target.email ? formatPostgrestFilterValue(target.email) : '';
-    if (target.role === 'HOD') {
-      await supabase
-        .from('hods')
+    const actionWord = nextStatus === 'ACTIVE' ? 'Activate' : 'Disable';
+    const ok = await confirm({
+      title: `${actionWord} Account`,
+      message: `${actionWord} portal access for "${target.email}"?`,
+      confirmLabel: actionWord,
+      variant: nextStatus === 'DISABLED' ? 'warning' : 'primary',
+    });
+    if (!ok) return;
+
+    setTogglingId(target.id);
+    try {
+      const { error: updErr } = await supabase
+        .from('profiles')
         .update({ account_status: nextStatus })
-        .or(safeTargetEmail ? `user_id.eq.${target.id},email.ilike.${safeTargetEmail}` : `user_id.eq.${target.id}`);
-      invalidateCurrentHodScopeCache();
-    } else if (target.role === 'FACULTY' || target.role === 'LAB_ASSISTANT') {
-      const staffStat = nextStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
-      await supabase
-        .from('faculty')
-        .update({ account_status: staffStat })
-        .or(safeTargetEmail ? `id.eq.${target.id},email.ilike.${safeTargetEmail}` : `id.eq.${target.id}`);
-      invalidateCurrentFacultyContextCache();
-    } else if (target.role === 'STUDENT') {
-      invalidateCurrentStudentProfileCache();
+        .eq('id', target.id);
+      if (updErr) {
+        setError(sanitizeErrorMessage(updErr, 'Failed to update account status.'));
+        return;
+      }
+      let syncWarning: string | null = null;
+      const safeTargetEmail = target.email ? formatPostgrestFilterValue(target.email) : '';
+      if (target.role === 'HOD') {
+        const { error: hErr } = await supabase
+          .from('hods')
+          .update({ account_status: nextStatus })
+          .or(safeTargetEmail ? `user_id.eq.${target.id},email.ilike.${safeTargetEmail}` : `user_id.eq.${target.id}`);
+        if (hErr) syncWarning = sanitizeErrorMessage(hErr, 'HOD directory status sync failed.');
+        invalidateCurrentHodScopeCache();
+      } else if (target.role === 'FACULTY' || target.role === 'LAB_ASSISTANT') {
+        const staffStat = nextStatus === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
+        const { error: fErr } = await supabase
+          .from('faculty')
+          .update({ account_status: staffStat })
+          .or(safeTargetEmail ? `id.eq.${target.id},email.ilike.${safeTargetEmail}` : `id.eq.${target.id}`);
+        if (fErr) syncWarning = sanitizeErrorMessage(fErr, 'Faculty directory status sync failed.');
+        invalidateCurrentFacultyContextCache();
+      } else if (target.role === 'STUDENT') {
+        invalidateCurrentStudentProfileCache();
+      }
+      if (syncWarning) {
+        setError(`Account status updated, but directory sync reported an issue: ${syncWarning}`);
+      } else {
+        setSuccess(`${target.email} is now ${nextStatus === 'ACTIVE' ? 'Active' : 'Disabled'}.`);
+      }
+      await fetchUsers();
+    } finally {
+      setTogglingId(null);
     }
-    setSuccess(`${target.email} is now ${nextStatus === 'ACTIVE' ? 'Active' : 'Disabled'}.`);
-    await fetchUsers();
   };
 
   const handleConfirmDelete = async () => {
@@ -148,25 +176,32 @@ const UsersList: React.FC = () => {
       setDeleteTarget(null);
       return;
     }
+    let syncWarning: string | null = null;
     const safeDeleteEmail = deleteTarget.email ? formatPostgrestFilterValue(deleteTarget.email) : '';
     if (deleteTarget.role === 'HOD') {
-      await supabase
+      const { error: hErr } = await supabase
         .from('hods')
         .update({ account_status: 'DISABLED' })
         .or(safeDeleteEmail ? `user_id.eq.${deleteTarget.id},email.ilike.${safeDeleteEmail}` : `user_id.eq.${deleteTarget.id}`);
+      if (hErr) syncWarning = sanitizeErrorMessage(hErr, 'HOD directory deactivation failed.');
       invalidateCurrentHodScopeCache();
     } else if (deleteTarget.role === 'FACULTY' || deleteTarget.role === 'LAB_ASSISTANT') {
-      await supabase
+      const { error: fErr } = await supabase
         .from('faculty')
         .update({ account_status: 'INACTIVE' })
         .or(safeDeleteEmail ? `id.eq.${deleteTarget.id},email.ilike.${safeDeleteEmail}` : `id.eq.${deleteTarget.id}`);
+      if (fErr) syncWarning = sanitizeErrorMessage(fErr, 'Faculty directory deactivation failed.');
       invalidateCurrentFacultyContextCache();
     } else if (deleteTarget.role === 'STUDENT') {
       invalidateCurrentStudentProfileCache();
     }
     const deletedEmail = deleteTarget.email;
     setDeleteTarget(null);
-    setSuccess(`Removed portal access profile for "${deletedEmail}".`);
+    if (syncWarning) {
+      setError(`Removed portal profile for "${deletedEmail}", but directory sync failed: ${syncWarning}`);
+    } else {
+      setSuccess(`Removed portal access profile for "${deletedEmail}".`);
+    }
     await fetchUsers();
   };
 
@@ -305,10 +340,10 @@ const UsersList: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleToggleAccountStatus(u)}
-                          disabled={currentUser?.id === u.id}
+                          disabled={currentUser?.id === u.id || togglingId !== null}
                           className="btn-inline-action text-[#1D4ED8] hover:bg-[#EFF6FF] disabled:opacity-40 disabled:cursor-not-allowed dark:text-[#00E5FF] dark:hover:bg-[#172554]"
                         >
-                          <span>{isDisabled ? 'Activate' : 'Disable'}</span>
+                          <span>{togglingId === u.id ? 'Updating…' : isDisabled ? 'Activate' : 'Disable'}</span>
                         </button>
                         <Link
                           to={`/admin/users/edit/${u.id}`}

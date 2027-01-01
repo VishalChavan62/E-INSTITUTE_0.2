@@ -5,6 +5,7 @@ import {
   isSessionTokenValid,
   isValidUuid,
   ProvisioningErrorCategory,
+  sanitizeErrorMessage,
 } from './security';
 import { inspectEdgeInvokeFailure, invokeEdgeWithResilience } from './edgeInvokeHelper';
 import {
@@ -445,22 +446,47 @@ export async function provisionHodStaffAccount(
           };
         }
 
-        const mergedBranchIds = Array.from(new Set([...Array.from(existingBranchSet), ...requestedBranchIds]));
-        const { error: mergeErr } = await client.rpc('admin_assign_faculty_branches', {
-          p_faculty_id: existingId,
-          p_branch_ids: mergedBranchIds,
-          p_primary_branch_id: (existingFac?.branch_id as string | null) ?? primaryBranchId ?? mergedBranchIds[0],
-        });
-        if (!mergeErr) {
-          return { ok: true, method: 'rpc', userId: existingId };
+        const assignName = name || undefined;
+        let lastAssignedId = existingId;
+        for (const targetBranchId of missingIds) {
+          const { data: rpcData, error: rpcErr } = await client.rpc('hod_inspect_or_assign_existing_faculty', {
+            p_email: email,
+            p_assign: true,
+            p_name: assignName ?? null,
+            p_target_branch_id: targetBranchId,
+          });
+          if (rpcErr) {
+            if (isRpcMissing(rpcErr, 'hod_inspect_or_assign_existing_faculty')) {
+              return {
+                ok: false,
+                errorCategory: 'server',
+                error: 'Cross-branch Faculty assignment service is unavailable (Migration 048 required). Contact your administrator.',
+              };
+            }
+            return {
+              ok: false,
+              errorCategory: 'constraint',
+              error: sanitizeErrorMessage(rpcErr, 'Failed to assign existing Faculty to branch.'),
+            };
+          }
+          const payload = (rpcData ?? {}) as { status?: string; faculty_id?: string; message?: string };
+          if (payload.status === 'role_conflict') {
+            return {
+              ok: false,
+              errorCategory: 'duplicate',
+              error: payload.message || `Cannot reuse "${email}": account belongs to another role.`,
+            };
+          }
+          if (payload.status !== 'assigned' && payload.status !== 'already_in_branch') {
+            return {
+              ok: false,
+              errorCategory: 'constraint',
+              error: payload.message || 'Failed to assign existing Faculty to branch.',
+            };
+          }
+          if (payload.faculty_id) lastAssignedId = payload.faculty_id;
         }
-        if (!isRpcMissing(mergeErr, 'admin_assign_faculty_branches') && !isMissingRelationError(mergeErr)) {
-          return {
-            ok: false,
-            errorCategory: 'constraint',
-            error: mergeErr.message || 'Failed to assign existing Faculty to branch.',
-          };
-        }
+        return { ok: true, method: 'rpc', userId: lastAssignedId };
       }
 
       return {

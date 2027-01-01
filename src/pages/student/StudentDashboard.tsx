@@ -122,6 +122,7 @@ const StudentDashboard: React.FC = () => {
       let fallbackTotal: number | null = null;
       let fallbackPct: number | null = null;
 
+      let attendanceError: string | null = null;
       if (!summaryRpcRes.error && summaryRpcRes.data && typeof summaryRpcRes.data === 'object') {
         const s = summaryRpcRes.data as {
           total_records?: number;
@@ -140,22 +141,29 @@ const StudentDashboard: React.FC = () => {
           .select('status')
           .eq('student_id', stu.id)
           .range(0, 4999);
-        const records = thRecRes.data ?? [];
-        if (records.length > 0) {
-          fallbackTotal = records.length;
-          fallbackPresent = records.filter((r: any) => r.status === 'PRESENT').length;
-          fallbackAbsent = Math.max(0, fallbackTotal - fallbackPresent);
-          fallbackPct = Number(((fallbackPresent / fallbackTotal) * 100).toFixed(1));
+        if (thRecRes.error) {
+          attendanceError = sanitizeErrorMessage(thRecRes.error, 'Failed to load attendance summary.');
         } else {
-          fallbackTotal = 0;
-          fallbackPresent = 0;
-          fallbackAbsent = 0;
+          const records = thRecRes.data ?? [];
+          if (records.length > 0) {
+            fallbackTotal = records.length;
+            fallbackPresent = records.filter((r: any) => r.status === 'PRESENT').length;
+            fallbackAbsent = Math.max(0, fallbackTotal - fallbackPresent);
+            fallbackPct = Number(((fallbackPresent / fallbackTotal) * 100).toFixed(1));
+          } else {
+            fallbackTotal = 0;
+            fallbackPresent = 0;
+            fallbackAbsent = 0;
+          }
         }
+      } else if (summaryRpcRes.error) {
+        attendanceError = sanitizeErrorMessage(summaryRpcRes.error, 'Failed to load attendance summary.');
       }
       if (cancelled) return;
 
-      if (annRes.error || defRes.error || ttRes.error) {
+      if (annRes.error || defRes.error || ttRes.error || attendanceError) {
         setError(
+          attendanceError ||
           sanitizeErrorMessage(
             annRes.error || defRes.error || ttRes.error,
             'Failed to load dashboard data.'

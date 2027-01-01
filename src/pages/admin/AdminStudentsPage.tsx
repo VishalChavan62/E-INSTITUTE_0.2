@@ -1,9 +1,10 @@
 // src/pages/admin/AdminStudentsPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Eye, KeyRound, Layers, Mail, RefreshCw, RotateCcw, Search, Users } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import PageHeader from '../../components/ui/PageHeader';
 import ModalDialog from '../../components/ui/ModalDialog';
 import { StatCard } from '../../components/ui/DashboardCard';
@@ -57,6 +58,8 @@ function summarizeGroup(items: AdminStudentRow[], getKey: (s: AdminStudentRow) =
 
 const AdminStudentsPage: React.FC = () => {
   const { role } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
+  const emailLockRef = useRef(false);
   const [searchParams] = useSearchParams();
 
   const initialLevel = searchParams.get('level');
@@ -268,7 +271,7 @@ const AdminStudentsPage: React.FC = () => {
 
   const handleSaveStudentEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editEmailTarget || savingEmail) return;
+    if (!editEmailTarget || emailLockRef.current || savingEmail) return;
     setEditEmailError(null);
     let cleanEmail: string | null = null;
     if (editEmailValue.trim()) {
@@ -280,21 +283,37 @@ const AdminStudentsPage: React.FC = () => {
       cleanEmail = check.value;
     }
 
-    setSavingEmail(true);
-    const { error: updErr } = await supabase
-      .from('students')
-      .update({ email: cleanEmail })
-      .eq('id', editEmailTarget.id);
-    setSavingEmail(false);
-
-    if (updErr) {
-      setEditEmailError(sanitizeErrorMessage(updErr, 'Failed to update student email.'));
-      return;
+    const credStat = credentialStatuses.get(editEmailTarget.id);
+    if (!cleanEmail && editEmailTarget.email && (credStat?.credential_issued_at || credStat?.user_id)) {
+      const ok = await confirm({
+        title: 'Clear Student Email',
+        message: `Clear email address for "${editEmailTarget.name}" (Roll ${editEmailTarget.roll_no})? Account recovery may be affected.`,
+        confirmLabel: 'Clear Email',
+        variant: 'warning',
+      });
+      if (!ok) return;
     }
 
-    setActionSuccess(`Updated email for ${editEmailTarget.name} (Roll ${editEmailTarget.roll_no}).`);
-    setEditEmailTarget(null);
-    await loadData();
+    emailLockRef.current = true;
+    setSavingEmail(true);
+    try {
+      const { error: updErr } = await supabase
+        .from('students')
+        .update({ email: cleanEmail })
+        .eq('id', editEmailTarget.id);
+
+      if (updErr) {
+        setEditEmailError(sanitizeErrorMessage(updErr, 'Failed to update student email.'));
+        return;
+      }
+
+      setActionSuccess(`Updated email for ${editEmailTarget.name} (Roll ${editEmailTarget.roll_no}).`);
+      setEditEmailTarget(null);
+      await loadData();
+    } finally {
+      emailLockRef.current = false;
+      setSavingEmail(false);
+    }
   };
 
   const selectedBranchLabel = useMemo(() => {
@@ -501,6 +520,7 @@ const AdminStudentsPage: React.FC = () => {
                 const nextLevel = (lvl || 'ALL') as 'ALL' | AcademicLevel;
                 setLevelFilter(nextLevel);
                 handleSelectBranch(null);
+                setClassFilter('');
                 setYearFilter((prev) => resolveYearAfterCourseChange(prev, nextLevel, 'filter'));
                 setSemesterFilter((prev) => resolveSemesterAfterCourseChange(prev, nextLevel, semesters, 'filter'));
               }}
@@ -742,6 +762,7 @@ const AdminStudentsPage: React.FC = () => {
       <ModalDialog
         open={Boolean(editEmailTarget)}
         onClose={() => setEditEmailTarget(null)}
+        preventClose={savingEmail}
         title="Update Student Email"
       >
         {editEmailTarget && (
@@ -767,8 +788,9 @@ const AdminStudentsPage: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={savingEmail}
                 onClick={() => setEditEmailTarget(null)}
-                className="btn-fintech-secondary text-xs"
+                className="btn-fintech-secondary text-xs disabled:opacity-50"
               >
                 Cancel
               </button>

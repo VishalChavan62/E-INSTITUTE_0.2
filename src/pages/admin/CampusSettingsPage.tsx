@@ -1,5 +1,5 @@
 // src/pages/admin/CampusSettingsPage.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Crosshair, Save } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -19,15 +19,19 @@ const CampusSettingsPage: React.FC = () => {
   const [radiusMeters, setRadiusMeters] = useState('200');
   const [attendanceThreshold, setAttendanceThreshold] = useState('75');
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const saveLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (role !== 'ADMIN') return;
+    let cancelled = false;
     const loadSettings = async () => {
       setLoading(true);
+      setLoadFailed(false);
       setError(null);
       let res: { data: any; error: any } = await supabase
         .from('campus_settings')
@@ -42,8 +46,10 @@ const CampusSettingsPage: React.FC = () => {
           .limit(1)
           .maybeSingle();
       }
+      if (cancelled) return;
 
       if (res.error) {
+        setLoadFailed(true);
         setError(sanitizeErrorMessage(res.error, 'Unable to load campus settings.'));
       } else if (res.data) {
         setSettingId(res.data.id);
@@ -58,6 +64,9 @@ const CampusSettingsPage: React.FC = () => {
       setLoading(false);
     };
     loadSettings();
+    return () => {
+      cancelled = true;
+    };
   }, [role]);
 
   const handleUseCurrentLocation = async () => {
@@ -77,9 +86,15 @@ const CampusSettingsPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saveLockRef.current || saving || loadFailed) return;
     setError(null);
     setSuccess(null);
+
+    const cleanCampusName = sanitizeText(campusName, 120);
+    if (!cleanCampusName) {
+      setError('Campus name is required.');
+      return;
+    }
 
     const lat = Number(latitude);
     const lng = Number(longitude);
@@ -102,37 +117,42 @@ const CampusSettingsPage: React.FC = () => {
       return;
     }
 
+    saveLockRef.current = true;
     setSaving(true);
-    const basePayload = {
-      campus_name: sanitizeText(campusName, 120) || 'E-Institute Campus',
-      latitude: lat,
-      longitude: lng,
-      radius_meters: Math.round(rad),
-      updated_at: new Date().toISOString(),
-    };
+    try {
+      const basePayload = {
+        campus_name: cleanCampusName,
+        latitude: lat,
+        longitude: lng,
+        radius_meters: Math.round(rad),
+        updated_at: new Date().toISOString(),
+      };
 
-    const { data, error: saveErr, droppedOptionalFields } = await mutateWithOptionalFields(
-      basePayload,
-      { attendance_threshold: Number(threshold.toFixed(2)) },
-      async (finalPayload) =>
-        settingId
-          ? await supabase.from('campus_settings').update(finalPayload).eq('id', settingId).select('id').single()
-          : await supabase.from('campus_settings').insert(finalPayload).select('id').single()
-    ) as { data: any; error: any; droppedOptionalFields?: string[] };
+      const { data, error: saveErr, droppedOptionalFields } = await mutateWithOptionalFields(
+        basePayload,
+        { attendance_threshold: Number(threshold.toFixed(2)) },
+        async (finalPayload) =>
+          settingId
+            ? await supabase.from('campus_settings').update(finalPayload).eq('id', settingId).select('id').single()
+            : await supabase.from('campus_settings').insert(finalPayload).select('id').single()
+      ) as { data: any; error: any; droppedOptionalFields?: string[] };
 
-    setSaving(false);
-    if (saveErr) {
-      setError(sanitizeErrorMessage(saveErr, 'Unable to save campus geofence settings.'));
-      return;
+      if (saveErr) {
+        setError(sanitizeErrorMessage(saveErr, 'Unable to save campus geofence settings.'));
+        return;
+      }
+      if (data?.id) setSettingId(data.id);
+      invalidateInstituteNameCache();
+      invalidateGeofenceCache();
+      setSuccess(
+        droppedOptionalFields?.includes('attendance_threshold')
+          ? 'Campus geofence settings saved, but attendance threshold column is missing (apply Migration 014).'
+          : 'Campus geofence settings saved.'
+      );
+    } finally {
+      saveLockRef.current = false;
+      setSaving(false);
     }
-    if (data?.id) setSettingId(data.id);
-    invalidateInstituteNameCache();
-    invalidateGeofenceCache();
-    setSuccess(
-      droppedOptionalFields?.includes('attendance_threshold')
-        ? 'Campus geofence settings saved, but attendance threshold column is missing (apply Migration 014).'
-        : 'Campus geofence settings saved.'
-    );
   };
 
   if (role !== 'ADMIN') return <p role="alert" className="alert-error">Access denied.</p>;
@@ -151,7 +171,7 @@ const CampusSettingsPage: React.FC = () => {
         <div className="max-w-lg">
           <LoadingSkeleton rows={4} />
         </div>
-      ) : (
+      ) : loadFailed ? null : (
         <form onSubmit={handleSave} className="card-fintech max-w-lg space-y-4">
           <div>
             <label htmlFor="campus-name" className="form-label">

@@ -4,7 +4,7 @@ import { FlaskConical } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
 import { AcademicLevel, fetchBranchesSafe, resolveRecordBranch } from '../../lib/adminHelpers';
-import { sanitizeErrorMessage } from '../../lib/security';
+import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import PageHeader from '../../components/ui/PageHeader';
 import { EmptyState, LoadingSkeleton } from '../../components/ui/FeedbackStates';
 import { AcademicYearSelect, SemesterMigrationNotice, SemesterSelect } from '../../components/common/SemesterSelect';
@@ -137,10 +137,12 @@ const LabStatusPage: React.FC = () => {
       return;
     }
 
-    const working = Number(workingSystems);
-    const nonWorking = Number(nonWorkingSystems);
-    if (Number.isNaN(working) || working < 0 || Number.isNaN(nonWorking) || nonWorking < 0) {
-      setError('Computer system counts must be valid non-negative numbers.');
+    const workingRaw = workingSystems.trim();
+    const nonWorkingRaw = nonWorkingSystems.trim();
+    const working = workingRaw === '' ? NaN : Number(workingRaw);
+    const nonWorking = nonWorkingRaw === '' ? NaN : Number(nonWorkingRaw);
+    if (!Number.isInteger(working) || working < 0 || !Number.isInteger(nonWorking) || nonWorking < 0) {
+      setError('Computer system counts must be valid non-negative whole numbers.');
       return;
     }
 
@@ -176,8 +178,8 @@ const LabStatusPage: React.FC = () => {
         working_systems: working,
         non_working_systems: nonWorking,
         internet_status: internetStatus,
-        system_info: systemInfo.trim() || null,
-        system_features: systemFeatures.trim() || null,
+        system_info: sanitizeText(systemInfo, 300) || null,
+        system_features: sanitizeText(systemFeatures, 300) || null,
         live_status: liveStatus,
         semester: semCheck.value,
         status_date: getLocalTodayIso(), // YYYY-MM-DD for day-wise filtering
@@ -222,27 +224,27 @@ const LabStatusPage: React.FC = () => {
       <form onSubmit={handleSubmit} className="no-print card-fintech space-y-4">
         <h2 className="section-title">Submit Lab Status Update</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <label htmlFor="lab-select" className="form-label">Assigned Lab *</label>
-              <select
-                id="lab-select"
-                required
-                value={labId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setLabId(nextId);
-                  const nextLevel = labs.find((l) => l.id === nextId)?.resolvedLevel ?? null;
-                  setAcademicYear((prev) => resolveYearAfterCourseChange(prev, nextLevel, 'filter'));
-                  setSemester((prev) => resolveSemesterAfterCourseChange(prev, nextLevel, semesters, 'filter'));
-                }}
-                className="w-full"
-              >
-                <option value="">Select Lab</option>
-                {labs.map((l) => (
-                  <option key={l.id} value={l.id}>{l.name}</option>
-                ))}
-              </select>
-            </div>
+          <div>
+            <label htmlFor="lab-select" className="form-label">Assigned Lab *</label>
+            <select
+              id="lab-select"
+              required
+              value={labId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setLabId(nextId);
+                const nextLevel = labs.find((l) => l.id === nextId)?.resolvedLevel ?? null;
+                setAcademicYear((prev) => resolveYearAfterCourseChange(prev, nextLevel, 'filter'));
+                setSemester((prev) => resolveSemesterAfterCourseChange(prev, nextLevel, semesters, 'filter'));
+              }}
+              className="w-full"
+            >
+              <option value="">Select Lab</option>
+              {labs.map((l) => (
+                <option key={l.id} value={l.id}>{l.name}</option>
+              ))}
+            </select>
+          </div>
 
             <div>
               <label htmlFor="lab-working" className="form-label">Working Systems *</label>
@@ -250,6 +252,7 @@ const LabStatusPage: React.FC = () => {
                 id="lab-working"
                 type="number"
                 min={0}
+                step={1}
                 required
                 value={workingSystems}
                 onChange={(e) => setWorkingSystems(e.target.value)}
@@ -263,6 +266,7 @@ const LabStatusPage: React.FC = () => {
                 id="lab-non-working"
                 type="number"
                 min={0}
+                step={1}
                 required
                 value={nonWorkingSystems}
                 onChange={(e) => setNonWorkingSystems(e.target.value)}
@@ -270,97 +274,99 @@ const LabStatusPage: React.FC = () => {
               />
             </div>
 
-            <div>
-              <label htmlFor="lab-internet" className="form-label">Internet Status *</label>
-              <select
-                id="lab-internet"
-                value={internetStatus}
-                onChange={(e) => setInternetStatus(e.target.value as any)}
-                className="w-full"
-              >
-                <option value="ONLINE">ONLINE</option>
-                <option value="OFFLINE">OFFLINE</option>
-                <option value="INTERMITTENT">INTERMITTENT</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="lab-live-status" className="form-label">Live Lab Status *</label>
-              <select
-                id="lab-live-status"
-                value={liveStatus}
-                onChange={(e) => setLiveStatus(e.target.value as any)}
-                className="w-full"
-              >
-                <option value="OPERATIONAL">OPERATIONAL</option>
-                <option value="MAINTENANCE">MAINTENANCE</option>
-                <option value="CLOSED">CLOSED</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="lab-year" className="form-label">Academic Year (Optional)</label>
-              <AcademicYearSelect
-                id="lab-year"
-                mode="filter"
-                value={academicYear}
-                onChange={(nextYear) => {
-                  setAcademicYear(nextYear);
-                  setSemester((prev) =>
-                    resolveSemesterAfterYearChange(prev, nextYear, semesters, 'filter', selectedLabLevel)
-                  );
-                }}
-                semesters={semesters}
-                academicLevel={selectedLabLevel}
-                placeholder="Optional (All Academic Years)"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lab-semester" className="form-label">Semester (Optional)</label>
-              <SemesterSelect
-                id="lab-semester"
-                value={semester}
-                onChange={setSemester}
-                semesters={semesters}
-                academicYear={academicYear}
-                academicLevel={selectedLabLevel}
-                placeholder="Optional (No Semester)"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lab-sys-info" className="form-label">System Information</label>
-              <input
-                id="lab-sys-info"
-                placeholder="e.g. i5 12th Gen, 16GB RAM, Windows 11"
-                value={systemInfo}
-                onChange={(e) => setSystemInfo(e.target.value)}
-                className="w-full"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="lab-sys-features" className="form-label">System Features</label>
-              <input
-                id="lab-sys-features"
-                placeholder="e.g. VS Code, Python, Node.js, Projector"
-                value={systemFeatures}
-                onChange={(e) => setSystemFeatures(e.target.value)}
-                className="w-full"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={saving || labs.length === 0}
-              className="btn-fintech disabled:opacity-50"
+          <div>
+            <label htmlFor="lab-internet" className="form-label">Internet Status *</label>
+            <select
+              id="lab-internet"
+              value={internetStatus}
+              onChange={(e) => setInternetStatus(e.target.value as any)}
+              className="w-full"
             >
-              {saving ? 'Updating...' : 'Update Live Lab Status'}
-            </button>
+              <option value="ONLINE">ONLINE</option>
+              <option value="OFFLINE">OFFLINE</option>
+              <option value="INTERMITTENT">INTERMITTENT</option>
+            </select>
           </div>
+
+          <div>
+            <label htmlFor="lab-live-status" className="form-label">Live Lab Status *</label>
+            <select
+              id="lab-live-status"
+              value={liveStatus}
+              onChange={(e) => setLiveStatus(e.target.value as any)}
+              className="w-full"
+            >
+              <option value="OPERATIONAL">OPERATIONAL</option>
+              <option value="MAINTENANCE">MAINTENANCE</option>
+              <option value="CLOSED">CLOSED</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="lab-year" className="form-label">Academic Year (Optional)</label>
+            <AcademicYearSelect
+              id="lab-year"
+              mode="filter"
+              value={academicYear}
+              onChange={(nextYear) => {
+                setAcademicYear(nextYear);
+                setSemester((prev) =>
+                  resolveSemesterAfterYearChange(prev, nextYear, semesters, 'filter', selectedLabLevel)
+                );
+              }}
+              semesters={semesters}
+              academicLevel={selectedLabLevel}
+              placeholder="Optional (All Academic Years)"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="lab-semester" className="form-label">Semester (Optional)</label>
+            <SemesterSelect
+              id="lab-semester"
+              value={semester}
+              onChange={setSemester}
+              semesters={semesters}
+              academicYear={academicYear}
+              academicLevel={selectedLabLevel}
+              placeholder="Optional (No Semester)"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="lab-sys-info" className="form-label">System Information</label>
+            <input
+              id="lab-sys-info"
+              maxLength={300}
+              placeholder="e.g. i5 12th Gen, 16GB RAM, Windows 11"
+              value={systemInfo}
+              onChange={(e) => setSystemInfo(e.target.value)}
+              className="w-full"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="lab-sys-features" className="form-label">System Features</label>
+            <input
+              id="lab-sys-features"
+              maxLength={300}
+              placeholder="e.g. VS Code, Python, Node.js, Projector"
+              value={systemFeatures}
+              onChange={(e) => setSystemFeatures(e.target.value)}
+              className="w-full"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={saving || labs.length === 0}
+            className="btn-fintech disabled:opacity-50"
+          >
+            {saving ? 'Updating...' : 'Update Live Lab Status'}
+          </button>
+        </div>
       </form>
 
       {loading ? (

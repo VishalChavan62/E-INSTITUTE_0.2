@@ -1,5 +1,5 @@
 // src/pages/student/StudentEventsPage.tsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, KeyRound, RefreshCw } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
@@ -9,6 +9,7 @@ import {
   EventRecord,
   FeedbackFormRow,
   getEventFeedbackDisplayState,
+  matchesTargetClass,
   matchesTargetSemester,
   matchesTargetYear,
   retryEventAttendanceSyncRpc,
@@ -47,6 +48,7 @@ const StudentEventsPage: React.FC = () => {
   const [markingId, setMarkingId] = useState<string | null>(null);
   const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
   const [retryingRespId, setRetryingRespId] = useState<string | null>(null);
+  const actionLockRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -127,7 +129,7 @@ const StudentEventsPage: React.FC = () => {
       }
       if (!matchesTargetYear(ev.target_year, stu.year)) return false;
       if (!matchesTargetSemester(ev.target_semester, stu.semester)) return false;
-      if (ev.target_class && String(ev.target_class).trim().toLowerCase() !== stu.class_name.trim().toLowerCase()) return false;
+      if (!matchesTargetClass(ev.target_class, stu.class_name)) return false;
       return true;
     }) as EventRecord[];
     setEvents(scopedEvents);
@@ -196,7 +198,7 @@ const StudentEventsPage: React.FC = () => {
   };
 
   const handleMarkAttendance = async (activityId: string) => {
-    if (!student || markingId) return;
+    if (!student || actionLockRef.current || markingId) return;
     setError(null);
     setSuccess(null);
 
@@ -205,26 +207,31 @@ const StudentEventsPage: React.FC = () => {
       return;
     }
 
+    actionLockRef.current = true;
     setMarkingId(activityId);
-    const { error: insErr } = await supabase.from('event_attendance').insert({
-      activity_id: activityId,
-      student_id: student.id,
-      status: 'PRESENT',
-    });
-    setMarkingId(null);
+    try {
+      const { error: insErr } = await supabase.from('event_attendance').insert({
+        activity_id: activityId,
+        student_id: student.id,
+        status: 'PRESENT',
+      });
 
-    if (insErr) {
-      setError(sanitizeErrorMessage(insErr, 'Failed to record event attendance.'));
-      return;
+      if (insErr) {
+        setError(sanitizeErrorMessage(insErr, 'Failed to record event attendance.'));
+        return;
+      }
+
+      setSuccess('Event attendance recorded.');
+      await loadData();
+    } finally {
+      actionLockRef.current = false;
+      setMarkingId(null);
     }
-
-    setSuccess('Event attendance recorded.');
-    loadData();
   };
 
   const handleSubmitLegacyFeedback = async (e: React.FormEvent, activityId: string) => {
     e.preventDefault();
-    if (!student || submittingFbId) return;
+    if (!student || actionLockRef.current || submittingFbId) return;
     setError(null);
     setSuccess(null);
 
@@ -234,61 +241,81 @@ const StudentEventsPage: React.FC = () => {
       return;
     }
 
+    actionLockRef.current = true;
     setSubmittingFbId(activityId);
-    const { error: insErr } = await supabase.from('event_feedback').insert({
-      activity_id: activityId,
-      student_id: student.id,
-      rating: Number(rating),
-      comments: cleanComments,
-    });
-    setSubmittingFbId(null);
+    try {
+      const { error: insErr } = await supabase.from('event_feedback').insert({
+        activity_id: activityId,
+        student_id: student.id,
+        rating: Number(rating),
+        comments: cleanComments,
+      });
 
-    if (insErr) {
-      setError(sanitizeErrorMessage(insErr, 'Failed to submit event feedback.'));
-      return;
+      if (insErr) {
+        setError(sanitizeErrorMessage(insErr, 'Failed to submit event feedback.'));
+        return;
+      }
+
+      setSuccess('Event feedback submitted.');
+      setActiveFeedbackId(null);
+      setRating('5');
+      setComments('');
+      await loadData();
+    } finally {
+      actionLockRef.current = false;
+      setSubmittingFbId(null);
     }
-
-    setSuccess('Event feedback submitted.');
-    setActiveFeedbackId(null);
-    setRating('5');
-    setComments('');
-    loadData();
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!otpModalEvent || verifyingOtp || !otpCode.trim()) return;
+    if (!otpModalEvent || actionLockRef.current || verifyingOtp) return;
+    const cleanOtp = otpCode.trim();
+    if (!cleanOtp) {
+      setError('Please enter the event OTP.');
+      return;
+    }
+    actionLockRef.current = true;
     setVerifyingOtp(true);
     setError(null);
     setSuccess(null);
-    const { data, error: vErr } = await verifyEventAttendanceOtpRpc(
-      otpModalEvent.id,
-      otpCode.trim(),
-      dynRespMap[otpModalEvent.id]?.id ?? null
-    );
-    setVerifyingOtp(false);
-    if (vErr || !data?.ok) {
-      setError(data?.message || sanitizeErrorMessage(vErr, 'OTP verification failed.'));
-      return;
+    try {
+      const { data, error: vErr } = await verifyEventAttendanceOtpRpc(
+        otpModalEvent.id,
+        cleanOtp,
+        dynRespMap[otpModalEvent.id]?.id ?? null
+      );
+      if (vErr || !data?.ok) {
+        setError(data?.message || sanitizeErrorMessage(vErr, 'OTP verification failed.'));
+        return;
+      }
+      setOtpCode('');
+      setOtpModalEvent(null);
+      setSuccess('Physical event attendance verified.');
+      await loadData();
+    } finally {
+      actionLockRef.current = false;
+      setVerifyingOtp(false);
     }
-    setOtpCode('');
-    setOtpModalEvent(null);
-    setSuccess('Physical event attendance verified.');
-    loadData();
   };
 
   const handleRetrySync = async (responseId: string) => {
-    if (retryingRespId) return;
+    if (actionLockRef.current || retryingRespId) return;
+    actionLockRef.current = true;
     setRetryingRespId(responseId);
     setError(null);
-    const { error: rErr } = await retryEventAttendanceSyncRpc(responseId);
-    setRetryingRespId(null);
-    if (rErr) {
-      setError(sanitizeErrorMessage(rErr, 'Attendance retry failed.'));
-      return;
+    try {
+      const { error: rErr } = await retryEventAttendanceSyncRpc(responseId);
+      if (rErr) {
+        setError(sanitizeErrorMessage(rErr, 'Attendance retry failed.'));
+        return;
+      }
+      setSuccess('Event attendance recorded successfully.');
+      await loadData();
+    } finally {
+      actionLockRef.current = false;
+      setRetryingRespId(null);
     }
-    setSuccess('Event attendance recorded successfully.');
-    loadData();
   };
 
   if (role !== 'STUDENT') return <p className="alert-error">Access denied.</p>;
@@ -467,7 +494,7 @@ const StudentEventsPage: React.FC = () => {
                     </div>
                     <div>
                       <label htmlFor={`evt-comments-${ev.id}`} className="form-label">Feedback Comments *</label>
-                      <textarea id={`evt-comments-${ev.id}`} required placeholder="Share your feedback about the session..." value={comments} onChange={(e) => setComments(e.target.value)} className="w-full" rows={2} />
+                      <textarea id={`evt-comments-${ev.id}`} required maxLength={2000} placeholder="Share your feedback about the session..." value={comments} onChange={(e) => setComments(e.target.value)} className="w-full" rows={2} />
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <button type="submit" disabled={submittingFbId === ev.id} className="btn-fintech text-xs sm:text-sm disabled:opacity-50">
@@ -531,12 +558,12 @@ const StudentEventsPage: React.FC = () => {
         />
       )}
 
-      <ModalDialog open={Boolean(otpModalEvent)} onClose={() => setOtpModalEvent(null)} title="Verify Physical Event Attendance" subtitle={otpModalEvent?.title} maxWidthClass="max-w-sm">
+      <ModalDialog open={Boolean(otpModalEvent)} onClose={() => setOtpModalEvent(null)} preventClose={verifyingOtp} title="Verify Physical Event Attendance" subtitle={otpModalEvent?.title} maxWidthClass="max-w-sm">
         <form onSubmit={handleVerifyOtp} className="space-y-3">
           <p className="text-xs text-[#475569] dark:text-[#B8C7E8]">Enter the event OTP shared by your HOD.</p>
           <input required maxLength={12} placeholder="Event OTP" value={otpCode} onChange={(e) => setOtpCode(e.target.value)} className="w-full" />
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setOtpModalEvent(null)} className="btn-fintech-secondary text-xs">Cancel</button>
+            <button type="button" disabled={verifyingOtp} onClick={() => setOtpModalEvent(null)} className="btn-fintech-secondary text-xs disabled:opacity-50">Cancel</button>
             <button type="submit" disabled={verifyingOtp} className="btn-fintech text-xs disabled:opacity-50">{verifyingOtp ? 'Verifying...' : 'Verify'}</button>
           </div>
         </form>

@@ -1223,6 +1223,8 @@ Deno.serve(async (req: Request) => {
       roll_no: stu.roll_no,
       name: stu.name,
       branch: stu.branch,
+      academic_level: stu.academic_level ?? null,
+      email: stu.email ?? null,
       class_name: stu.class_name,
       year: stu.year,
       semester: stu.semester,

@@ -1,8 +1,9 @@
 // src/pages/student/StudentAssignmentsPage.tsx
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, FileText } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
+import { useFeedback } from '../../context/FeedbackContext';
 import { getCurrentStudentProfile, StudentProfile } from '../../lib/studentHelpers';
 import { downloadStorageFile, openStorageFile, uploadToStorage } from '../../lib/facultyHelpers';
 import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
@@ -34,6 +35,8 @@ export const getUnsupportedPreviewMessage = (pathOrUrl: string): string | null =
 
 const StudentAssignmentsPage: React.FC = () => {
   const { role, user } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
+  const submitLockRef = useRef(false);
   const [student, setStudent] = useState<StudentProfile | null>(null);
   const [assignments, setAssignments] = useState<any[]>([]);
   const [notesList, setNotesList] = useState<any[]>([]);
@@ -124,6 +127,19 @@ const StudentAssignmentsPage: React.FC = () => {
     setError(null);
   };
 
+  const handleViewStorageItem = (key: string, title: string, fileUrl: string, fallbackErr: string) => {
+    setError(null);
+    const unsupportedMessage = getUnsupportedPreviewMessage(fileUrl);
+    if (unsupportedMessage) {
+      setPreviewNotice({ title, message: unsupportedMessage });
+      return;
+    }
+    setBusyFileKey(key);
+    void openStorageFile(fileUrl, { mode: 'view' })
+      .catch((err) => setError(sanitizeErrorMessage(err, fallbackErr)))
+      .finally(() => setBusyFileKey(null));
+  };
+
   const handleViewAssignment = (assignment: { id: string; title?: string; file_url: string }) => {
     setError(null);
     const unsupportedMessage = getUnsupportedPreviewMessage(assignment.file_url);
@@ -142,7 +158,7 @@ const StudentAssignmentsPage: React.FC = () => {
 
   const handleSubmitAssignment = async (e: React.FormEvent, assignmentId: string) => {
     e.preventDefault();
-    if (!student || submitting) return;
+    if (!student || submitLockRef.current || submitting) return;
     setError(null);
     setSuccess(null);
 
@@ -155,6 +171,15 @@ const StudentAssignmentsPage: React.FC = () => {
       return;
     }
 
+    const ok = await confirm({
+      title: 'Submit Assignment',
+      message: 'Submit this assignment now? Submissions cannot be replaced after sending.',
+      confirmLabel: 'Submit',
+      variant: 'primary',
+    });
+    if (!ok) return;
+
+    submitLockRef.current = true;
     setSubmitting(true);
     let uploadedFileUrl: string | null = null;
     try {
@@ -179,6 +204,7 @@ const StudentAssignmentsPage: React.FC = () => {
       }
       setError(sanitizeErrorMessage(err, 'Failed to submit assignment.'));
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -257,13 +283,14 @@ const StudentAssignmentsPage: React.FC = () => {
                           <button
                             type="button"
                             disabled={busyFileKey !== null}
-                            onClick={() => {
-                              setError(null);
-                              setBusyFileKey(`sub-view:${sub.id}`);
-                              void openStorageFile(sub.file_url)
-                                .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open your submission.')))
-                                .finally(() => setBusyFileKey(null));
-                            }}
+                            onClick={() =>
+                              handleViewStorageItem(
+                                `sub-view:${sub.id}`,
+                                `${a.title || 'Assignment'} — My Submission`,
+                                sub.file_url,
+                                'Unable to open your submission.'
+                              )
+                            }
                             className="no-print btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                           >
                             {busyFileKey === `sub-view:${sub.id}` ? 'Opening...' : 'View My File'}
@@ -291,6 +318,7 @@ const StudentAssignmentsPage: React.FC = () => {
                               <label htmlFor={`stu-asg-notes-${a.id}`} className="form-label">Submission Notes</label>
                               <textarea
                                 id={`stu-asg-notes-${a.id}`}
+                                maxLength={2000}
                                 placeholder="Add optional notes or links..."
                                 value={notesText}
                                 onChange={(e) => setNotesText(e.target.value)}
@@ -317,8 +345,9 @@ const StudentAssignmentsPage: React.FC = () => {
                               </button>
                               <button
                                 type="button"
+                                disabled={submitting}
                                 onClick={() => openAssignmentForm(null)}
-                                className="btn-fintech-secondary text-xs sm:text-sm"
+                                className="btn-fintech-secondary text-xs sm:text-sm disabled:opacity-50"
                               >
                                 Cancel
                               </button>
@@ -367,13 +396,14 @@ const StudentAssignmentsPage: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={busyFileKey !== null}
-                                onClick={() => {
-                                  setError(null);
-                                  setBusyFileKey(`note-view:${n.id}`);
-                                  void openStorageFile(n.file_url)
-                                    .catch((err) => setError(sanitizeErrorMessage(err, 'Unable to open file.')))
-                                    .finally(() => setBusyFileKey(null));
-                                }}
+                                onClick={() =>
+                                  handleViewStorageItem(
+                                    `note-view:${n.id}`,
+                                    n.title || 'Study Note',
+                                    n.file_url,
+                                    'Unable to open file.'
+                                  )
+                                }
                                 className="btn-inline-action text-xs sm:text-sm text-[#2563EB] hover:bg-[#EFF6FF] dark:text-[#00E5FF] dark:hover:bg-[#172554] disabled:opacity-50"
                               >
                                 {busyFileKey === `note-view:${n.id}` ? 'Opening...' : 'View'}

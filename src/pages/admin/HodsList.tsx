@@ -234,7 +234,7 @@ const HodsList: React.FC = () => {
 
   const handleToggleStatus = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!statusTarget) return;
+    if (statusBusy || !statusTarget) return;
 
     const currentStatus =
       enrichedHods.find((x) => x.hod.id === statusTarget.id)?.effectiveStatus ?? 'ACTIVE';
@@ -331,7 +331,7 @@ const HodsList: React.FC = () => {
 
   const handleAssignBranch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!assignTarget) return;
+    if (assignBusy || !assignTarget) return;
 
     if (assignLevel === 'DESH_GROUP') {
       setAssignBusy(true);
@@ -841,6 +841,7 @@ const HodsList: React.FC = () => {
             <textarea
               id="hod-status-reason"
               rows={2}
+              maxLength={300}
               value={statusReason}
               onChange={(e) => setStatusReason(e.target.value)}
               placeholder="e.g. Sabbatical leave, administrative rotation..."
@@ -967,6 +968,7 @@ const HodsList: React.FC = () => {
             <input
               id="assign-notes"
               type="text"
+              maxLength={300}
               value={assignNotes}
               onChange={(e) => setAssignNotes(e.target.value)}
               placeholder="e.g. AY 2026-27 Department Head order"

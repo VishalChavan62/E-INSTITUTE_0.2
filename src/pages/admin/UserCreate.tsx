@@ -7,6 +7,8 @@ import PasswordStrengthMeter from '../../components/common/PasswordStrengthMeter
 import PageHeader from '../../components/ui/PageHeader';
 import { supabase } from '../../lib/supabaseClient';
 import {
+  escapeLikePattern,
+  sanitizeErrorMessage,
   sanitizeText,
   validateEmail,
   validatePersonName,
@@ -94,6 +96,7 @@ const UserCreate: React.FC = () => {
 
   useEffect(() => {
     if (currentRole !== 'ADMIN') return;
+    let cancelled = false;
     Promise.all([
       fetchBranchesSafe(),
       supabase
@@ -103,12 +106,20 @@ const UserCreate: React.FC = () => {
         .eq('status', 'ACTIVE')
         .maybeSingle(),
     ]).then(async ([res, grpRes]) => {
+      if (cancelled) return;
+      if (res.error) {
+        setError(res.error);
+      }
       setBranches(res.data);
       if (!grpRes.error && grpRes.data?.id) {
         const dgbRes = await supabase
           .from('department_group_branches')
           .select('branch_id')
           .eq('group_id', grpRes.data.id);
+        if (cancelled) return;
+        if (dgbRes.error) {
+          setError(sanitizeErrorMessage(dgbRes.error, 'Failed to load DESH group branches.'));
+        }
         const byId = new Map(res.data.map((b) => [b.id, b]));
         const mapped = (dgbRes.data ?? [])
           .map((r: any) => byId.get(r.branch_id))
@@ -125,6 +136,9 @@ const UserCreate: React.FC = () => {
         setDeshGroupInfo(null);
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [currentRole]);
 
   const branchesForLevel = useMemo(
@@ -301,7 +315,7 @@ const UserCreate: React.FC = () => {
           setError('Please select at least one active branch for this Faculty member.');
           return;
         }
-      } else if (!branchId && branchesForLevel.length > 0) {
+      } else if (!branchId) {
         setError(`Please select a branch for this ${ROLE_LABELS[role]}.`);
         return;
       }
@@ -369,12 +383,17 @@ const UserCreate: React.FC = () => {
       }
 
       if (role === 'LAB_ASSISTANT') {
-        const { data: existingFac } = await supabase
+        const { data: existingFac, error: facCheckErr } = await supabase
           .from('faculty')
           .select('id')
-          .ilike('email', emailCheck.value)
+          .ilike('email', escapeLikePattern(emailCheck.value))
           .limit(1)
           .maybeSingle();
+
+        if (facCheckErr) {
+          setError(sanitizeErrorMessage(facCheckErr, 'Unable to verify existing staff email.'));
+          return;
+        }
 
         if (existingFac?.id) {
           setError(
@@ -433,17 +452,25 @@ const UserCreate: React.FC = () => {
           setPassword('');
           setConfirmPassword('');
           setError(
-            `Auth login created for "${emailCheck.value}", but faculty directory sync failed: ${facRes.error.message}. Edit the directory profile under Faculty Overview.`
+            `Auth login created for "${emailCheck.value}", but faculty directory sync failed: ${sanitizeErrorMessage(facRes.error, 'Directory write error.')} Edit the directory profile under Faculty Overview.`
           );
           return;
         }
         if (role === 'FACULTY' && facultyBranchIds.length > 0) {
-          await assignFacultyBranches({
+          const fbRes = await assignFacultyBranches({
             facultyId: res.userId,
             branchIds: facultyBranchIds,
             primaryBranchId: effectiveFacPrimaryId || facultyBranchIds[0],
             branches,
           });
+          if (!fbRes.ok) {
+            setPassword('');
+            setConfirmPassword('');
+            setError(
+              `Auth login and profile created for "${emailCheck.value}", but branch assignment failed: ${fbRes.error || 'Please assign branches under Faculty Overview.'}`
+            );
+            return;
+          }
         }
       }
 
@@ -559,6 +586,7 @@ const UserCreate: React.FC = () => {
             onChange={(e) => {
               const nextRole = e.target.value as Role;
               setRole(nextRole);
+              setReplaceExistingHod(false);
               if (nextRole !== 'FACULTY') setExistingFacultyMatch(null);
             }}
             className="w-full"
@@ -694,6 +722,7 @@ const UserCreate: React.FC = () => {
                         onChange={(e) => {
                           setAcademicLevel(e.target.value as AcademicLevel);
                           setBranchId('');
+                          setReplaceExistingHod(false);
                         }}
                         className="w-full"
                       >
@@ -708,9 +737,12 @@ const UserCreate: React.FC = () => {
                       <select
                         id="create-hod-branch"
                         value={branchId}
-                        onChange={(e) => setBranchId(e.target.value)}
+                        onChange={(e) => {
+                          setBranchId(e.target.value);
+                          setReplaceExistingHod(false);
+                        }}
                         className="w-full"
-                        required={branchesForLevel.length > 0}
+                        required
                       >
                         <option value="">
                           {branchesForLevel.length === 0 ? `No active ${academicLevel} branches` : `Select ${academicLevel} Branch`}
@@ -774,7 +806,7 @@ const UserCreate: React.FC = () => {
         <div className="flex flex-wrap justify-end gap-2.5 pt-2">
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || redirecting}
             onClick={() => navigate('/admin/users')}
             className="btn-fintech-secondary text-xs sm:text-sm"
           >

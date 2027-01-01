@@ -83,6 +83,7 @@ const HodForm: React.FC = () => {
 
   useEffect(() => {
     if (role !== 'ADMIN') return;
+    let cancelled = false;
     const init = async () => {
       setLoading(true);
       setLoadFailed(false);
@@ -103,6 +104,10 @@ const HodForm: React.FC = () => {
           .eq('status', 'ACTIVE')
           .maybeSingle(),
       ]);
+      if (cancelled) return;
+      if (bRes.error || hRes.error) {
+        setError(bRes.error || hRes.error || 'Failed to load HOD metadata.');
+      }
       setBranches(bRes.data);
       setExistingHods(hRes.data);
 
@@ -112,6 +117,10 @@ const HodForm: React.FC = () => {
           supabase.from('department_group_branches').select('branch_id').eq('group_id', gRow.id),
           supabase.from('hod_department_groups').select('hod_id').eq('group_id', gRow.id).eq('is_active', true),
         ]);
+        if (cancelled) return;
+        if (dgbRes.error || holderRes.error) {
+          setError(sanitizeErrorMessage(dgbRes.error || holderRes.error, 'Failed to load DESH group details.'));
+        }
         const branchById = new Map(bRes.data.map((b) => [b.id, b]));
         const mappedBranches = (dgbRes.data ?? [])
           .map((r: any) => branchById.get(r.branch_id))
@@ -154,6 +163,10 @@ const HodForm: React.FC = () => {
               .eq('is_active', true)
               .order('assigned_at', { ascending: true })
               .limit(1);
+            if (cancelled) return;
+            if (grpRes.error) {
+              setError(sanitizeErrorMessage(grpRes.error, 'Failed to verify HOD group assignment.'));
+            }
             const gId = !grpRes.error && grpRes.data?.[0]?.group_id;
             if (gId) {
               const gMeta = await supabase
@@ -161,6 +174,7 @@ const HodForm: React.FC = () => {
                 .select('group_code,first_year_only,max_semester')
                 .eq('id', gId)
                 .maybeSingle();
+              if (cancelled) return;
               activeGroupCode = gMeta.data?.group_code ? String(gMeta.data.group_code) : 'DESH';
               setIsGroupHod(true);
               setGroupLabel(
@@ -193,6 +207,9 @@ const HodForm: React.FC = () => {
       setLoading(false);
     };
     init();
+    return () => {
+      cancelled = true;
+    };
   }, [id, role]);
 
   const branchesForLevel = useMemo(
@@ -242,7 +259,7 @@ const HodForm: React.FC = () => {
           setError('Security block: legacy DIP-DESH branch must not be mapped inside DESH Group.');
           return;
         }
-      } else if (!isGroupHod && !branchId && branchesForLevel.length > 0) {
+      } else if (!isGroupHod && !branchId) {
         setError('Please select a branch for this HOD.');
         return;
       }
@@ -338,7 +355,7 @@ const HodForm: React.FC = () => {
           p_notes: 'Updated via Edit HOD form',
         });
         if (assignErr) {
-          setError(sanitizeErrorMessage(assignErr, 'HOD profile updated, but branch assignment failed.'));
+          setError(`HOD name/employee ID were saved, but branch reassignment failed: ${sanitizeErrorMessage(assignErr, 'Please retry branch assignment from HOD List.')}`);
           setSaving(false);
           return;
         }
@@ -561,116 +578,116 @@ const HodForm: React.FC = () => {
             </div>
           )}
 
-            {conflictingActiveHod && (
-              <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/40 dark:text-amber-200">
-                <div>
-                  <strong>Active HOD Conflict:</strong> <strong>{conflictingActiveHod.name}</strong> is currently assigned to this branch.
-                </div>
-                <label className="flex items-center gap-2 font-semibold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={replaceExistingHod}
-                    onChange={(e) => setReplaceExistingHod(e.target.checked)}
-                  />
-                  <span>Reassign branch ownership from {conflictingActiveHod.name} to this HOD</span>
-                </label>
+          {conflictingActiveHod && (
+            <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/40 dark:text-amber-200">
+              <div>
+                <strong>Active HOD Conflict:</strong> <strong>{conflictingActiveHod.name}</strong> is currently assigned to this branch.
               </div>
-            )}
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={replaceExistingHod}
+                  onChange={(e) => setReplaceExistingHod(e.target.checked)}
+                />
+                <span>Reassign branch ownership from {conflictingActiveHod.name} to this HOD</span>
+              </label>
+            </div>
+          )}
 
-            {!isEditing && (
-              <>
-                <div className="border-t border-[#CBD5E1] pt-4 dark:border-[#3B82F6]/20 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="hod-pw" className="form-label">
-                      Initial Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-                    </label>
-                    <div className="relative">
-                      <input
-                        id="hod-pw"
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        maxLength={128}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        autoComplete="new-password"
-                        placeholder="Strong initial password"
-                        className="w-full !pr-11"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((s) => !s)}
-                        aria-pressed={showPassword}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg text-[#64748B] hover:text-[#1D4ED8] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
-                      >
-                        {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
-                      </button>
-                    </div>
-                    <PasswordStrengthMeter password={password} email={email} />
-                  </div>
-
-                  <div>
-                    <label htmlFor="hod-pw-confirm" className="form-label">
-                      Confirm Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
-                    </label>
+          {!isEditing && (
+            <>
+              <div className="border-t border-[#CBD5E1] pt-4 dark:border-[#3B82F6]/20 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="hod-pw" className="form-label">
+                    Initial Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                  </label>
+                  <div className="relative">
                     <input
-                      id="hod-pw-confirm"
+                      id="hod-pw"
                       type={showPassword ? 'text' : 'password'}
                       required
                       maxLength={128}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
                       autoComplete="new-password"
-                      placeholder="Re-enter initial password"
-                      className="w-full"
+                      placeholder="Strong initial password"
+                      className="w-full !pr-11"
                     />
-
-                    <div className="mt-4">
-                      <label htmlFor="hod-status" className="form-label">Account Status</label>
-                      <select
-                        id="hod-status"
-                        value={accountStatus}
-                        onChange={(e) => setAccountStatus(e.target.value as AccountStatus)}
-                        className="w-full"
-                      >
-                        <option value="ACTIVE">Active (Enabled Immediately)</option>
-                        <option value="DISABLED">Disabled (Created Locked)</option>
-                      </select>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      aria-pressed={showPassword}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg text-[#64748B] hover:text-[#1D4ED8] dark:text-[#8294BC] dark:hover:text-[#00E5FF]"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                    </button>
                   </div>
+                  <PasswordStrengthMeter password={password} email={email} />
                 </div>
 
-                <label className="flex items-center gap-2.5 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] px-3.5 py-3 text-xs font-semibold text-[#0B122C] dark:border-[#3B82F6]/20 dark:bg-[#111B40] dark:text-[#F4F7FF] cursor-pointer">
+                <div>
+                  <label htmlFor="hod-pw-confirm" className="form-label">
+                    Confirm Password <span className="text-rose-600 dark:text-rose-400" aria-hidden="true">*</span>
+                  </label>
                   <input
-                    type="checkbox"
-                    checked={mustChangePassword}
-                    onChange={(e) => setMustChangePassword(e.target.checked)}
+                    id="hod-pw-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    maxLength={128}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Re-enter initial password"
+                    className="w-full"
                   />
-                  <span>Require HOD to set a personal password on first login (recommended)</span>
-                </label>
-              </>
-            )}
 
-            <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-              <div className="flex gap-2.5">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => navigate('/admin/hods')}
-                  className="btn-fintech-secondary text-xs sm:text-sm"
-                >
-                  Cancel
-                </button>
-                <button type="submit" disabled={saving || redirecting} className="btn-fintech text-xs sm:text-sm">
-                  <UserCog className="h-4 w-4" aria-hidden="true" />
-                  <span>{saving ? 'Provisioning…' : isEditing ? 'Save HOD Changes' : 'Create HOD Account'}</span>
-                </button>
+                  <div className="mt-4">
+                    <label htmlFor="hod-status" className="form-label">Account Status</label>
+                    <select
+                      id="hod-status"
+                      value={accountStatus}
+                      onChange={(e) => setAccountStatus(e.target.value as AccountStatus)}
+                      className="w-full"
+                    >
+                      <option value="ACTIVE">Active (Enabled Immediately)</option>
+                      <option value="DISABLED">Disabled (Created Locked)</option>
+                    </select>
+                  </div>
+                </div>
               </div>
-            </div>
-          </form>
-        )}
-      </div>
-    );
-  };
 
-  export default HodForm;
+              <label className="flex items-center gap-2.5 rounded-xl border border-[#CBD5E1] bg-[#F4F7FC] px-3.5 py-3 text-xs font-semibold text-[#0B122C] dark:border-[#3B82F6]/20 dark:bg-[#111B40] dark:text-[#F4F7FF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mustChangePassword}
+                  onChange={(e) => setMustChangePassword(e.target.checked)}
+                />
+                <span>Require HOD to set a personal password on first login (recommended)</span>
+              </label>
+            </>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                disabled={saving || redirecting}
+                onClick={() => navigate('/admin/hods')}
+                className="btn-fintech-secondary text-xs sm:text-sm"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={saving || redirecting} className="btn-fintech text-xs sm:text-sm">
+                <UserCog className="h-4 w-4" aria-hidden="true" />
+                <span>{saving ? 'Provisioning…' : isEditing ? 'Save HOD Changes' : 'Create HOD Account'}</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
+export default HodForm;

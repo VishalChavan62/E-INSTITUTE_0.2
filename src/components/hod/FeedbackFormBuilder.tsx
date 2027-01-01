@@ -17,6 +17,7 @@ import {
   publishEventFeedbackFormRpc,
   QUESTION_TYPE_OPTIONS,
   saveEventFeedbackFormDraftRpc,
+  setEventStatusRpc,
   toLocalDateTimeInputValue,
 } from '../../lib/eventManagementHelpers';
 import { useFeedback } from '../../context/FeedbackContext';
@@ -49,8 +50,13 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formMeta, setFormMeta] = useState<FeedbackFormRow | null>(null);
+  const [eventStatus, setEventStatus] = useState<string>(event.event_status ?? 'Draft');
   const [versionNo, setVersionNo] = useState<number | null>(null);
   const [versionStatus, setVersionStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEventStatus(event.event_status ?? 'Draft');
+  }, [event.id, event.event_status]);
 
   const [title, setTitle] = useState(`${event.title} — Feedback Form`);
   const [description, setDescription] = useState('Please share your honest feedback about this academic event.');
@@ -320,8 +326,57 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
       setError(sanitizeErrorMessage(pubErr, 'Failed to publish feedback form.'));
       return;
     }
-    setSuccess('Feedback form published successfully.');
+    if (eventStatus !== 'Published' && eventStatus !== 'Completed') {
+      const pubEv = await confirm({
+        title: 'Publish Event Too?',
+        message: `Feedback form is published, but "${event.title}" is still ${eventStatus}. Students cannot see the event or form until the Event is Published. Publish the Event now?`,
+        confirmLabel: 'Publish Event',
+        cancelLabel: 'Keep As Is',
+        variant: 'primary',
+      });
+      if (pubEv) {
+        setSaving(true);
+        const { error: evErr } = await setEventStatusRpc(event.id, 'Published');
+        setSaving(false);
+        if (evErr) {
+          setError(sanitizeErrorMessage(evErr, 'Feedback form published, but failed to publish event.'));
+          await loadForm();
+          onChanged();
+          return;
+        }
+        setEventStatus('Published');
+        setSuccess('Feedback form AND event published successfully. Eligible students can now view both.');
+        await loadForm();
+        onChanged();
+        return;
+      }
+      setSuccess(`Feedback form published. Note: "${event.title}" is still ${eventStatus}, so students cannot see it yet.`);
+    } else {
+      setSuccess('Feedback form published successfully.');
+    }
     await loadForm();
+    onChanged();
+  };
+
+  const handlePublishEventNow = async () => {
+    const ok = await confirm({
+      title: 'Publish Event',
+      message: `Publish "${event.title}" now so eligible students can see the event and published feedback form?`,
+      confirmLabel: 'Publish Event',
+      cancelLabel: 'Cancel',
+      variant: 'primary',
+    });
+    if (!ok) return;
+    setSaving(true);
+    setError(null);
+    const { error: evErr } = await setEventStatusRpc(event.id, 'Published');
+    setSaving(false);
+    if (evErr) {
+      setError(sanitizeErrorMessage(evErr, 'Failed to publish event.'));
+      return;
+    }
+    setEventStatus('Published');
+    setSuccess('Event published successfully. Eligible students can now view this event.');
     onChanged();
   };
 
@@ -375,6 +430,22 @@ const FeedbackFormBuilder: React.FC<FeedbackFormBuilderProps> = ({ event, onClos
       <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
         {NAAC_TEMPLATE_DISCLAIMER}
       </p>
+
+      {eventStatus !== 'Published' && eventStatus !== 'Completed' && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-100">
+          <span>
+            <strong>Hidden from Students:</strong> Event status is <strong>{eventStatus}</strong>. Students cannot see this event or its feedback form until the event is <strong>Published</strong>.
+          </span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handlePublishEventNow()}
+            className="btn-fintech text-xs disabled:opacity-50"
+          >
+            Publish Event Now
+          </button>
+        </div>
+      )}
 
       {error && <p role="alert" className="alert-error">{error}</p>}
       {success && <p role="status" className="alert-success">{success}</p>}

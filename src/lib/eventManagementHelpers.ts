@@ -100,20 +100,64 @@ export function isTargetYearAllFirstYear(targetYear?: string | null): boolean {
   return tokens.every((t) => t === 'FY');
 }
 
+const ROMAN_SEM_MAP: Record<string, number> = {
+  i: 1,
+  ii: 2,
+  iii: 3,
+  iv: 4,
+  v: 5,
+  vi: 6,
+  vii: 7,
+  viii: 8,
+};
+
 export function parseSemesterNumbers(raw?: string | null): number[] {
   const cleaned = String(raw ?? '').trim();
   if (!cleaned) return [];
   const seen = new Set<number>();
   const out: number[] = [];
   for (const part of cleaned.split(',')) {
-    const m = part.match(/(\d+)/);
-    if (!m) continue;
-    const n = Number.parseInt(m[1], 10);
-    if (!Number.isFinite(n) || n < 1 || n > 12 || seen.has(n)) continue;
+    const token = part
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:sem(?:ester)?[\s._-]*)/, '')
+      .replace(/([\s._-]*sem(?:ester)?)$/, '')
+      .trim();
+    if (!token) continue;
+    let n: number | null = null;
+    const m = token.match(/^0*([1-8])(?:st|nd|rd|th)?$/);
+    if (m) {
+      n = Number.parseInt(m[1], 10);
+    } else if (token in ROMAN_SEM_MAP) {
+      n = ROMAN_SEM_MAP[token];
+    }
+    if (n === null || seen.has(n)) continue;
     seen.add(n);
     out.push(n);
   }
   return out;
+}
+
+export function normalizeEventClassToken(raw?: string | null): string | null {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:division|div|class|section|sec)[\s._-]+/, '')
+    .trim();
+  return cleaned || null;
+}
+
+export function matchesTargetClass(targetClass?: string | null, studentClass?: string | null): boolean {
+  const cleanedTarget = String(targetClass ?? '').trim();
+  if (!cleanedTarget) return true;
+  const studentNorm = normalizeEventClassToken(studentClass);
+  if (!studentNorm) return false;
+  const tokens = cleanedTarget
+    .split(',')
+    .map((p) => normalizeEventClassToken(p))
+    .filter((t): t is string => Boolean(t));
+  if (tokens.length === 0) return false;
+  return tokens.includes(studentNorm);
 }
 
 export function matchesTargetSemester(targetSemester?: string | null, studentSemester?: string | null): boolean {
@@ -723,6 +767,10 @@ export async function closeEventFeedbackFormRpc(formId: string) {
 
 export async function setEventStatusRpc(activityId: string, status: EventStatus) {
   return await supabase.rpc('set_event_status', { p_activity_id: activityId, p_status: status });
+}
+
+export async function hodDeleteEventRpc(activityId: string) {
+  return await supabase.rpc('hod_delete_event', { p_activity_id: activityId });
 }
 
 export async function setEventVerificationOtpRpc(

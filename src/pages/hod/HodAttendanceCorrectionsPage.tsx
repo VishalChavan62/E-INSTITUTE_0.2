@@ -1,9 +1,10 @@
 // src/pages/hod/HodAttendanceCorrectionsPage.tsx
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabaseClient';
 import { AuthContext } from '../../context/AuthContext';
-import { sanitizeErrorMessage } from '../../lib/security';
+import { useFeedback } from '../../context/FeedbackContext';
+import { sanitizeErrorMessage, sanitizeText } from '../../lib/security';
 import { fetchAllPages, fetchBranchesSafe, fetchKeysetPage, KeysetCursor } from '../../lib/adminHelpers';
 import {
   formatHodScopeLabel,
@@ -20,6 +21,8 @@ type StatusFilter = 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL';
 
 const HodAttendanceCorrectionsPage: React.FC = () => {
   const { role } = React.useContext(AuthContext);
+  const { confirm } = useFeedback();
+  const actionLockRef = useRef(false);
   const [hodScope, setHodScope] = useState<HodBranchScope | null>(null);
   const [requests, setRequests] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('PENDING');
@@ -64,11 +67,11 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
     const ksRes = scope.isGroupHod
       ? { items: [], nextCursor: null, hasMore: false, error: null, rpcMissing: true }
       : await fetchKeysetPage<any>({
-          kind: 'attendance_corrections',
-          limit: 100,
-          branchId: scope.branchId ?? null,
-          academicLevel: scope.academicLevel ?? null,
-        });
+        kind: 'attendance_corrections',
+        limit: 100,
+        branchId: scope.branchId ?? null,
+        academicLevel: scope.academicLevel ?? null,
+      });
 
     if (!ksRes.error && !ksRes.rpcMissing) {
       const scoped = ksRes.items.filter((r: any) => {
@@ -185,54 +188,72 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
   }, [requests, statusFilter]);
 
   const handleApprove = async (id: string) => {
-    if (processingId !== null) return;
+    if (actionLockRef.current || processingId !== null) return;
+    const ok = await confirm({
+      title: 'Approve Attendance Correction',
+      message: 'Approve this correction request and update the student attendance record?',
+      confirmLabel: 'Approve',
+      variant: 'primary',
+    });
+    if (!ok) return;
+    actionLockRef.current = true;
     setError(null);
     setSuccess(null);
     setProcessingId(id);
-    const { error: rpcErr } = await supabase.rpc('review_attendance_correction', {
-      p_request_id: id,
-      p_decision: 'APPROVED',
-      p_remarks: null,
-    });
-    setProcessingId(null);
+    try {
+      const { error: rpcErr } = await supabase.rpc('review_attendance_correction', {
+        p_request_id: id,
+        p_decision: 'APPROVED',
+        p_remarks: null,
+      });
 
-    if (rpcErr) {
-      setError(sanitizeErrorMessage(rpcErr, 'Failed to approve correction request.'));
-      return;
+      if (rpcErr) {
+        setError(sanitizeErrorMessage(rpcErr, 'Failed to approve correction request.'));
+        return;
+      }
+
+      setSuccess('Correction request approved and attendance record updated.');
+      await loadRequests();
+    } finally {
+      actionLockRef.current = false;
+      setProcessingId(null);
     }
-
-    setSuccess('Correction request approved and attendance record updated.');
-    await loadRequests();
   };
 
   const handleReject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (processingId !== null || !rejectTarget) return;
+    if (actionLockRef.current || processingId !== null || !rejectTarget) return;
     setModalError(null);
     setError(null);
     setSuccess(null);
-    if (!remarks.trim()) {
+    const cleanRemarks = sanitizeText(remarks, 500);
+    if (!cleanRemarks) {
       setModalError('Please enter rejection remarks.');
       return;
     }
 
+    actionLockRef.current = true;
     setProcessingId(rejectTarget.id);
-    const { error: rpcErr } = await supabase.rpc('review_attendance_correction', {
-      p_request_id: rejectTarget.id,
-      p_decision: 'REJECTED',
-      p_remarks: remarks.trim(),
-    });
-    setProcessingId(null);
+    try {
+      const { error: rpcErr } = await supabase.rpc('review_attendance_correction', {
+        p_request_id: rejectTarget.id,
+        p_decision: 'REJECTED',
+        p_remarks: cleanRemarks,
+      });
 
-    if (rpcErr) {
-      setModalError(sanitizeErrorMessage(rpcErr, 'Failed to reject correction request.'));
-      return;
+      if (rpcErr) {
+        setModalError(sanitizeErrorMessage(rpcErr, 'Failed to reject correction request.'));
+        return;
+      }
+
+      setSuccess('Correction request rejected. Original attendance preserved.');
+      setRejectTarget(null);
+      setRemarks('');
+      await loadRequests();
+    } finally {
+      actionLockRef.current = false;
+      setProcessingId(null);
     }
-
-    setSuccess('Correction request rejected. Original attendance preserved.');
-    setRejectTarget(null);
-    setRemarks('');
-    await loadRequests();
   };
 
   if (role !== 'HOD') return <p className="alert-error">Access denied.</p>;
@@ -540,6 +561,7 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
               id="hod-reject-remarks"
               rows={3}
               required
+              maxLength={500}
               placeholder="Explain why this correction request is rejected..."
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
@@ -549,12 +571,13 @@ const HodAttendanceCorrectionsPage: React.FC = () => {
           <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
+              disabled={!!rejectTarget && processingId === rejectTarget.id}
               onClick={() => {
                 setRejectTarget(null);
                 setRemarks('');
                 setModalError(null);
               }}
-              className="btn-fintech-secondary"
+              className="btn-fintech-secondary disabled:opacity-50"
             >
               Cancel
             </button>
